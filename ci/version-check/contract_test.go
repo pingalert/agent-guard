@@ -146,6 +146,76 @@ func TestProvisioningRefusesExistingExtractionTree(t *testing.T) {
 	}
 }
 
+// provisionWithStubCurl runs the provisioning script with a curl that logs each URL and fails, and returns the
+// output, the error, the logged URLs and the home directory (not created by the test).
+func provisionWithStubCurl(t *testing.T, args ...string) (string, error, []string, string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "toolchain")
+	stub := t.TempDir()
+	log := filepath.Join(stub, "urls.log")
+	script := "#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >> " + log + "\nexit 13\n"
+	if err := os.WriteFile(filepath.Join(stub, "curl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", append([]string{filepath.Join("..", "..", "scripts", "provision_toolchain.sh")}, args...)...)
+	cmd.Env = append(os.Environ(), "VERSION_CHECK_HOME="+home, "PATH="+stub+":"+os.Getenv("PATH"))
+	output, err := cmd.CombinedOutput()
+	var urls []string
+	if data, readErr := os.ReadFile(log); readErr == nil {
+		urls = strings.Fields(string(data))
+	}
+	return string(output), err, urls, home
+}
+
+func TestProvisioningOnlyGoCallsOnlyGoDev(t *testing.T) {
+	output, err, urls, _ := provisionWithStubCurl(t, "--only", "go")
+	if err == nil || len(urls) == 0 {
+		t.Fatalf("expected a failing download attempt: %v %s %v", err, output, urls)
+	}
+	for _, url := range urls {
+		if !strings.HasPrefix(url, "https://go.dev/") || strings.Contains(url, "api.github.com") {
+			t.Fatalf("--only go reached %s", url)
+		}
+	}
+}
+
+func TestProvisioningOnlyNodeCallsOnlyNodejsOrg(t *testing.T) {
+	output, err, urls, _ := provisionWithStubCurl(t, "--only", "node")
+	if err == nil || len(urls) == 0 {
+		t.Fatalf("expected a failing download attempt: %v %s %v", err, output, urls)
+	}
+	for _, url := range urls {
+		if !strings.HasPrefix(url, "https://nodejs.org/") {
+			t.Fatalf("--only node reached %s", url)
+		}
+	}
+}
+
+func TestProvisioningRejectsUnknownOnlyComponentBeforeAnyWork(t *testing.T) {
+	for _, args := range [][]string{{"--only", "bogus"}, {"--only", "go,bogus"}, {"--only", ""}, {"--only"}, {"stray"}} {
+		output, err, urls, home := provisionWithStubCurl(t, args...)
+		if err == nil {
+			t.Fatalf("%v accepted: %s", args, output)
+		}
+		if args[0] == "--only" && len(args) == 2 && strings.Contains(args[1], "bogus") && !strings.Contains(output, "Unknown --only component: bogus") {
+			t.Fatalf("%v: wrong message %s", args, output)
+		}
+		if len(urls) != 0 {
+			t.Fatalf("%v made downloads: %v", args, urls)
+		}
+		if _, statErr := os.Stat(home); statErr == nil {
+			t.Fatalf("%v created the home directory", args)
+		}
+	}
+}
+
+func TestProvisioningWithoutArgumentsStillStartsWithTheGitHubAPI(t *testing.T) {
+	_, err, urls, _ := provisionWithStubCurl(t)
+	if err == nil || len(urls) == 0 || !strings.Contains(urls[0], "api.github.com") {
+		t.Fatalf("default run changed: %v %v", err, urls)
+	}
+}
+
 func TestObservedToolRejectsWrongVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\necho v1.0.0\n"), 0755); err != nil {

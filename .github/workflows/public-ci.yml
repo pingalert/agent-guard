@@ -17,7 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # same pin as the other workflows in this project
       - name: Install the pinned toolchain
-        run: bash scripts/provision_toolchain.sh
+        run: bash scripts/provision_toolchain.sh --only go
       - name: Build
         run: go build ./...
       - name: Vet
@@ -32,7 +32,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # same pin as the other workflows in this project
       - name: Install the pinned toolchain
-        run: bash scripts/provision_toolchain.sh
+        run: bash scripts/provision_toolchain.sh --only node
       - name: Install dependencies
         working-directory: ui
         run: corepack pnpm install --frozen-lockfile --ignore-scripts

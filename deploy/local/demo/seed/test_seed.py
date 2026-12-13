@@ -231,7 +231,7 @@ class LoginPrincipalTests(unittest.TestCase):
         self.assertEqual(self.seeder(valkey).pin_ui_principals(), ["Sam Okafor"])
         self.assertEqual(valkey.data[seed.session_principal_key(subject=sam["principal"])], sam["principal"])
 
-    PUBLIC_ISSUER = "https://oidc-dev-test.pingalert.ai/local"
+    PUBLIC_ISSUER = "https://oidc.demo.example.com/local"
 
     def scratch_root(self, env_demo=None):
         """A root holding only scripts/local_compose.py (the resolver) and, optionally, deploy/local/.env.demo."""
@@ -249,13 +249,13 @@ class LoginPrincipalTests(unittest.TestCase):
         # control-api (CONTROL_API_OIDC_ISSUER): the default, DEMO_OIDC_PUBLIC_URL + /local from the
         # environment, or from deploy/local/.env.demo (the environment wins).
         self.assertEqual(seed.oidc_issuer(self.scratch_root(), {}), seed.OIDC_ISSUER)
-        self.assertEqual(seed.oidc_issuer(self.scratch_root(), {"DEMO_PUBLIC_URL": "https://dev-test.pingalert.ai"}), seed.OIDC_ISSUER)
-        self.assertEqual(seed.oidc_issuer(self.scratch_root(), {"DEMO_OIDC_PUBLIC_URL": "https://oidc-dev-test.pingalert.ai"}), self.PUBLIC_ISSUER)
-        stored = self.scratch_root("DEMO_OIDC_PUBLIC_URL=https://oidc-dev-test.pingalert.ai/\n")
+        self.assertEqual(seed.oidc_issuer(self.scratch_root(), {"DEMO_PUBLIC_URL": "https://demo.example.com"}), seed.OIDC_ISSUER)
+        self.assertEqual(seed.oidc_issuer(self.scratch_root(), {"DEMO_OIDC_PUBLIC_URL": "https://oidc.demo.example.com"}), self.PUBLIC_ISSUER)
+        stored = self.scratch_root("DEMO_OIDC_PUBLIC_URL=https://oidc.demo.example.com/\n")
         self.assertEqual(seed.oidc_issuer(stored, {}), self.PUBLIC_ISSUER)
         self.assertEqual(seed.oidc_issuer(stored, {"DEMO_OIDC_PUBLIC_URL": "https://other.example"}), "https://other.example/local")
         with self.assertRaisesRegex(RuntimeError, "DEMO_OIDC_PUBLIC_URL must use https"):
-            seed.oidc_issuer(self.scratch_root(), {"DEMO_OIDC_PUBLIC_URL": "http://oidc-dev-test.pingalert.ai"})
+            seed.oidc_issuer(self.scratch_root(), {"DEMO_OIDC_PUBLIC_URL": "http://oidc.demo.example.com"})
 
     def test_pins_use_the_public_issuer(self):
         valkey, logs = FakeValkey(), []
@@ -2652,7 +2652,7 @@ class UpShTests(unittest.TestCase):
         out = self.run_up(env=env)
         self.assertEqual(out.returncode, 1, out.stderr)
         self.assertIn("Go is required", out.stderr)
-        self.assertIn("env.sh", out.stderr)
+        self.assertIn("provision_toolchain.sh --only go", out.stderr)
         self.assertNotIn("Docker is not reachable", out.stderr)
 
     def test_start_without_go_sources_the_env_file(self):
@@ -2702,18 +2702,18 @@ class UpShTests(unittest.TestCase):
 
     def test_status_with_public_hostnames(self):
         env = self.no_docker_env()
-        env.update(DEMO_PUBLIC_URL="https://dev-test.pingalert.ai", DEMO_OIDC_PUBLIC_URL="https://oidc-dev-test.pingalert.ai")
+        env.update(DEMO_PUBLIC_URL="https://demo.example.com", DEMO_OIDC_PUBLIC_URL="https://oidc.demo.example.com")
         out = self.run_up("--status", env=env)
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
-        self.assertTrue(any(l.startswith("  UI, public hostname (environment; Sign in here)") and l.endswith(" https://dev-test.pingalert.ai") for l in lines), lines)
-        self.assertTrue(any(l.startswith("  OIDC mock issuer") and l.endswith(" https://oidc-dev-test.pingalert.ai/local") for l in lines), lines)
+        self.assertTrue(any(l.startswith("  UI, public hostname (environment; Sign in here)") and l.endswith(" https://demo.example.com") for l in lines), lines)
+        self.assertTrue(any(l.startswith("  OIDC mock issuer") and l.endswith(" https://oidc.demo.example.com/local") for l in lines), lines)
         self.assertTrue(any(l.startswith("  UI on this machine") and l.endswith(" http://localhost:3000") for l in lines), lines)
         self.assertIn("http://127.0.0.1:18080", out.stdout)
         default = self.run_up("--status", env=self.no_docker_env())
         self.assertNotIn("public hostname", default.stdout)
         self.assertTrue(any(l.startswith("  OIDC mock issuer") and l.endswith(" http://oidc.localhost:18090/local") for l in default.stdout.splitlines()))
-        env["DEMO_PUBLIC_URL"] = "http://dev-test.pingalert.ai"
+        env["DEMO_PUBLIC_URL"] = "http://demo.example.com"
         bad = self.run_up("--status", env=env)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("DEMO_PUBLIC_URL must use https", bad.stderr)

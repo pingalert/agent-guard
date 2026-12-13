@@ -90,7 +90,8 @@ never committed or distributed.
 
 ```bash
 export VERSION_CHECK_HOME="$HOME/agent-guard-toolchain"    # a directory that does not exist yet
-bash scripts/provision_toolchain.sh                        # downloads checksum-verified tools, including Go 1.27.5
+bash scripts/provision_toolchain.sh --only go              # downloads and checksum-verifies Go 1.27.5
+export PATH="$VERSION_CHECK_HOME/go/bin:$PATH"
 python3 scripts/local_compose.py build-minio               # builds the archive from the pinned upstream source
 ```
 
@@ -99,9 +100,9 @@ python3 scripts/local_compose.py build-minio               # builds the archive 
 commit against those pins, builds both platforms twice, and refuses to continue if the result differs from the lock.
 The archive lands in `deploy/local/generated/minio/oci-layout.tar`, which is git-ignored, and the next step loads it.
 `python3 scripts/local_compose.py build-minio --plan` prints the build command without running it. The build needs
-the network, and the first run takes several minutes. If `provision_toolchain.sh` says the directory exists, pick
-another one: it never reuses an extraction directory. The commands above come from the scripts, not from a run done
-for this page.
+the network, and the first run takes several minutes. Drop `--only go` to install every pinned tool. If
+`provision_toolchain.sh` says the directory exists, pick another one: it never reuses an extraction directory.
+These steps were last run end to end from a fresh clone on 2026-12-13.
 
 ### Step 2: start the stack with the development licence (Enterprise edition, the default)
 

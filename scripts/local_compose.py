@@ -1055,10 +1055,16 @@ def init_env(path):
         with os.fdopen(fd, "wb") as file:
             file.write(b"".join(generated_line(key) for key in ENV_KEYS))
     load_env(path)
-    ensure_key_files(Path(path).parent)
-    load_key_files(Path(path).parent)
-    ensure_licence_files(Path(path).parent)
-    load_licence_files(Path(path).parent)
+    try:
+        ensure_key_files(Path(path).parent)
+        load_key_files(Path(path).parent)
+        ensure_licence_files(Path(path).parent)
+        load_licence_files(Path(path).parent)
+    except FileNotFoundError as error:
+        if error.filename != "go":
+            raise
+        raise ValueError("Go 1.27.5 is required: bash scripts/provision_toolchain.sh --only go, "
+                         "then add $VERSION_CHECK_HOME/go/bin to PATH (README, Quickstart)") from None
 
 
 def ensure_key_files(directory):
@@ -1641,7 +1647,7 @@ def _locked_minio_archive(root):
     archive = root / MINIO_ARCHIVE
     if not archive.is_file() or archive.is_symlink():
         raise ValueError("MinIO fixture archive missing: " + MINIO_ARCHIVE + "; build it with python3 scripts/local_compose.py "
-                         "build-minio, or hard-link it from the main checkout (never commit it)")
+                         "build-minio (docs/beta/BETA.md, step 1)")
     lock = json.loads((root / MINIO_LOCK).read_text(encoding="utf-8"))
     digest = hashlib.sha256()
     with archive.open("rb") as stream:

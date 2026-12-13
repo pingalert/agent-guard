@@ -58,7 +58,7 @@ runbook="$repo_root/$runbook"
 
 docker info >/dev/null 2>&1 || die "docker daemon unavailable (check DOCKER_HOST)"
 command -v go >/dev/null || die "go toolchain not on PATH"
-[[ -f "$repo_root/$MINIO_ARCHIVE" ]] || die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio or hard-link $MINIO_ARCHIVE from the main checkout (never commit it)"
+[[ -f "$repo_root/$MINIO_ARCHIVE" ]] || die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio (docs/beta/BETA.md, step 1)"
 
 drill_id=$(token 6)
 label="agent-guard.dr-drill=$drill_id"

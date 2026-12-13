@@ -97,6 +97,18 @@ class DemoLayoutTests(unittest.TestCase):
         self.assertNotIn("superpowers", up)
 
 
+class InitEnvMissingGoTests(unittest.TestCase):
+    def test_init_env_without_go_says_how_to_install_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = Path(temp) / ".env"
+            missing = FileNotFoundError(2, "No such file or directory", "go")
+            with mock.patch.object(local_compose.subprocess, "run", side_effect=missing):
+                with self.assertRaises(ValueError) as caught:
+                    local_compose.init_env(env)
+        self.assertEqual(str(caught.exception), "Go 1.27.5 is required: bash scripts/provision_toolchain.sh --only go, "
+                         "then add $VERSION_CHECK_HOME/go/bin to PATH (README, Quickstart)")
+
+
 class MinioBuildTests(unittest.TestCase):
     GOOD = b"the locked archive"
 
@@ -868,12 +880,12 @@ sys.exit(97)
                 self.assertEqual(ui_agent("up", "demo", public="http://localhost:3000", inherited=inherited), origin)
                 self.assertEqual(ui_agent("up", "demo", public="http://localhost:3000/", inherited=inherited), origin)
                 # A public hostname, or any origin but the default: no origin, and the reason.
-                for public in ("https://dev-test.pingalert.ai", "http://localhost:3001", "http://127.0.0.1:3000", "https://localhost:3000"):
-                    self.assertEqual(ui_agent("up", "demo", public=public, oidc="https://oidc-dev-test.pingalert.ai", inherited=inherited), off, public)
+                for public in ("https://demo.example.com", "http://localhost:3001", "http://127.0.0.1:3000", "https://localhost:3000"):
+                    self.assertEqual(ui_agent("up", "demo", public=public, oidc="https://oidc.demo.example.com", inherited=inherited), off, public)
                 # Without the demo profile: neither, with or without a public hostname.
                 for profiles in ("", "object-store", "agent"):
                     self.assertEqual(ui_agent("up", profiles, inherited=inherited), {}, profiles)
-                    self.assertEqual(ui_agent("up", profiles, public="https://dev-test.pingalert.ai", inherited=inherited), {}, profiles)
+                    self.assertEqual(ui_agent("up", profiles, public="https://demo.example.com", inherited=inherited), {}, profiles)
                 # Only `up` creates containers: no other action passes either name.
                 self.assertEqual(ui_agent("ps", "demo", inherited=inherited), {})
                 self.assertEqual(ui_agent("down", "demo", inherited=inherited), {})
@@ -921,15 +933,15 @@ sys.exit(97)
         root = self.roots[0]
         self.call(root, "init-env")
         project = local_compose.project_name(root)
-        self.env.update(DEMO_PUBLIC_URL="https://dev-test.pingalert.ai", DEMO_OIDC_PUBLIC_URL="https://oidc-dev-test.pingalert.ai/")
+        self.env.update(DEMO_PUBLIC_URL="https://demo.example.com", DEMO_OIDC_PUBLIC_URL="https://oidc.demo.example.com/")
         try:
             self.call(root, "up")
             state = json.loads(self.state.read_text())["projects"][project]
-            self.assertEqual((state["public_base"], state["oidc_issuer"]), ("https://dev-test.pingalert.ai", "https://oidc-dev-test.pingalert.ai/local"))
+            self.assertEqual((state["public_base"], state["oidc_issuer"]), ("https://demo.example.com", "https://oidc.demo.example.com/local"))
             (root / "deploy/local/.env.demo").write_text("# public hostname\nDEMO_PUBLIC_URL=https://file.example.com\n\nDEMO_OIDC_PUBLIC_URL='https://oidc-file.example.com'\n")
             self.call(root, "up")
             state = json.loads(self.state.read_text())["projects"][project]
-            self.assertEqual(state["public_base"], "https://dev-test.pingalert.ai", "the environment wins over .env.demo")
+            self.assertEqual(state["public_base"], "https://demo.example.com", "the environment wins over .env.demo")
             self.env.pop("DEMO_PUBLIC_URL"), self.env.pop("DEMO_OIDC_PUBLIC_URL")
             self.call(root, "up")
             state = json.loads(self.state.read_text())["projects"][project]
@@ -943,8 +955,8 @@ sys.exit(97)
         self.call(root, "init-env")
         project = local_compose.project_name(root)
         self.call(root, "up")
-        for bad in ("http://dev-test.pingalert.ai", "https://dev-test.pingalert.ai/app", "https://Dev-Test.example", "ftp://x.example",
-                    "https://user@x.example", "https://x.example:0", "dev-test.pingalert.ai"):
+        for bad in ("http://demo.example.com", "https://demo.example.com/app", "https://Dev-Test.example", "ftp://x.example",
+                    "https://user@x.example", "https://x.example:0", "demo.example.com"):
             with self.subTest(bad=bad):
                 self.env["DEMO_PUBLIC_URL"] = bad
                 result = self.call(root, "up", ok=False)
@@ -956,7 +968,7 @@ sys.exit(97)
         self.assertIn("only DEMO_PUBLIC_URL and DEMO_OIDC_PUBLIC_URL may be set there", self.call(root, "up", ok=False).stderr)
 
     def test_public_origin_accepts_origins_only(self):
-        good = {"https://dev-test.pingalert.ai": "https://dev-test.pingalert.ai", "https://dev-test.pingalert.ai/": "https://dev-test.pingalert.ai",
+        good = {"https://demo.example.com": "https://demo.example.com", "https://demo.example.com/": "https://demo.example.com",
                 "https://demo.example.com:8443": "https://demo.example.com:8443", "http://localhost:3000": "http://localhost:3000",
                 "http://oidc.localhost:18090": "http://oidc.localhost:18090", "http://127.0.0.1:3000": "http://127.0.0.1:3000"}
         for value, want in good.items():
@@ -967,8 +979,8 @@ sys.exit(97)
                 local_compose.public_origin("DEMO_PUBLIC_URL", value)
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "deploy/local").mkdir(parents=True)
-            urls, sources = local_compose.public_urls(temp, {"DEMO_OIDC_PUBLIC_URL": "https://oidc-dev-test.pingalert.ai", "DEMO_PUBLIC_URL": ""})
-            self.assertEqual(urls["CONTROL_API_OIDC_ISSUER"], "https://oidc-dev-test.pingalert.ai/local")
+            urls, sources = local_compose.public_urls(temp, {"DEMO_OIDC_PUBLIC_URL": "https://oidc.demo.example.com", "DEMO_PUBLIC_URL": ""})
+            self.assertEqual(urls["CONTROL_API_OIDC_ISSUER"], "https://oidc.demo.example.com/local")
             self.assertEqual(sources, {"DEMO_PUBLIC_URL": "default", "DEMO_OIDC_PUBLIC_URL": "environment"})
             (Path(temp) / "deploy/local/.env.demo").write_text("DEMO_PUBLIC_URL=https://a.example\nDEMO_PUBLIC_URL=https://b.example\n")
             with self.assertRaisesRegex(ValueError, "set twice"):

@@ -85,7 +85,7 @@ load_env() {
 }
 ensure_go() {
   load_env
-  command -v go >/dev/null 2>&1 || die "Go is required (scripts/local_compose.py runs go run ./scripts/local/demokeys and ensurebucket) but 'go' is not on PATH and no env file to source was found (looked for ${ENV_FILE:-nothing}); install Go or source the program env.sh first"
+  command -v go >/dev/null 2>&1 || die "Go is required (scripts/local_compose.py runs go run ./scripts/local/demokeys and ensurebucket) but 'go' is not on PATH: install Go 1.27.5 with bash scripts/provision_toolchain.sh --only go (README, Quickstart) and add \$VERSION_CHECK_HOME/go/bin to PATH, or set DEMO_ENV_FILE to an env file that does (looked for ${ENV_FILE:-nothing})"
 }
 project() { "${compose[@]}" project-name; }
 running_services() { "${compose[@]}" ps --status running --services 2>/dev/null || true; }
@@ -176,7 +176,7 @@ ensure_minio_archive() {
     ln "$main/$MINIO_ARCHIVE" "$root/$MINIO_ARCHIVE"
     return 0
   fi
-  die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio (docs/beta/BETA.md, step 1) or hard-link $MINIO_ARCHIVE from the main checkout"
+  die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio (docs/beta/BETA.md, step 1)"
 }
 
 # wait_urls "SERVICES whose logs to show on failure" URL...: each URL must answer 200 within HEALTH_TIMEOUT in all.

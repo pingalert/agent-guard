@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Optional: --only go, --only node or --only go,node installs just those components and skips every other download.
+only=
+if (( $# > 0 )); then
+  if [[ "$1" != --only || $# -ne 2 ]]; then printf 'Usage: provision_toolchain.sh [--only go,node]\n' >&2; exit 1; fi
+  only=$2
+  IFS=',' read -ra only_names <<< "$only,"
+  for name in "${only_names[@]}"; do
+    case "$name" in go|node) ;; *) printf 'Unknown --only component: %s (allowed: go, node)\n' "$name" >&2; exit 1 ;; esac
+  done
+  only=",$only,"
+fi
+
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 case "$platform" in
@@ -43,6 +55,7 @@ fetch() {
   printf 'Verified %s/%s %s %s\n' "$platform" "$name" "$sha" "$url"
 }
 
+if [[ -z "$only" ]]; then
 for row in \
   'Buf CLI|1.73.0|bufbuild/buf|buf-Darwin-arm64.tar.gz|buf-Linux-x86_64.tar.gz|buf-Linux-aarch64.tar.gz|buf|buf/bin/buf' \
   'Cosign|3.1.3|sigstore/cosign|cosign-darwin-arm64|cosign-linux-amd64|cosign-linux-arm64|cosign|.' \
@@ -70,8 +83,16 @@ for row in \
   fi
   chmod +x "$bin/$executable"
 done
+fi
 
 for component in 'Go' 'Node.js' kind kubeconform Helm; do
+  if [[ -n "$only" ]]; then
+    case "$component" in
+      Go) [[ "$only" == *,go,* ]] || continue ;;
+      Node.js) [[ "$only" == *,node,* ]] || continue ;;
+      *) continue ;;
+    esac
+  fi
   case "$component/$platform" in
     Go/darwin-arm64) asset=go1.27.5.darwin-arm64.tar.gz; version=1.27.5; source='https://go.dev/dl/?mode=json'; url="https://go.dev/dl/$asset" ;;
     Go/linux-amd64) asset=go1.27.5.linux-amd64.tar.gz; version=1.27.5; source='https://go.dev/dl/?mode=json'; url="https://go.dev/dl/$asset" ;;

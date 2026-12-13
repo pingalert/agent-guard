@@ -36,7 +36,7 @@ load_private_minio() {
     docker image inspect "$DR_MINIO_IMAGE" >/dev/null 2>&1 || die "DR_MINIO_IMAGE $DR_MINIO_IMAGE is not loaded"
     return 0
   fi
-  [[ -f "$repo_root/$MINIO_ARCHIVE" ]] || die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio or hard-link $MINIO_ARCHIVE from the main checkout (never commit it)"
+  [[ -f "$repo_root/$MINIO_ARCHIVE" ]] || die "MinIO fixture archive missing: build it with python3 scripts/local_compose.py build-minio (docs/beta/BETA.md, step 1)"
   local tag
   tag="ent-harness/minio-fixture:pitr-$("$py" -c 'import secrets; print(secrets.token_hex(5))')"
   minio_loaded=$tag

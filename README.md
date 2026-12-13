@@ -14,7 +14,16 @@ risky actions, how to stop it, and a tamper-evident record of all of it.
 
 ## Quickstart
 
-You need a running Docker daemon, Docker Compose 5.5.1 (`docker-compose` on PATH), `curl` and Python 3. From the repository root:
+You need `git`, a running Docker daemon, Docker Compose 5.5.1 (`docker-compose` on PATH), `curl`, Python 3 and Go 1.27.5.
+If Go 1.27.5 is not on your PATH, this installs it (checksum-verified, a few minutes, needs the network):
+
+```bash
+export VERSION_CHECK_HOME="$HOME/agent-guard-toolchain"    # a directory that does not exist yet
+bash scripts/provision_toolchain.sh --only go
+export PATH="$VERSION_CHECK_HOME/go/bin:$PATH"
+```
+
+Then, from the repository root:
 
 ```bash
 make up          # builds and starts the stack; writes a gitignored deploy/local/.env with random local credentials
@@ -23,7 +32,9 @@ make smoke-local # endpoint and login-fixture checks
 make down        # stops the stack and keeps its database volume
 ```
 
-For the full demo story (seeded agents, approvals, kills), run `deploy/local/demo/up.sh`, then `deploy/local/demo/up.sh --status` for the URLs and users.
+For the full demo story (seeded agents, approvals, kills), first build the MinIO fixture once with
+`python3 scripts/local_compose.py build-minio` (several minutes, needs the network; step 1 of the [beta guide](docs/beta/BETA.md)
+explains why), then run `deploy/local/demo/up.sh`, then `deploy/local/demo/up.sh --status` for the URLs and users.
 
 > **Demo UI.** The web UI at http://localhost:3000 is for demos: it shows the governance features, one seeded person
 > at a time. It is not a supported production interface; the control API and the SDKs are the product surface. See
