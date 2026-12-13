@@ -25,10 +25,14 @@ export function DecisionProvider({ children }: { children: ReactNode }) {
   return <DecidedContext.Provider value={{ decided, setDecided }}>{children}</DecidedContext.Provider>;
 }
 
-/** The state, checker and decision rows of the detail panel: the page's values, replaced by the decision's answer once one is made. */
+/**
+ * The state, checker and decision rows of the detail panel: the page's values, replaced by the decision's answer once one
+ * is made. The answer applies only while the page still shows the request pending: once the refreshed page has the decided
+ * row, that row is newer (its execution state may have moved on since the answer).
+ */
 export function DecidedRows({ cr }: { cr: Json }) {
   const { decided } = useContext(DecidedContext);
-  const now: Json = decided ? { ...cr, ...decided } : cr;
+  const now: Json = decided && text(cr.state) === 'pending' ? { ...cr, ...decided } : cr;
   return <>
     <dt>State</dt><dd className="button-row"><StateBadge state={text(now.state) || 'unknown'} />
       <span className="muted small">execution</span><StateBadge state={text(now.execution_state) || 'unknown'} /></dd>

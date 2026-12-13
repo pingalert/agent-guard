@@ -25,6 +25,10 @@ make down        # stops the stack and keeps its database volume
 
 For the full demo story (seeded agents, approvals, kills), run `deploy/local/demo/up.sh`, then `deploy/local/demo/up.sh --status` for the URLs and users.
 
+> **Demo UI.** The web UI at http://localhost:3000 is for demos: it shows the governance features, one seeded person
+> at a time. It is not a supported production interface; the control API and the SDKs are the product surface. See
+> [ui/README.md](ui/README.md) and the [demo flows, one per persona](ui/demos/README.md).
+
 The audit archive uses a MinIO image that you build yourself from upstream source, because it is not distributed with
 this repository. The [beta guide](docs/beta/BETA.md) has every step, including that build, and says what to expect.
 [Local demo](docs/operator/local-demo.md) lists the services and ports.
@@ -40,7 +44,7 @@ edition is running. Details: [Editions](docs/product/editions.md).
 | Path | What it is |
 |---|---|
 | [`cmd/`](cmd/) | The Go services: control API, worker and the other binaries |
-| [`ui/`](ui/) | The web UI |
+| [`ui/`](ui/README.md) | The demo web UI and its [persona demo flows](ui/demos/README.md) |
 | [`ee/`](ee/README.md) | Enterprise-edition code, under the enterprise licence |
 | [`deploy/`](deploy/) | Local Compose files and image pins |
 | [`docs/`](docs/) | Beta, product, operator, runbook and playbook guides |

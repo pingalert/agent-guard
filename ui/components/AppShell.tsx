@@ -24,7 +24,7 @@ export function AppRail({ packs, identity, mode, edition = null }: { packs: Pack
   const tenant = identity ? tenantLabel(identity) : null;
   const who = identity ? (identity.displayName || shortPrincipal(identity.principalId)) : null;
   return <aside className="rail">
-    <div className="rail-top"><a className="brand" href="/">F<span> / </span>Platform</a>
+    <div className="rail-top"><a className="brand" href="/">PingAlert<span> / </span>Agent Guard</a>
       <input type="checkbox" id="nav-toggle" className="nav-toggle" aria-label="Show navigation" />
       <label htmlFor="nav-toggle" className="nav-toggle-label" aria-hidden="true">Menu</label></div>
     <div className="rail-collapsible">
