@@ -16,8 +16,8 @@ import { readFileSync } from "node:fs";
 import {
   buildEnvelope, isValidUuidV7, newUuidV7, requireUuidV7,
   type AttachContext, type Principal, type Resource, type Risk, type TraceContext,
-} from "./envelope";
-import { emit, type SpanLike } from "./otel";
+} from "./envelope.ts";
+import { emit, type SpanLike } from "./otel.ts";
 
 export interface TransportResponse {
   status: number;

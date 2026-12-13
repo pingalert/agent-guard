@@ -1,15 +1,29 @@
 [project]
 name = "pingalert-agent-guard"
-version = "0.1.0"
-description = "PingAlert Agent Guard attach SDK: wraps Tool/Model Gateway base URLs, injects ActionEnvelopeV1, emits required OTel attributes."
+version = "0.1.0b1"
+description = "PingAlert Agent Guard for Python: an attach client for the Tool and Model Gateways (agent_guard_attach) and before-tool middleware for agent frameworks (agent_guard)."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "PingAlert.IO" }]
 requires-python = ">=3.11"
 # Standard library only. deploy/toolchain.toml pins no Python version or
 # package; no third-party dependency (including any OTel SDK) is added here.
 dependencies = []
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/pingalert/agent-guard"
+Source = "https://github.com/pingalert/agent-guard"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["agent_guard", "agent_guard.*", "agent_guard_attach", "agent_guard_attach.*"]

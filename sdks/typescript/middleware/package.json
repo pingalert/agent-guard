@@ -1,16 +1,22 @@
 {
-  "private": true,
   "name": "@pingalert/agent-guard",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "description": "Governed tool calls for agent frameworks: before-tool middleware for LangGraph over @pingalert/agent-guard-attach.",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/pingalert/agent-guard.git", "directory": "sdks/typescript/middleware" },
+  "homepage": "https://github.com/pingalert/agent-guard",
+  "engines": { "node": ">=20" },
   "type": "module",
-  "main": "src/index.ts",
-  "types": "src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "test": "vitest run"
   },
   "dependencies": {
-    "@pingalert/agent-guard-attach": "file:.."
+    "@pingalert/agent-guard-attach": "0.1.0-beta.1"
   },
   "devDependencies": {
     "typescript": "7.0.2",

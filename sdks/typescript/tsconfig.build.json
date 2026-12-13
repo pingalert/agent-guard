@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022", "dom"], "module": "nodenext", "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true, "declaration": true, "outDir": "dist", "rootDir": "src",
+    "strict": true, "skipLibCheck": true, "types": ["node"], "typeRoots": ["../../ui/node_modules/@types"]
+  },
+  "include": ["src/**/*.ts"]
+}

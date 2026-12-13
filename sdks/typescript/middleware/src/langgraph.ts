@@ -11,8 +11,8 @@
 // `@langchain/core` is imported lazily (and only when no `toolMessage` factory is given); it is not a
 // dependency. Use: `createMiddleware(agentGuardMiddleware(guard))`.
 
-import { verdictText, type Guard } from "./core";
-import { transcriptSegments, type SegmentOptions } from "./segments";
+import { verdictText, type Guard } from "./core.ts";
+import { transcriptSegments, type SegmentOptions } from "./segments.ts";
 
 export type ToolMessageFactory = (fields: { content: string; tool_call_id: string; name: string; status: "success" | "error" }) => unknown;
 

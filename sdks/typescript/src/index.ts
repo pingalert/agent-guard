@@ -56,7 +56,7 @@ export {
   type WaitOptions,
   type Invocation,
   type RiskFactor,
-} from "./client";
+} from "./client.ts";
 
 export {
   buildEnvelope,
@@ -71,6 +71,6 @@ export {
   type Risk,
   type Resource,
   type TraceContext,
-} from "./envelope";
+} from "./envelope.ts";
 
-export { REQUIRED_ATTRIBUTES, MissingAttributesError, buildAttributes, emit, type SpanLike } from "./otel";
+export { REQUIRED_ATTRIBUTES, MissingAttributesError, buildAttributes, emit, type SpanLike } from "./otel.ts";

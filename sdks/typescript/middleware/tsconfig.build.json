@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2022", "dom"], "module": "nodenext", "moduleResolution": "nodenext",
+    "rewriteRelativeImportExtensions": true, "declaration": true, "outDir": "dist", "rootDir": "src",
+    "strict": true, "skipLibCheck": true, "types": [],
+    "paths": { "@pingalert/agent-guard-attach": ["../dist/index.d.ts"] }
+  },
+  "include": ["src/**/*.ts"]
+}

@@ -14,7 +14,7 @@
 // already depends on the real OTel SDK can pass its live span straight
 // through with no import from this package.
 
-import type { AttachContext } from "./envelope";
+import type { AttachContext } from "./envelope.ts";
 
 // Verbatim copy of internal/exec/toolgw/observe.RequiredAttributes, in the
 // same order. Do not add, remove, rename, or reorder without also updating
