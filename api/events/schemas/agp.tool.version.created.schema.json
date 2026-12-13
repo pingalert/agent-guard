@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.tool.version.created.json",
+  "title": "agp.tool.version.created",
+  "description": "A tool version was created.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.tool.version.created"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tool-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "name",
+        "ordinal",
+        "base_risk",
+        "reversibility",
+        "environments",
+        "json_schema_sha256",
+        "request_sha256",
+        "description_sha256",
+        "classification",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name."
+        },
+        "ordinal": {
+          "type": "string",
+          "description": "Version ordinal."
+        },
+        "base_risk": {
+          "type": "string",
+          "description": "Base risk level."
+        },
+        "reversibility": {
+          "type": "string",
+          "description": "Reversibility class."
+        },
+        "environments": {
+          "type": "string",
+          "description": "Environments, comma separated."
+        },
+        "json_schema_sha256": {
+          "type": "string",
+          "description": "Digest of the argument schema."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "description_sha256": {
+          "type": "string",
+          "description": "Digest of the description."
+        },
+        "classification": {
+          "type": "string",
+          "description": "Classification labels, comma separated."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777767",
+      "source": "urn:pingalert:agentguard:agp:tools",
+      "type": "agp.tool.version.created",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tool-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "name": "example-tool",
+        "ordinal": "1",
+        "base_risk": "low",
+        "reversibility": "reversible",
+        "environments": "local",
+        "json_schema_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "description_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "classification": "internal",
+        "envelope_sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    }
+  ]
+}

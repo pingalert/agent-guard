@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.agent.updated.json",
+  "title": "agp.agent.updated",
+  "description": "An agent was updated or reinstated.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.agent.updated"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agent-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "origin",
+        "attachment_mode",
+        "control_mode",
+        "observation_traces",
+        "qualify_eligible",
+        "version",
+        "state",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "description": "Origin of the agent."
+        },
+        "attachment_mode": {
+          "type": "string",
+          "description": "How the agent is attached."
+        },
+        "control_mode": {
+          "type": "string",
+          "description": "Control mode."
+        },
+        "observation_traces": {
+          "type": "string",
+          "description": "Observation traces setting."
+        },
+        "qualify_eligible": {
+          "type": "string",
+          "description": "Whether the agent may be qualified.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "description": "Version or revision number of the resource after the change, as decimal text."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "reinstated": {
+          "type": "string",
+          "description": "true when an update reinstated a suspended agent."
+        },
+        "previous_state": {
+          "type": "string",
+          "description": "State before reinstatement."
+        },
+        "previous_sponsor_departed": {
+          "type": "string",
+          "description": "true when the replaced sponsor had been deprovisioned."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777732",
+      "source": "urn:pingalert:agentguard:agp:agents",
+      "type": "agp.agent.updated",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agent-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "origin": "native",
+        "attachment_mode": "managed",
+        "control_mode": "enforce",
+        "observation_traces": "full",
+        "qualify_eligible": "false",
+        "version": "1",
+        "state": "active",
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "reinstated": "example",
+        "previous_state": "example",
+        "previous_sponsor_departed": "example"
+      }
+    }
+  ]
+}

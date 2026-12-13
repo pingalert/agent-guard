@@ -1,0 +1,41 @@
+# Fragment only: it is not wired into api/openapi/platform-v1.yaml from
+# here. OpenAPI compose has one --output owner, the CX composer
+# (scripts/openapi/compose_cx_platform_v1.py), and must not be invoked
+# from this fragment. This fragment documents
+# the response contract the shared ratelimit middleware
+# (internal/shared/ratelimit) produces today on control-api routes it wraps;
+# it does not itself declare ingest/eval paths, since those routes belong to
+# a separate, not-yet-implemented change and this fragment must not invent
+# them.
+components:
+  headers:
+    RetryAfterV1:
+      description: Seconds until the tenant's rate-limit window resets; present only on 429 responses from internal/shared/ratelimit.Middleware.
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    RateLimitedV1:
+      description: >
+        Per-tenant quota exceeded for this dimension (ingest, eval, or
+        gateway). Emitted only by routes mounted through
+        internal/shared/ratelimit.Middleware / RegisterIngestEval. Also
+        recorded as an audit row (action platform.ratelimit.denied) and a
+        matching PlatformCloudEventV1 outbox event in the same tenant-bound
+        transaction.
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfterV1'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorV1'}
+          example: {code: ERROR_CODE_V1_RESOURCE_EXHAUSTED, message: rate limit exceeded, request_id: '01999999-0000-7000-8000-000000000000', details: []}
+    RateLimitStoreUnavailableV1:
+      description: >
+        The Valkey counter store backing the rate limiter was unreachable, or
+        a measured denial could not be durably audited. The limiter fails
+        closed on both: this is a retryable dependency failure, never an
+        implicit allow.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorV1'}
+          example: {code: ERROR_CODE_V1_UNAVAILABLE, message: unavailable, request_id: '01999999-0000-7000-8000-000000000000', details: []}

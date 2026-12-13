@@ -1,0 +1,176 @@
+{{- /*
+RBAC and the validating webhook of the spire-controller-manager
+sidecar (templates/spire-server.yaml), bound to the SPIRE server ServiceAccount.
+
+The ClusterRole and the leader-election Role reproduce config/rbac/role.yaml and
+config/rbac/leader_election_role.yaml of spire-controller-manager tag v0.7.0 verbatim, except for
+their names and the omitted clusterstaticentries/clusterfederatedtrustdomains resources (those CRDs
+are not installed and their reconcilers are off). scripts/helm/spire_controller_manager_render_test.py
+compares these rules with the upstream files.
+
+The ValidatingWebhookConfiguration keeps only upstream's ClusterSPIFFEID webhook
+(config/webhook/manifests.yaml), pointed at the spire-controller-manager-webhook Service. It has no
+caBundle: the controller mints its own serving SVID and patches the caBundle in.
+*/ -}}
+{{- if eq (include "platform.spire.controllerManager" .) "true" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-spire-controller-manager" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - endpoints
+      - namespaces
+      - nodes
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - admissionregistration.k8s.io
+    resources:
+      - validatingwebhookconfigurations
+    verbs:
+      - get
+      - list
+      - patch
+      - watch
+  - apiGroups:
+      - spire.spiffe.io
+    resources:
+      - clusterspiffeids
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
+  - apiGroups:
+      - spire.spiffe.io
+    resources:
+      - clusterspiffeids/finalizers
+    verbs:
+      - update
+  - apiGroups:
+      - spire.spiffe.io
+    resources:
+      - clusterspiffeids/status
+    verbs:
+      - get
+      - patch
+      - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-spire-controller-manager" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s-spire-controller-manager" .Release.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: spire-server
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spire-controller-manager-leader-election
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - configmaps
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - coordination.k8s.io
+    resources:
+      - leases
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
+  - apiGroups:
+      - ""
+    resources:
+      - events
+    verbs:
+      - create
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spire-controller-manager-leader-election
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spire-controller-manager-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: spire-server
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: agent-guard-spire-controller-manager-webhook
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+webhooks:
+  - admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: spire-controller-manager-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /validate-spire-spiffe-io-v1alpha1-clusterspiffeid
+    failurePolicy: Fail
+    name: vclusterspiffeid.kb.io
+    rules:
+      - apiGroups:
+          - spire.spiffe.io
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - clusterspiffeids
+    sideEffects: None
+{{- end }}

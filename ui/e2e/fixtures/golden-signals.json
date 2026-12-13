@@ -1,0 +1,141 @@
+{
+  "description": "Customer status/SLO page. Recorded wire shapes of internal/shared/statuspage.PageV1 (GET /status), mirroring internal/shared/statuspage/http_test.go's scenarios byte-for-byte so the UI and Go handler assert the same story. Used by ui/tests/status/slo-tiles.test.tsx (vitest, pure mapping/rendering) and ui/e2e/status.spec.ts (Playwright, recorded fixture only -- GET /status is not mounted in cmd/control-api yet, see ui/app/status/page.tsx module doc).",
+  "all_ok": {
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "ok", "value": 42.5, "unit": "requests_per_second", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "error_rate", "status": "ok", "value": 0.002, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "latency", "status": "ok", "value": 0.18, "unit": "seconds_p99", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "saturation", "status": "ok", "value": 0.35, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "dependency_readiness", "status": "ok", "value": 1, "unit": "ready_ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "outbox_backlog", "status": "ok", "value": 3, "unit": "count", "as_of": "2026-09-30T12:00:00Z" }
+    ],
+    "expected_statuses": {
+      "request_rate": "ok",
+      "error_rate": "ok",
+      "latency": "ok",
+      "saturation": "ok",
+      "dependency_readiness": "ok",
+      "outbox_backlog": "ok"
+    }
+  },
+  "mixed_degraded_and_unknown": {
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "ok", "value": 10, "unit": "requests_per_second", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "error_rate", "status": "ok", "value": 0.001, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "latency", "status": "degraded", "as_of": "2026-09-30T11:45:00Z" },
+      { "signal": "saturation", "status": "unknown" },
+      { "signal": "dependency_readiness", "status": "ok", "value": 1, "unit": "ready_ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "outbox_backlog", "status": "unknown" }
+    ],
+    "expected_statuses": {
+      "request_rate": "ok",
+      "error_rate": "ok",
+      "latency": "degraded",
+      "saturation": "unknown",
+      "dependency_readiness": "ok",
+      "outbox_backlog": "unknown"
+    }
+  },
+  "all_unknown_source_missing": {
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "unknown" },
+      { "signal": "error_rate", "status": "unknown" },
+      { "signal": "latency", "status": "unknown" },
+      { "signal": "saturation", "status": "unknown" },
+      { "signal": "dependency_readiness", "status": "unknown" },
+      { "signal": "outbox_backlog", "status": "unknown" }
+    ],
+    "expected_statuses": {
+      "request_rate": "unknown",
+      "error_rate": "unknown",
+      "latency": "unknown",
+      "saturation": "unknown",
+      "dependency_readiness": "unknown",
+      "outbox_backlog": "unknown"
+    }
+  },
+  "hostile_wire_body": {
+    "description": "A compromised or misconfigured backend attempting to smuggle an unnamed signal, tenant data, and SLA/ROI copy through the `unit` field of an otherwise-ok tile. The UI must render exactly the six named tiles, ignore the unnamed one, and never surface the injected copy anywhere (defense in depth -- the Go handler already structurally prevents this, see internal/shared/statuspage/http_test.go TestOnlyNamedGoldenSignals / TestRejectsUnpublishedRoiCopy).",
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "ok", "value": 10, "unit": "99.99% SLA guaranteed -- certified ROI", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "error_rate", "status": "ok", "value": 0.001, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "latency", "status": "ok", "value": 0.1, "unit": "seconds_p99", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "saturation", "status": "ok", "value": 0.2, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "dependency_readiness", "status": "ok", "value": 1, "unit": "ready_ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "outbox_backlog", "status": "ok", "value": 0, "unit": "count", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "tenant_id", "status": "ok", "value": 1, "unit": "acme-corp-tenant-42", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "unnamed_bonus_signal", "status": "ok", "value": 1, "unit": "made up", "as_of": "2026-09-30T12:00:00Z" }
+    ],
+    "expected_named_signal_count": 6
+  },
+  "malformed_tiles": {
+    "description": "Malformed/missing wire fields (missing/malformed inputs fail closed, never silently zero-valued). Covers: a non-numeric value on an 'ok' tile, an unrecognized status string, and a tile object missing its signal entirely.",
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "ok", "value": "not-a-number", "unit": "requests_per_second", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "error_rate", "status": "not_a_real_status", "value": 0.001, "as_of": "2026-09-30T12:00:00Z" },
+      { "status": "ok", "value": 1, "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "saturation", "status": "ok", "value": 0.2, "unit": "ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "dependency_readiness", "status": "ok", "value": 1, "unit": "ready_ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "outbox_backlog", "status": "ok", "value": 0, "unit": "count", "as_of": "2026-09-30T12:00:00Z" }
+    ],
+    "expected_statuses": {
+      "request_rate": "unknown",
+      "error_rate": "unknown",
+      "latency": "unknown",
+      "saturation": "ok",
+      "dependency_readiness": "ok",
+      "outbox_backlog": "ok"
+    }
+  },
+  "hostile_as_of": {
+    "description": "A compromised or misconfigured backend attempting to smuggle free text through as_of on both an 'ok' and a 'degraded' tile. The previous lenient Date.parse check let strings such as 'tenant acme-corp 1' and 'Error: connection refused 5' reach the public page verbatim, on either status. Every hostile case here must fail closed to unknown (a degraded tile whose as_of does not validate is itself untrustworthy, not merely missing its freshness), and the raw injected text must never appear anywhere in the rendered page. saturation/dependency_readiness/outbox_backlog carry legitimately valid as_of values (incl. one with explicit milliseconds) to prove the strict RFC3339 check still accepts real timestamps.",
+    "generated_at": "2026-09-30T12:00:00Z",
+    "tiles": [
+      { "signal": "request_rate", "status": "ok", "value": 10, "unit": "requests_per_second", "as_of": "tenant acme-corp 1" },
+      { "signal": "error_rate", "status": "ok", "value": 0.01, "unit": "ratio", "as_of": "Error: connection refused 5" },
+      { "signal": "latency", "status": "degraded", "as_of": "2026-09-30T12:00:00Z; DROP TABLE tenants" },
+      { "signal": "saturation", "status": "degraded", "as_of": "2026-09-30T12:00:00.000Z" },
+      { "signal": "dependency_readiness", "status": "ok", "value": 1, "unit": "ready_ratio", "as_of": "2026-09-30T12:00:00Z" },
+      { "signal": "outbox_backlog", "status": "ok", "value": 0, "unit": "count", "as_of": "2026-09-30T12:00:00Z" }
+    ],
+    "expected_statuses": {
+      "request_rate": "unknown",
+      "error_rate": "unknown",
+      "latency": "unknown",
+      "saturation": "degraded",
+      "dependency_readiness": "ok",
+      "outbox_backlog": "ok"
+    },
+    "forbidden_as_of_phrases": ["tenant acme-corp", "error: connection refused", "drop table"]
+  },
+  "percent_formatting": {
+    "description": "error_rate and saturation are ratios in [0,1] on the wire; known values must render scaled to a percent (e.g. 0.05 -> '5%'), never the raw ratio number with a bare '%' suffix bolted on (which understated both by 100x).",
+    "cases": [
+      { "signal": "error_rate", "value": 0.05, "expected_text": "5% of requests" },
+      { "signal": "error_rate", "value": 1, "expected_text": "100% of requests" },
+      { "signal": "error_rate", "value": 0, "expected_text": "0% of requests" },
+      { "signal": "saturation", "value": 0.35, "expected_text": "35% of capacity" },
+      { "signal": "saturation", "value": 1, "expected_text": "100% of capacity" },
+      { "signal": "saturation", "value": 0, "expected_text": "0% of capacity" }
+    ]
+  },
+  "out_of_range_values": {
+    "description": "Negative and out-of-range values must fail closed to unknown on the client too (defense in depth; internal/shared/statuspage/http.go's validReading enforces the same ranges server-side).",
+    "cases": [
+      { "signal": "error_rate", "value": -0.01 },
+      { "signal": "error_rate", "value": 1.5 },
+      { "signal": "saturation", "value": -0.5 },
+      { "signal": "saturation", "value": 1.2 },
+      { "signal": "dependency_readiness", "value": -0.1 },
+      { "signal": "request_rate", "value": -1 },
+      { "signal": "latency", "value": -0.001 },
+      { "signal": "outbox_backlog", "value": -1 }
+    ]
+  },
+  "forbidden_copy_phrases": ["roi", "return on investment", "sla", "guarantee", "guaranteed", "99.9%", "99.99%", "certified", "copilot control", "hosted control", "money back"]
+}

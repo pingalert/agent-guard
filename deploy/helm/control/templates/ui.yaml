@@ -1,0 +1,71 @@
+{{- /*
+Control chart ui workload: the same ui binary/image as
+deploy/helm/platform, unchanged (this chart does not rewrite that chart or its ui.yaml).
+*/ -}}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.ui.image | toString)) }}
+{{- fail "ui.image must be pinned by sha256 digest" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ui
+  labels:
+    app: ui
+    app.kubernetes.io/name: ui
+    app.kubernetes.io/component: control-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ui
+  template:
+    metadata:
+      labels:
+        app: ui
+        app.kubernetes.io/name: ui
+        app.kubernetes.io/component: control-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: {{ .Values.ui.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          resources:
+{{ toYaml .Values.ui.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ui
+  labels:
+    app: ui
+    app.kubernetes.io/name: ui
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: ui
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

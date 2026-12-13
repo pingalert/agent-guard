@@ -1,0 +1,16 @@
+# Approved signed release digest. The digest is a placeholder until hosted CI publishes a keyless-signed release; test_image_admission.sh substitutes the digest it signs locally with an ephemeral key. It is never a production signature.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: signed-release
+  namespace: agent-guard-staging
+  labels:
+    app.kubernetes.io/name: control-api
+    agentguard.pingalert.io/admission-fixture: signed
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+    - name: control-api
+      image: ghcr.io/repository-unset.invalid/agent-guard/control-api@sha256:0000000000000000000000000000000000000000000000000000000000000000

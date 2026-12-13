@@ -1,0 +1,42 @@
+{{- /*
+per-pack dependency checks for the chart-level product packs.
+They replace the earlier blanket refusal of every governance or quality render. Each check
+fails the render with a named message listing what is missing (fail closed):
+
+  modules.governance.enabled  postgres (enabled or externalHost), valkey (enabled or
+                              externalHost) and a digest-pinned controlApi.image
+  modules.quality.enabled     the same, plus temporal.enabled (the exec.temporal runtime)
+
+values.schema.json already requires most of this; the checks repeat it so a render that skips
+schema validation still fails closed. Each pack's own templates keep their checks (for example
+spire-server.yaml's topology and governance rules, context-fw.yaml's pack rules).
+*/ -}}
+{{- $values := .Values | toYaml | fromYaml -}}
+{{- $missing := list -}}
+{{- range $store := list "postgres" "valkey" }}
+{{- $cfg := get $values $store | default dict -}}
+{{- $inChart := and (kindIs "bool" $cfg.enabled) $cfg.enabled -}}
+{{- $external := and (kindIs "string" $cfg.externalHost) (ne (trim (toString $cfg.externalHost)) "") -}}
+{{- if not (or $inChart $external) }}
+{{- $missing = append $missing (printf "%s (%s.enabled or %s.externalHost)" $store $store $store) -}}
+{{- end }}
+{{- end }}
+{{- $image := dig "controlApi" "image" "" $values -}}
+{{- if not (and (kindIs "string" $image) (regexMatch "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$" $image)) }}
+{{- $missing = append $missing "a digest-pinned controlApi.image" -}}
+{{- end }}
+{{- range $pack := list "governance" "quality" }}
+{{- $on := dig "modules" $pack "enabled" false $values -}}
+{{- if and (kindIs "bool" $on) $on }}
+{{- $need := $missing -}}
+{{- if eq $pack "quality" }}
+{{- $temporal := dig "temporal" "enabled" false $values -}}
+{{- if not (and (kindIs "bool" $temporal) $temporal) }}
+{{- $need = append $need "temporal.enabled" -}}
+{{- end }}
+{{- end }}
+{{- if $need }}
+{{- fail (printf "modules.%s.enabled requires %s" $pack (join "; " $need)) }}
+{{- end }}
+{{- end }}
+{{- end }}

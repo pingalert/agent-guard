@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.audit.siem-export-finished.json",
+  "title": "platform.audit.siem-export-finished",
+  "description": "A SIEM export operation finished.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.audit.siem-export-finished"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "failure_reason",
+        "events_exported",
+        "batches_delivered",
+        "cursor_sequence",
+        "truncated"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "failure_reason": {
+          "type": "string",
+          "description": "Failure reason, empty on success."
+        },
+        "events_exported": {
+          "type": "string",
+          "description": "Events exported."
+        },
+        "batches_delivered": {
+          "type": "string",
+          "description": "Batches delivered."
+        },
+        "cursor_sequence": {
+          "type": "string",
+          "description": "Cursor sequence."
+        },
+        "truncated": {
+          "type": "string",
+          "description": "Whether the export was truncated.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777771e",
+      "source": "urn:pingalert:agentguard:audit:archive",
+      "type": "platform.audit.siem-export-finished",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "aex:finish:018f7777-7777-7777-8777-777777777700",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "completed",
+        "failure_reason": "",
+        "events_exported": "10",
+        "batches_delivered": "1",
+        "cursor_sequence": "10",
+        "truncated": "false"
+      }
+    }
+  ]
+}

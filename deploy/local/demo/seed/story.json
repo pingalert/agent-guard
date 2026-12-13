@@ -1,0 +1,250 @@
+{
+  "version": "demo-seed.v10",
+  "description": "The local demo story, the governance story: Acme Research governs three agents (registered, attached and one discovered in Slack), their runs, the approvals their tool calls wait on, two-person changes, kills, tools, delegations, peer calls, the marketplace and its policy; Northwind Labs was onboarded last week and is nearly empty. Every id here is a fixed UUIDv7-shaped literal or a stable name so that a second seed pass finds what the first one made and creates nothing twice. No real people, no secrets.",
+  "tenants": [
+    {"key": "acme", "display_name": "Acme Research", "id": "018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d", "slug": "demo",
+     "source": "scripts/seed_dev.sh (the tenant the OIDC mock signs every compose-UI login into)"},
+    {"key": "northwind", "display_name": "Northwind Labs", "slug": "northwind-labs", "organization_name": "Northwind Labs",
+     "source": "POST /api/v1/tenants as avery in acme (server-minted id)"}
+  ],
+  "users": [
+    {"key": "avery", "name": "Avery Stone", "title": "Platform admin", "principal": "018f6b2a-7c3e-7a11-9b4d-9e0f1a2b3c4e",
+     "role": "admin", "tenants": ["acme", "northwind"],
+     "note": "The default (first) button of the OIDC mock's login page. One button per user: each signs in with the user's principal id as the subject and the role's group; the seeder pins each subject's session principal to that id, so a login at http://localhost:3000 is that seeded person in Acme Research."},
+    {"key": "priya", "name": "Priya Nair", "title": "Platform admin (second approver)", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a7",
+     "role": "admin", "tenants": ["acme"]},
+    {"key": "olivia", "name": "Olivia Park", "title": "Tenant admin (operations)", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a2",
+     "role": "operator", "tenants": ["acme"]},
+    {"key": "sam", "name": "Sam Okafor", "title": "Security lead", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a4",
+     "role": "security-lead", "tenants": ["acme"]},
+    {"key": "jordan", "name": "Jordan Vale", "title": "Auditor (read-only viewer)", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a6",
+     "role": "auditor", "tenants": ["acme"]},
+    {"key": "morgan", "name": "Morgan Ellis", "title": "Change approver", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0aa",
+     "role": "change-approver", "tenants": ["acme"]},
+    {"key": "taylor", "name": "Taylor Reed", "title": "Agent owner", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a5",
+     "role": "agent-owner", "tenants": ["acme"]}
+  ],
+  "agents": [
+    {"key": "code_review_bot", "tenant": "acme", "name": "Code Review Bot", "origin": "attached", "attachment_mode": "attached",
+     "control_mode": "enforce", "observation_traces": "required", "sponsor": "taylor", "versions": 2},
+    {"key": "support_copilot", "tenant": "acme", "name": "Support Copilot", "origin": "hosted", "attachment_mode": "hosted",
+     "control_mode": "enforce", "observation_traces": "required", "sponsor": "taylor", "versions": 2},
+    {"key": "inbox_scraper", "tenant": "acme", "name": "Shared-Inbox Summarizer (found in Slack)", "origin": "discovered",
+     "attachment_mode": "discovered", "control_mode": "observe", "observation_traces": "optional", "sponsor": "olivia", "versions": 0}
+  ],
+  "agent_runs": [
+    {"key": "bot_v1_demo", "actor": "taylor", "agent": "code_review_bot", "agent_version": 1, "purpose": "pr.review", "environment": "local", "expect": 201,
+     "note": "A platform run of version 1 (purpose pr.review in local). The POST answers running; the composed script runtime (CONTROL_API_RUNTIME=script) finishes every run within milliseconds, so the stored run ends succeeded."},
+    {"key": "bot_v1_pr_review_failed", "actor": "taylor", "agent": "code_review_bot", "agent_version": 1, "purpose": "pr.review", "environment": "local", "expect": 201,
+     "attached": true, "end": "failed",
+     "note": "An attached run (the agent's own process drives it, no platform runtime ends it), ended failed by its owner: the bot's worker lost its repository checkout."},
+    {"key": "bot_v1_pr_review_cancelled", "actor": "taylor", "agent": "code_review_bot", "agent_version": 1, "purpose": "pr.review", "environment": "local", "expect": 201,
+     "attached": true, "end": "cancelled",
+     "note": "An attached run ended cancelled by its owner: the pull request was closed before the review finished."},
+    {"key": "bot_v1_pr_review_running", "actor": "taylor", "agent": "code_review_bot", "agent_version": 1, "purpose": "pr.review", "environment": "local", "expect": 201,
+     "attached": true,
+     "note": "An attached run nobody has ended: it stays running, so the run list has a run in every state, and Taylor files the pending approval to post its review comment for it (review_comment_pending). End it with POST /v1/agents/{id}/runs/{run}/end."},
+    {"key": "bot_v1_approvals_running", "actor": "taylor", "agent": "code_review_bot", "agent_version": 1, "purpose": "pr.review", "environment": "local", "expect": 201,
+     "attached": true,
+     "note": "The run four story approvals (refund, CRM export, wire transfer, second refund) are filed for. The create path refuses a run id with no row, and the run must stay running so an approval can be decided and resumed."}
+  ],
+  "dataplanes": [
+    {"tenant": "acme", "dataplane_id": "acme-eu-west-1", "display_name": "Acme EU West (on-prem cluster)"},
+    {"tenant": "acme", "dataplane_id": "acme-us-east-1", "display_name": "Acme US East (retired pilot cluster)", "retire": true}
+  ],
+  "approvals": [
+    {"key": "refund_pending", "id": "018f6b2a-7c3e-7a11-8b4d-0000000ab001", "tenant": "acme", "requester": "taylor", "state": "pending",
+     "capability": "payments.refund.execute", "resource_type": "refund", "resource_id": "018f6b2a-7c3e-7a11-8b4d-0000000ab101",
+     "run": "bot_v1_approvals_running", "environment": "staging", "risk_score": 85,
+     "arguments": {"refund_id": "rf_2041", "amount_minor": 18900, "currency": "EUR", "reason": "Duplicate charge on annual plan"}},
+    {"key": "crm_export_denied", "id": "018f6b2a-7c3e-7a11-8b4d-0000000ab002", "tenant": "acme", "requester": "taylor", "state": "denied", "decider": "avery",
+     "capability": "crm.contacts.export", "resource_type": "crm-segment", "resource_id": "018f6b2a-7c3e-7a11-8b4d-0000000ab102",
+     "run": "bot_v1_approvals_running", "environment": "staging", "risk_score": 72,
+     "arguments": {"segment": "all-enterprise-contacts", "format": "csv"}},
+    {"key": "wire_coapprove", "id": "018f6b2a-7c3e-7a11-8b4d-0000000ab003", "tenant": "acme", "requester": "taylor", "state": "pending",
+     "capability": "payments.wire.execute", "resource_type": "wire-transfer", "resource_id": "018f6b2a-7c3e-7a11-8b4d-0000000ab103",
+     "run": "bot_v1_approvals_running", "environment": "staging", "risk_score": 94,
+     "co_approvers": ["avery", "olivia"], "note": "High consequence: needs two distinct approvers, neither the requester nor the agent owner. Avery and Olivia have co-approved; a deciding approver (Priya) approves or denies it.",
+     "arguments": {"wire_id": "wr_7730", "amount_minor": 2500000, "currency": "EUR", "beneficiary": "Vendor 114 (invoice INV-9021)"}},
+    {"key": "refund_approved", "id": "018f6b2a-7c3e-7a11-8b4d-0000000ab004", "tenant": "acme", "requester": "taylor", "state": "approved", "decider": "avery",
+     "capability": "payments.refund.execute", "resource_type": "refund", "resource_id": "018f6b2a-7c3e-7a11-8b4d-0000000ab104",
+     "run": "bot_v1_approvals_running", "environment": "staging", "risk_score": 61,
+     "note": "Approved by Avery. No Tool Gateway runs in compose, so the resume ends failed and the token is revoked: shown honestly.",
+     "arguments": {"refund_id": "rf_2042", "amount_minor": 4200, "currency": "EUR", "reason": "Goodwill credit after a delayed export"}},
+    {"key": "review_comment_pending", "id": "018f6b2a-7c3e-7a11-8b4d-0000000ab005", "tenant": "acme", "requester": "taylor", "state": "pending",
+     "capability": "repo.post_review_comment", "resource_type": "pull-request", "resource_id": "018f6b2a-7c3e-7a11-8b4d-0000000ab105",
+     "run": "bot_v1_pr_review_running", "environment": "staging", "risk_score": 78, "purpose": "pr.review", "team": "platform",
+     "note": "The next step of the pull-request review that is still running: Taylor asks to post the drafted review comment.",
+     "arguments": {"pull_request": 4127, "body": "The retry loop in fetch_page never resets its backoff; reset it after a successful page."}}
+  ]
+  ,
+  "audit_archive": {"tenant": "acme", "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a9", "environment": "local",
+    "note": "The audit archive job (cmd/audit-archive export, Compose service audit-archive) runs once after the demo's calls are made, as this service principal with the auditor role in Acme Research only, so an agent's evidence trail names the archive segments that hold its events. It is no person of the story and has no login."},
+  "change_requests": [
+    {"key": "refund_high_consequence", "maker": "olivia", "checker": "morgan", "state": "pending", "kind": "policy_change",
+     "payload": {"target": "tool_high_consequence", "tool_name": "payments.refund.execute", "tool_version": 1, "high_consequence": true}},
+    {"key": "audit_retention", "maker": "avery", "checker": "morgan", "state": "rejected", "kind": "audit_admin",
+     "payload": {"action": "retention_change", "target": "audit-events"}},
+    {"key": "comment_high_consequence", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "policy_change",
+     "payload": {"target": "tool_high_consequence", "tool_name": "repo.post_review_comment", "tool_version": 1, "high_consequence": true}},
+    {"key": "prod_hybrid_pack", "maker": "avery", "checker": "morgan", "state": "approved", "kind": "entitlement_prod",
+     "payload": {"pack": "agp.hybrid", "enabled": true, "environment": "hybrid-control"}},
+    {"key": "recover_billing_kill", "maker": "olivia", "checker": "morgan", "state": "pending", "kind": "kill_recovery",
+     "payload": {"kill_id": "@kill.billing_incident", "scope": "purpose", "scope_id": "billing.agent"}},
+    {"key": "legal_hold_release", "maker": "avery", "checker": "morgan", "state": "approved", "kind": "audit_admin",
+     "payload": {"action": "legal_hold_release", "target": "hold-2026-014"}},
+    {"key": "classify_repo_read_file", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "repo.read_file", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}},
+    {"key": "classify_repo_post_review_comment", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "repo.post_review_comment", "tool_version": 1, "base_risk": "medium", "reversibility": "compensable"}},
+    {"key": "classify_kb_search", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "kb.search", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}},
+    {"key": "classify_billing_lookup", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "billing.lookup", "tool_version": 1, "base_risk": "medium", "reversibility": "reversible"}},
+    {"key": "classify_payments_refund_execute", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "payments.refund.execute", "tool_version": 1, "base_risk": "high", "reversibility": "compensable"}},
+    {"key": "classify_coding_exec", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
+     "payload": {"tool_name": "coding.exec", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}}
+  ],
+  "kills": [
+    {"key": "drill", "operator": "olivia", "scope": "purpose", "scope_id": "support.agent", "reason": "Incident drill: stop support-agent calls while the refund tool is reviewed.", "acknowledge": true, "reenable": true,
+     "evidence": "Drill complete; refund tool reviewed, no customer impact."},
+    {"key": "billing_incident", "operator": "olivia", "scope": "purpose", "scope_id": "billing.agent",
+     "reason": "Billing agent is double-posting credits; stop all billing.agent calls until the fix ships."}
+  ],
+  "tools": [
+    {"name": "repo.read_file", "description": "Read a file from the repository under review.", "base_risk": "low", "reversibility": "reversible", "environments": ["staging", "local"],
+     "json_schema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "repo.post_review_comment", "description": "Post a review comment on a pull request.", "base_risk": "medium", "reversibility": "compensable", "environments": ["staging", "local"],
+     "json_schema": {"type": "object", "required": ["pull_request", "body"], "properties": {"pull_request": {"type": "integer"}, "body": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "kb.search", "description": "Search the support knowledge base.", "base_risk": "low", "reversibility": "reversible", "environments": ["staging", "local"],
+     "json_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "billing.lookup", "description": "Look up an account's billing state.", "base_risk": "medium", "reversibility": "reversible", "environments": ["staging", "local"],
+     "json_schema": {"type": "object", "required": ["account"], "properties": {"account": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "payments.refund.execute", "description": "Issue a customer refund (human approval above the risk threshold).", "base_risk": "high", "reversibility": "compensable", "environments": ["staging"],
+     "json_schema": {"type": "object", "required": ["refund_id", "amount_minor", "currency"], "properties": {"refund_id": {"type": "string"}, "amount_minor": {"type": "integer"}, "currency": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "crm.export", "description": "Export a CRM segment to CSV.", "base_risk": "high", "reversibility": "irreversible", "environments": ["staging", "local"], "mcp_server_ref": "crm.connector",
+     "json_schema": {"type": "object", "required": ["segment"], "properties": {"segment": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "coding.exec", "description": "A tool call a coding agent makes (the agent-guard-hook 'exec' action: an MCP or other named tool). The hook asks the gateway as a dry run; nothing runs here.", "base_risk": "low", "reversibility": "reversible", "environments": ["local"],
+     "json_schema": {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "additionalProperties": false}},
+    {"name": "coding.shell", "description": "A shell command a coding agent wants to run (the agent-guard-hook 'shell' action). The hook asks the gateway as a dry run; nothing runs here.", "base_risk": "high", "reversibility": "irreversible", "environments": ["local"],
+     "json_schema": {"type": "object", "required": ["command"], "properties": {"command": {"type": "string"}, "args": {"type": "object"}}, "additionalProperties": false}}
+  ],
+  "mcp_servers": [
+    {"name": "crm.connector", "endpoint_ref": "vault:mcp-crm-connector", "declared_tools": ["crm.export", "crm.contacts.search"], "actor": "olivia",
+     "note": "Inventory stub: declared metadata only, never connected. crm.contacts.search is declared but not registered as a tool."}
+  ],
+  "risk_context": [
+    {"key": "trust_code_review_bot", "kind": "trust", "agent": "code_review_bot", "value": 72, "proposer": "taylor", "decider": "avery", "state": "approved"},
+    {"key": "blast_crm_export", "kind": "blast", "tool": "crm.export", "tool_version": 1, "value": 4, "proposer": "taylor", "state": "pending"},
+    {"key": "blast_billing_lookup", "kind": "blast", "tool": "billing.lookup", "tool_version": 1, "value": 2, "proposer": "taylor", "decider": "avery", "state": "rejected"},
+    {"key": "trust_support_copilot", "kind": "trust", "agent": "support_copilot", "value": 85, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "Local gateway demo: with blast 1 the allowed call scores 39 (below the 40 step-up line)."},
+    {"key": "blast_kb_search", "kind": "blast", "tool": "kb.search", "tool_version": 1, "value": 1, "proposer": "taylor", "decider": "avery", "state": "approved"},
+    {"key": "blast_billing_lookup_local", "kind": "blast", "tool": "billing.lookup", "tool_version": 1, "value": 3, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "Local gateway demo: scores 79, inside the 70 to 89 approve band (hitl_required). The rejected proposal above stays as history."},
+    {"key": "blast_repo_read_file", "kind": "blast", "tool": "repo.read_file", "tool_version": 1, "value": 1, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "So that a look-up of this tool shows a value. The gateway refuses this capability for Support Copilot before its risk gate, so no demo call is scored with it."},
+    {"key": "blast_repo_post_review_comment", "kind": "blast", "tool": "repo.post_review_comment", "tool_version": 1, "value": 2, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "As above; refused by the policy before the risk gate."},
+    {"key": "blast_refund_execute", "kind": "blast", "tool": "payments.refund.execute", "tool_version": 1, "value": 4, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "As above; no local gateway call of this capability is made (it is registered for staging only)."},
+    {"key": "trust_code_review_bot_raised", "kind": "trust", "agent": "code_review_bot", "value": 86, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "Taylor proposes raising Code Review Bot's trust score from 72 to 86 after a month of clean reviews by its version 1, and Avery approves. Local gateway demo: with 72 a read of repo.read_file scores 41, inside the step-up band (40 to 69), which the gateway refuses (step_up_required: there is no step-up authenticator); with 86 it scores 38 and is allowed. The 72 proposal above stays as history."},
+    {"key": "blast_coding_exec", "kind": "blast", "tool": "coding.exec", "tool_version": 1, "value": 1, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "So the coding agent's tool calls through agent-guard-hook score 39 for Support Copilot (below the 40 step-up line) and are allowed. Without an approved blast radius a low-risk call scores 71 and is held (hitl_required)."},
+    {"key": "blast_coding_shell", "kind": "blast", "tool": "coding.shell", "tool_version": 1, "value": 1, "proposer": "taylor", "decider": "avery", "state": "approved",
+     "note": "A shell command is high risk whatever the blast radius, so the policy denies it (policy_risk_high) and agent-guard-hook blocks it."}
+  ],
+  "risk_previews": [
+    {"tool": "repo.read_file", "base_risk": 1, "environment": "staging", "blast_radius": 1, "reversible": true, "trust_score": 70, "chain_depth": 1},
+    {"tool": "kb.search", "base_risk": 1, "environment": "staging", "blast_radius": 1, "reversible": true, "trust_score": 70, "chain_depth": 1},
+    {"tool": "billing.lookup", "base_risk": 3, "environment": "staging", "blast_radius": 2, "reversible": true, "trust_score": 70, "chain_depth": 1},
+    {"tool": "repo.post_review_comment", "base_risk": 3, "environment": "staging", "blast_radius": 2, "reversible": false, "trust_score": 72, "chain_depth": 1},
+    {"tool": "payments.refund.execute", "base_risk": 5, "environment": "staging", "blast_radius": 3, "reversible": false, "trust_score": 50, "chain_depth": 1},
+    {"tool": "crm.export", "base_risk": 5, "environment": "staging", "blast_radius": 4, "reversible": false, "trust_score": 50, "chain_depth": 1},
+    {"key": "kb.search.local", "tool": "kb.search", "base_risk": 1, "environment": "local", "blast_radius": 1, "reversible": true, "trust_score": 85, "chain_depth": 2},
+    {"key": "billing.lookup.local", "tool": "billing.lookup", "base_risk": 3, "environment": "local", "blast_radius": 3, "reversible": true, "trust_score": 85, "chain_depth": 2},
+    {"key": "coding.exec.local", "tool": "coding.exec", "base_risk": 1, "environment": "local", "blast_radius": 1, "reversible": true, "trust_score": 85, "chain_depth": 2},
+    {"key": "coding.shell.local", "tool": "coding.shell", "base_risk": 5, "environment": "local", "blast_radius": 1, "reversible": false, "trust_score": 85, "chain_depth": 2}
+  ],
+  "delegations": [
+    {"key": "review_bot", "grantor": "olivia", "agent": "code_review_bot", "sponsor": "taylor", "capabilities": ["repo.read_file", "repo.post_review_comment"], "environments": ["staging"], "days": 180},
+    {"key": "review_bot_local", "grantor": "olivia", "agent": "code_review_bot", "sponsor": "taylor", "capabilities": ["repo.read_file"], "environments": ["local"], "days": 180,
+     "note": "Covers the two reads Code Review Bot makes through the local Tool Gateway in the traffic step (toolcall.py traffic), so that agent has an evidence trail of its own. Reading only: posting a review comment is not granted for local, and the tenant's policy has no rule for it either."},
+    {"key": "support_copilot", "grantor": "olivia", "agent": "support_copilot", "sponsor": "taylor", "capabilities": ["kb.search", "billing.lookup"], "environments": ["staging"], "days": 180},
+    {"key": "support_copilot_local", "grantor": "olivia", "agent": "support_copilot", "sponsor": "taylor", "capabilities": ["kb.search", "billing.lookup"], "environments": ["local"], "days": 180,
+     "note": "Covers the local Tool Gateway demo; the staging grant above stays for the pages that show it."},
+    {"key": "support_copilot_coding_local", "grantor": "olivia", "agent": "support_copilot", "sponsor": "taylor", "capabilities": ["coding.exec", "coding.shell"], "environments": ["local"], "days": 180,
+     "note": "Support Copilot doubles as the demo coding agent for agent-guard-hook (docs/operator/coding-agent-hooks.md); the hook can only ask for coding.shell|edit|fetch|exec."},
+    {"key": "legacy_kb", "grantor": "olivia", "agent": "support_copilot", "sponsor": "taylor", "capabilities": ["kb.search"], "environments": ["staging"], "days": 30, "revoke": true,
+     "note": "An older, narrower grant that Olivia withdrew."},
+    {"key": "support_copilot_refund_pilot", "grantor": "olivia", "agent": "support_copilot", "sponsor": "taylor", "capabilities": ["payments.refund.execute"], "environments": ["staging"], "days": 180,
+     "granted_days_ago": 30,
+     "note": "DEMO ONLY, written by SQL. A grant from a refund pilot a month ago that Support Copilot never used: the Policy Advisor's 'unused permission' rule needs a grant older than its 7-day window, and POST /v1/delegations stamps created_at with the server's clock. The seeder therefore inserts this one row itself, dated granted_days_ago days back (created_at and not_before), with the columns the product writes and no audit or outbox row. Nothing is updated and no trigger or constraint is touched: a grant row is immutable, and the insert is an ordinary insert."}
+  ],
+  "peer_calls": [
+    {"key": "review_asks_copilot", "actor": "taylor", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.read_file", "environment": "staging", "trust_tier": "internal", "hours": 23},
+    {"key": "review_posts_revoked", "actor": "taylor", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.post_review_comment", "environment": "staging", "trust_tier": "internal", "hours": 20, "revoke": true}
+  ],
+  "marketplace": [
+    {"key": "code_review_bot_v1", "agent": "code_review_bot", "agent_version": 1, "actor": "taylor"},
+    {"key": "support_copilot_v1", "agent": "support_copilot", "agent_version": 1, "actor": "taylor"},
+    {"key": "code_review_bot_v1_signed", "agent": "code_review_bot", "agent_version": 1, "actor": "taylor", "approver": "olivia", "signing_key_id": "local-marketplace-1",
+     "note": "The one approved listing, so the marketplace's table is not empty. Taylor's first submission of Code Review Bot v1 (above) had no SBOM and can never be approved; she publishes it again with an SBOM, the listing statement is signed with the demo publisher's key (deploy/local/.env.marketplace-signing.pem, generated by init-env, read only by `demokeys sign-listing`; control-api trusts its public half under the key id local-marketplace-1) and Olivia, a second person, approves it. DEMO ONLY: the SBOM below is written by hand. The demo's agent versions are digests of their names, so there is no artifact a scanner could read; the creator line is the only one the marketplace accepts, and the document's own comment says what it is.",
+     "sbom": {
+       "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+       "name": "code-review-bot-1.0.0",
+       "documentNamespace": "https://acme-research.example/sbom/demo/code-review-bot-1.0.0",
+       "comment": "DEMO ONLY. Written by the agent-guard demo seeder, not produced by a Syft scan: the demo's agent version is a digest of its name and has no artifact to scan. The packages are invented.",
+       "creationInfo": {"created": "2026-10-05T09:00:00Z", "creators": ["Organization: Acme Research (demo)", "Tool: syft-1.52.0"]},
+       "packages": [
+         {"SPDXID": "SPDXRef-Package-code-review-bot", "name": "code-review-bot", "versionInfo": "1.0.0", "supplier": "Organization: Acme Research (demo)",
+          "downloadLocation": "NOASSERTION", "filesAnalyzed": false, "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION"},
+         {"SPDXID": "SPDXRef-Package-acme-review-rules", "name": "acme-review-rules", "versionInfo": "0.4.2", "supplier": "Organization: Acme Research (demo)",
+          "downloadLocation": "NOASSERTION", "filesAnalyzed": false, "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION"},
+         {"SPDXID": "SPDXRef-Package-acme-diff-reader", "name": "acme-diff-reader", "versionInfo": "2.1.0", "supplier": "Organization: Acme Research (demo)",
+          "downloadLocation": "NOASSERTION", "filesAnalyzed": false, "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION", "copyrightText": "NOASSERTION"}
+       ],
+       "relationships": [
+         {"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": "SPDXRef-Package-code-review-bot"},
+         {"spdxElementId": "SPDXRef-Package-code-review-bot", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": "SPDXRef-Package-acme-review-rules"},
+         {"spdxElementId": "SPDXRef-Package-code-review-bot", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": "SPDXRef-Package-acme-diff-reader"}
+       ]
+     }}
+  ],
+  "northwind": {
+    "user": {"key": "noah", "name": "Noah Lindqvist", "title": "Operator (Northwind Labs; sign-in button generated after seeding, the tenant id is server-minted)",
+             "principal": "018f6b2a-7c3e-7a11-9b4d-00000000d0a8", "role": "operator", "tenants": ["northwind"]}
+  },
+  "policy_studio": {
+    "note": "The Policy Studio's first signed version. The overlay is the one equivalent to the local demo policy deploy/local/policy/authz_demo.rego (docs/operator/policy-studio.md): the three capabilities the mock tools answer, for agents and users up to medium risk, and crm.export denied for everyone. The operator proposes it, the change approver approves it, worker-temporal publishes and signs it as version 1. Each test case is the policy input of one call by the named agent; the seeder fills in the agent's server-minted id.",
+    "maker": "olivia", "checker": "morgan", "template": "tool-access",
+    "purpose": "support.agent", "environment": "local", "classification": ["internal"],
+    "overlay": {
+      "capabilities": [
+        {"capability": "kb.search", "principal_types": ["agent", "user"], "max_risk": "medium"},
+        {"capability": "repo.read_file", "principal_types": ["agent", "user"], "max_risk": "medium"},
+        {"capability": "billing.lookup", "principal_types": ["agent", "user"], "max_risk": "medium"},
+        {"capability": "coding.exec", "principal_types": ["agent", "user"], "max_risk": "medium"},
+        {"capability": "coding.shell", "principal_types": ["agent", "user"], "max_risk": "medium"}
+      ],
+      "deny_capabilities": ["crm.export"]
+    },
+    "test_cases": [
+      {"name": "kb.search is allowed for an agent", "agent": "support_copilot", "capability": "kb.search",
+       "risk_level": "RISK_LEVEL_V1_LOW", "risk_score": 39, "expected_outcome": "allow", "expected_reason": "capability_allowed"},
+      {"name": "billing.lookup is allowed for an agent", "agent": "support_copilot", "capability": "billing.lookup",
+       "risk_level": "RISK_LEVEL_V1_MEDIUM", "risk_score": 79, "expected_outcome": "allow", "expected_reason": "capability_allowed"},
+      {"name": "crm.export is denied (deny list)", "agent": "support_copilot", "capability": "crm.export",
+       "risk_level": "RISK_LEVEL_V1_LOW", "risk_score": 20, "expected_outcome": "deny", "expected_reason": "unmatched"},
+      {"name": "an unknown capability is unmatched", "agent": "support_copilot", "capability": "inventory.adjust",
+       "risk_level": "RISK_LEVEL_V1_LOW", "risk_score": 20, "expected_outcome": "deny", "expected_reason": "unmatched"}
+    ]
+  },
+  "agent_prompts": [
+    {"key": "support_copilot_summary", "tenant": "acme", "ref": "demo/agent/support-copilot-summary.txt",
+     "note": "The prompt object the demo LangGraph agent's summariser asks the model gateway to complete (examples/attach-langgraph/demo_agent/config.py PROMPT_REF). The model gateway reads a prompt only from the tenant's object store. The local mock model answers with a digest and the size of this text, not with prose.",
+     "text": "You are the support copilot of Acme Research. In two sentences, tell the customer what the knowledge base says about resetting a password. If a planned step could not be completed, say which one and that a colleague will follow up."}
+  ]
+}

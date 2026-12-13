@@ -1,0 +1,62 @@
+[
+  {
+    "name": "mixed-enforce-observe",
+    "coverage": {
+      "total": 2, "enforce": 1, "observe": 1, "unknown": 0, "enforce_percent": 50,
+      "items": [
+        {"peer_call_id": "01999999-0000-7000-8000-00000000c201", "caller_agent_id": "01999999-0000-7000-8000-0000000000f1", "callee_agent_id": "01999999-0000-7000-8000-0000000000f2",
+         "capability": "github.pr.merge", "environment": "prod-saas", "trust_tier": "prod-write", "chain_depth": 2, "mode": "enforce", "coverage_percent": 80},
+        {"peer_call_id": "01999999-0000-7000-8000-00000000c202", "caller_agent_id": "01999999-0000-7000-8000-0000000000f1", "callee_agent_id": "01999999-0000-7000-8000-0000000000f3",
+         "capability": "github.pr.merge", "environment": "prod-saas", "trust_tier": "internal", "chain_depth": 2, "mode": "observe", "coverage_percent": 40}
+      ]
+    },
+    "expected_status": "partial",
+    "expected_percent": "50%",
+    "expected_mode_label": "mixed",
+    "expected_rows": 2
+  },
+  {
+    "name": "all-enforce",
+    "coverage": {
+      "total": 1, "enforce": 1, "observe": 0, "unknown": 0, "enforce_percent": 100,
+      "items": [
+        {"peer_call_id": "01999999-0000-7000-8000-00000000c301", "caller_agent_id": "01999999-0000-7000-8000-0000000000f1", "callee_agent_id": "01999999-0000-7000-8000-0000000000f2",
+         "capability": "github.pr.merge", "environment": "prod-saas", "trust_tier": "prod-write", "chain_depth": 2, "mode": "enforce", "coverage_percent": 100}
+      ]
+    },
+    "expected_status": "enforced",
+    "expected_percent": "100%",
+    "expected_mode_label": "enforce",
+    "expected_rows": 1
+  },
+  {
+    "name": "observe-only",
+    "coverage": {
+      "total": 1, "enforce": 0, "observe": 1, "unknown": 0, "enforce_percent": 0,
+      "items": [
+        {"peer_call_id": "01999999-0000-7000-8000-00000000c401", "caller_agent_id": "01999999-0000-7000-8000-0000000000f1", "callee_agent_id": "01999999-0000-7000-8000-0000000000f3",
+         "capability": "github.pr.merge", "environment": "staging", "trust_tier": "internal", "chain_depth": 3, "mode": "observe", "coverage_percent": 40}
+      ]
+    },
+    "expected_status": "observe_only",
+    "expected_percent": "0%",
+    "expected_mode_label": "observe",
+    "expected_rows": 1
+  },
+  {
+    "name": "no-peer-calls",
+    "coverage": {"total": 0, "enforce": 0, "observe": 0, "unknown": 0, "enforce_percent": null, "items": []},
+    "expected_status": "none",
+    "expected_percent": "—",
+    "expected_mode_label": "none",
+    "expected_rows": 0
+  },
+  {
+    "name": "inconsistent-counts-fail-closed",
+    "coverage": {"total": 3, "enforce": 3, "observe": 0, "unknown": 0, "enforce_percent": 100, "items": []},
+    "expected_status": "unknown",
+    "expected_percent": "—",
+    "expected_mode_label": "unknown",
+    "expected_rows": 0
+  }
+]

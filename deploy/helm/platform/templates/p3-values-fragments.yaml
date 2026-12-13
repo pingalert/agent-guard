@@ -1,0 +1,67 @@
+{{- /*
+ owns the P3 values-fragment load. Each P3 fragment is a chart file owned by
+its task, not .Values (values.schema.json is closed, so agp.* cannot live in values.yaml):
+
+  values-fragments/agp-core.yaml       agp.core
+  values-fragments/agp-tools.yaml      agp.tools
+  values-fragments/tool-executor.yaml  toolExecutor (provisional)
+  values-fragments/kill.yaml           kill (provisional)
+  values-fragments/sdk.yaml            sdkAttach (documentation marker)
+  values-fragments/deny-fixture.yaml   agp.controlStarter
+  values-fragments/agp-graph.yaml     agent graph     agp.graph
+
+Each is skip-if-absent: a missing file renders nothing, a present one is carried verbatim.
+scripts/helm/compose_p3_values.py validates the same seven files and overlays them onto
+values.yaml for helm/CI; it also enforces that agp.core/agp.tools can only be enabled
+together with modules.governance.enabled.
+*/ -}}
+{{- $agpCore := .Files.Get "values-fragments/agp-core.yaml" -}}
+{{- $agpTools := .Files.Get "values-fragments/agp-tools.yaml" -}}
+{{- $toolExecutor := .Files.Get "values-fragments/tool-executor.yaml" -}}
+{{- $kill := .Files.Get "values-fragments/kill.yaml" -}}
+{{- $sdk := .Files.Get "values-fragments/sdk.yaml" -}}
+{{- $denyFixture := .Files.Get "values-fragments/deny-fixture.yaml" -}}
+{{- $agpGraph := .Files.Get "values-fragments/agp-graph.yaml" -}}
+{{- if or $agpCore $agpTools $toolExecutor $kill $sdk $denyFixture $agpGraph }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-p3-values
+  labels:
+    app.kubernetes.io/name: platform-p3-values
+    app.kubernetes.io/component: p3-config
+data:
+{{- if $agpCore }}
+  agp-core.yaml: |
+{{ $agpCore | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $agpTools }}
+  agp-tools.yaml: |
+{{- if kindIs "map" (get (.Values.agp | default dict) "tools") }}
+{{- /* the effective document, operator agp.tools values over the fragment defaults. */}}
+{{ include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | trimSuffix "\n" | indent 4 }}
+{{- else }}
+{{ $agpTools | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}
+{{- if $toolExecutor }}
+  tool-executor.yaml: |
+{{ $toolExecutor | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $kill }}
+  kill.yaml: |
+{{ $kill | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $sdk }}
+  sdk.yaml: |
+{{ $sdk | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $denyFixture }}
+  deny-fixture.yaml: |
+{{ $denyFixture | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $agpGraph }}
+  agp-graph.yaml: |
+{{ $agpGraph | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}

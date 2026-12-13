@@ -1,0 +1,7 @@
+apiVersion: v2
+name: platform
+description: Immutable structural deployment chart for the platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0 <1.38.0"

@@ -1,0 +1,14 @@
+topology: ci
+localCredentials:
+  enabled: true
+postgres:
+  enabled: true
+valkey:
+  enabled: true
+# when exec.temporal is enabled here, run the in-chart Temporal 1.32.0 server
+# (namespace platform-<topology>).
+temporal:
+  server:
+    enabled: true
+# ci is not exempt from the verdict signing key: the kind setups create the Secrets
+# verdict-signing-key (a throwaway seed) and verdict-public-keyring (values.yaml's names).

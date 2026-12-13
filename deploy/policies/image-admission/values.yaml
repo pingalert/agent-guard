@@ -1,0 +1,56 @@
+# Staging GitOps values for the image-admission policy.
+# scripts/security/test_image_admission.sh checks that these values, policy.yaml,
+# ci/supply-chain/policy.yaml, release.yml and deploy/toolchain.toml agree.
+environment: staging
+policy:
+  path: deploy/policies/image-admission/policy.yaml
+  name: image-admission
+  revision: "1"
+  mode: Enforce
+  failurePolicy: Fail
+  excludedNamespaces: [kube-system, kube-public, kube-node-lease, kyverno]
+kyverno:
+  version: 1.19.1
+  image: reg.kyverno.io/kyverno/kyverno:v1.19.1@sha256:b31d8511ae5fd6010e2a01ea72ebae08eb82fa51d91af14a1d9fe989949b4edb
+  # The staging Kyverno install must not force webhooks to Ignore; admission
+  # stays fail closed when the controller is unavailable.
+  forceFailurePolicyIgnore: false
+release:
+  # Fail-closed placeholder until the repository has a remote: a GitHub owner
+  # cannot contain a dot, so no signer matches. The staging overlay replaces it,
+  # the identity regexp and the registry prefix together, with GITHUB_REPOSITORY.
+  repository: repository-unset.invalid/agent-guard
+  repositoryBound: false
+  registryPrefix: ghcr.io/repository-unset.invalid/agent-guard/
+  signatureIssuer: https://token.actions.githubusercontent.com
+  signatureIdentityRegExp: '^https://github\.com/repository-unset\.invalid/agent-guard/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+  signatureFormat: sigstore-bundle
+  requiredAttestations:
+    - https://spdx.dev/Document
+    - https://cosign.sigstore.dev/attestation/vuln/v1
+  vulnerabilityScanner: pkg:github/aquasecurity/trivy@0.74.0
+  maxScanAge: 168h
+observability:
+  # Kyverno controller metrics; labels are policy/rule names, never tenant or
+  # image-registry credentials.
+  metrics:
+    - kyverno_policy_results_total{policy_name="image-admission",rule_name,rule_result}
+    - kyverno_admission_requests_total
+    - kyverno_admission_review_duration_seconds
+  decisionReasons:
+    - image-admission/tag-only
+    - image-admission/unapproved-source
+    - signature or attestation verification failed (unsigned, wrong identity, missing SBOM or vulnerability attestation, critical CVE, stale scan)
+rollout:
+  - apply with failureAction Audit to an isolated staging namespace and review PolicyReports
+  - switch to Enforce (this file) cluster-wide, excluding only the system namespaces above
+  - rollback re-applies the previous verified policy revision; admission is never disabled globally
+localDeveloperMode:
+  admission: none
+  values: deploy/helm/platform/values-local.yaml
+  note: >-
+    Local kind/compose development runs unsigned locally built images with no
+    admission controller. It is a developer convenience only; staging and every
+    later environment run this policy in Enforce mode, and local images can
+    never be admitted there because they are unsigned and outside the release
+    registry.

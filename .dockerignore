@@ -1,0 +1,24 @@
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/artifacts
+**/.superpowers
+**/.worktrees
+**/.git
+**/generated
+**/secrets
+# exact-path exception — only tracked *.go files directly in
+# internal/adapters/secrets/ re-enter the build context; every other file there, and every other
+# directory named "secrets", stay excluded by the **/secrets rule above.
+# also admits Go files directly in internal/adapters/secrets/vault/.
+!internal/adapters/secrets/*.go
+!internal/adapters/secrets/vault/*.go
+**/dist
+/coverage
+ui/coverage
+**/__pycache__
+**/*.pem
+**/*.key
+**/.ssh
+**/credentials

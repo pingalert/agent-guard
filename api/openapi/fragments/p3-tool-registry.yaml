@@ -1,0 +1,587 @@
+# agp.tools capability registry. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_p3_platform_v1.py (owned by). Inline block-style
+# schemas only: components.schemas holds proto-backed schemas exclusively. Public tool
+# identity is the dotted capability name (github.pr.merge style); there is no ToolID.
+paths:
+  /v1/tools:
+    get:
+      operationId: getTools
+      security:
+        - sessionCookie: []
+      summary: List live tools in the caller's tenant by capability name (agp.tools; agent.manage)
+      responses:
+        '200':
+          description: Tools ordered by name; soft-deleted tools are omitted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &tool
+                      type: object
+                      required: [tenant_id, name, description, mcp_server_ref, version, created_at, updated_at]
+                      properties:
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        name: &toolName
+                          type: string
+                          maxLength: 128
+                          pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                          description: Dotted capability name and public tool identity (github.pr.merge style); never reused in a tenant
+                        description:
+                          type: string
+                          maxLength: 1024
+                          description: Set at registration; immutable. Each tool version carries its own description
+                        mcp_server_ref:
+                          type: [string, 'null']
+                          description: Name of an MCP server inventory entry in the same tenant
+                        version:
+                          type: integer
+                          minimum: 1
+                          description: Optimistic concurrency token; send it as If-Match
+                        created_at:
+                          type: string
+                          format: date-time
+                        updated_at:
+                          type: string
+                          format: date-time
+        '400': &toolInvalid
+          description: Malformed body, unknown field or enum value, unknown environment, invalid JSON schema or invalid arguments
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              examples:
+                unknown_environment:
+                  value: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: unknown environment, request_id: 01999999-0000-7000-8000-0000000000b1}
+                invalid_json_schema:
+                  value: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid json schema, request_id: 01999999-0000-7000-8000-0000000000b1}
+                invalid_arguments:
+                  value: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid arguments, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '401': &toolUnauthenticated
+          description: Missing verified identity
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &toolForbidden
+          description: Verified role lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &toolNotFound
+          description: agp.tools disabled, foreign tenant or unknown resource (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_NOT_FOUND, message: not found, request_id: 01999999-0000-7000-8000-0000000000b1}
+    post:
+      operationId: postTools
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Register a tool capability name (agp.tools; agent.manage; an Idempotency-Key replay with the same body returns the original, a different body is 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: *toolName
+                description:
+                  type: string
+                  maxLength: 1024
+                mcp_server_ref:
+                  type: string
+                  description: Optional; an MCP server inventory entry that must exist in the caller's tenant (404 otherwise)
+            example:
+              name: github.pr.merge
+              description: Merge an open pull request
+              mcp_server_ref: github.mcp
+      responses:
+        '201':
+          description: Tool registered
+          content:
+            application/json:
+              schema: *tool
+              example:
+                tenant_id: 01999999-0000-7000-8000-000000000001
+                name: github.pr.merge
+                description: Merge an open pull request
+                mcp_server_ref: github.mcp
+                version: 1
+                created_at: '2026-09-29T00:00:01Z'
+                updated_at: '2026-09-29T00:00:01Z'
+        '400': *toolInvalid
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+        '409': &toolConflict
+          description: Name already registered in the tenant (including soft-deleted), stale If-Match, or Idempotency-Key reuse with another operation or body
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_ALREADY_EXISTS, message: conflict, request_id: 01999999-0000-7000-8000-0000000000b1}
+  /v1/tools/{name}:
+    parameters:
+      - &toolNameParam {name: name, in: path, required: true, schema: {type: string}, description: Dotted capability name}
+    get:
+      operationId: getToolsByName
+      security:
+        - sessionCookie: []
+      summary: Read one live tool (agent.manage)
+      responses:
+        '200': {description: Tool, content: {application/json: {schema: *tool}}}
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+    patch:
+      operationId: patchToolsByName
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Change mcp_server_ref (agent.manage); name and description are immutable and rejected as unknown fields (the description cannot change; sending it is 400; each version carries its own); mcp_server_ref null clears it; requires If-Match
+      parameters:
+        - &toolIfMatch {name: If-Match, in: header, required: true, schema: {type: string}, description: Current tool version}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                mcp_server_ref:
+                  type: [string, 'null']
+      responses:
+        '200': {description: Updated tool with incremented version, content: {application/json: {schema: *tool}}}
+        '400': *toolInvalid
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+        '409': *toolConflict
+        '412': &toolIfMatchRequired
+          description: If-Match missing
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: if-match required, request_id: 01999999-0000-7000-8000-0000000000b1}
+    delete:
+      operationId: deleteToolsByName
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Soft-delete a tool (agent.manage); versions, audit and events are retained and the name is never reused
+      parameters:
+        - *toolIfMatch
+      responses:
+        '204': {description: Tool soft-deleted}
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+        '409': *toolConflict
+        '412': *toolIfMatchRequired
+  /v1/tools/{name}/versions:
+    parameters:
+      - *toolNameParam
+    get:
+      operationId: getToolsByNameVersions
+      security:
+        - sessionCookie: []
+      summary: List immutable versions of a live tool by ordinal (agent.manage)
+      responses:
+        '200':
+          description: Versions ordered by ordinal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &toolVersion
+                      type: object
+                      required: [tenant_id, name, ordinal, description, json_schema, base_risk, reversibility, environments, classification, classified_by,
+                        approved_by, classification_change_request_id, output_attributes, created_at]
+                      properties:
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        name: *toolName
+                        ordinal:
+                          type: integer
+                          minimum: 1
+                        description:
+                          type: [string, 'null']
+                          maxLength: 1024
+                          description: The version's immutable description; null for versions recorded before descriptions were kept per version
+                        json_schema:
+                          type: object
+                          description: Self-contained draft 2020-12 JSON schema for the argument object (type object; no remote or file references)
+                        base_risk: &toolBaseRisk
+                          type: string
+                          enum: [low, medium, high]
+                        reversibility: &toolReversibility
+                          type: string
+                          enum: [reversible, compensable, irreversible]
+                        environments: &toolEnvironments
+                          type: array
+                          minItems: 1
+                          uniqueItems: true
+                          items:
+                            type: string
+                            enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp]
+                        classification:
+                          type: string
+                          enum: [legacy, declared, pending_classification, approved]
+                          description: >-
+                            A version that lowers base_risk or reversibility against the previous version's effective
+                            class (a pending previous version counts as high and irreversible), or a first version below high
+                            and irreversible, is pending_classification until a tool_classification change request naming exactly
+                            this version and class is approved by a change-approver (then approved); the gateway reads a pending
+                            version as high and irreversible. A version that pins an mcp_definition is always pending_classification
+                            until so approved, and the gateway refuses every call of it 409 tool_definition_pending_approval
+                            until then. declared: the class does not lower the previous one. legacy: recorded before version classes were checked, keeps its stored class
+                        classified_by:
+                          type: [string, 'null']
+                          format: uuid
+                          description: The principal that declared the class; null for legacy versions
+                        approved_by:
+                          type: [string, 'null']
+                          format: uuid
+                          description: The change-approver that approved the class; null unless approved
+                        classification_change_request_id:
+                          type: [string, 'null']
+                          format: uuid
+                          description: The approved tool_classification change request; null unless approved
+                        output_attributes:
+                          type: object
+                          required: [state, output_classification, reads_private_data, ingests_untrusted_content, external_egress, output_schema,
+                            revision, change_request_id, approved_by, approved_at]
+                          description: >-
+                            The version's output and egress attributes, set only by an approved tool_attributes change
+                            request (POST /v1/change-requests, made by admin or operator, checked by a change-approver who is not the
+                            version's author). unset: none approved yet; the values are then the worst case (secret output that
+                            reads private data, ingests untrusted content and reaches an external destination). approved: the
+                            values of the change request named here
+                          properties:
+                            state: {type: string, enum: [unset, approved]}
+                            output_classification: {type: string, enum: [public, internal, confidential, secret]}
+                            reads_private_data: {type: boolean}
+                            ingests_untrusted_content: {type: boolean}
+                            external_egress: {type: boolean}
+                            output_schema:
+                              type: [object, 'null']
+                              description: Self-contained draft 2020-12 JSON schema of the tool's output object; null when none
+                            revision:
+                              type: integer
+                              minimum: 0
+                              description: 0 while unset; advances by one with each approved change
+                            change_request_id: {type: [string, 'null'], format: uuid}
+                            approved_by: {type: [string, 'null'], format: uuid}
+                            approved_at: {type: [string, 'null'], format: date-time}
+                        mcp_definition:
+                          type: [object, 'null']
+                          required: [server, name, definition, digest, quarantine, injection]
+                          description: >-
+                            The upstream MCP tool definition this version pins; null for every other version. The
+                            Tool Gateway calls the version on the server only while the server lists exactly this definition;
+                            once it finds another (or none), the version is quarantined for good and every call is 409
+                            tool_definition_changed. A new version pinning the definition again is the re-approval
+                          properties:
+                            server: *toolName
+                            name:
+                              type: string
+                              pattern: '^[A-Za-z0-9_.-]{1,128}$'
+                              description: The tool's name on the server (its Mcp-Name)
+                            definition:
+                              type: object
+                              description: The pinned members name, title, description, inputSchema, outputSchema and annotations
+                            digest:
+                              type: string
+                              pattern: '^sha256:[0-9a-f]{64}$'
+                              description: SHA-256 of the definition's canonical JSON (sorted keys, no space, no HTML escaping)
+                            quarantine:
+                              type: [object, 'null']
+                              required: [observed_digest, quarantined_at]
+                              properties:
+                                observed_digest:
+                                  type: [string, 'null']
+                                  description: The digest the gateway found; null when the server did not list the tool exactly once
+                                quarantined_at: {type: string, format: date-time}
+                            injection:
+                              type: object
+                              required: [score, signals, flagged, scored_at, model]
+                              description: >-
+                                The definition's prompt-injection score: the injection detector's over every string of the
+                                definition and, when a model classifier was configured at pin time, the model's. flagged when the
+                                detector flags it or the model scored it 70 or more; a flagged definition is held like every pin, and
+                                a change-approver who approves the version accepts it. scored_at is null for a pin made before pins were scored, whose stored definition is scored by the detector on every read (model null)
+                              properties:
+                                score: {type: integer, minimum: 0, maximum: 100}
+                                signals:
+                                  type: array
+                                  items: {type: string}
+                                  description: The detector's signals, strongest first (truncated when the text is longer than it reads)
+                                flagged: {type: boolean}
+                                scored_at: {type: [string, 'null'], format: date-time}
+                                model:
+                                  type: [object, 'null']
+                                  required: [status, classifier, score]
+                                  description: >-
+                                    The model classifier's answer at pin time; null when none was configured. scored: classifier and
+                                    score set; unusable: no usable score; unavailable: the classifier failed or timed out;
+                                    not_entitled: the tenant's exec.modelgw pack was off, nothing was asked
+                                  properties:
+                                    status: {type: string, enum: [scored, unusable, unavailable, not_entitled]}
+                                    classifier: {type: [string, 'null'], maxLength: 128}
+                                    score: {type: [integer, 'null'], minimum: 0, maximum: 100}
+                        created_at:
+                          type: string
+                          format: date-time
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+    post:
+      operationId: postToolsByNameVersions
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: >-
+        Append immutable capability metadata (agent.manage); an unknown environment or a schema that does not compile is 400 and
+        nothing is written. A version that lowers the previous version's effective class is held (classification
+        pending_classification). A version of a tool bound to an MCP server may pin the server's definition of
+        the tool (mcp_definition); such a version is always held for a change-approver, whatever its injection
+        score
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_risk, reversibility, environments]
+              properties:
+                json_schema:
+                  type: object
+                  description: At most 64 KiB; root type must be object. Required unless mcp_definition is given, and absent when it is
+                base_risk: *toolBaseRisk
+                reversibility: *toolReversibility
+                environments: *toolEnvironments
+                description:
+                  type: string
+                  maxLength: 1024
+                  description: Optional, immutable; absent takes the tool's description. Absent when mcp_definition is given
+                mcp_definition:
+                  type: object
+                  required: [name, inputSchema]
+                  description: >-
+                    The tool object the tool's MCP server lists (its tools/list entry): the version pins name, title,
+                    description, inputSchema, outputSchema and annotations (other members are ignored), takes its json_schema
+                    from inputSchema and its description from the definition's (the tool's when it has none). 400 when the
+                    tool has no mcp_server_ref, the name is not 1 to 128 of [A-Za-z0-9_.-], a schema is not an object schema
+                    of at most 64 KiB, or json_schema or description is also given
+      responses:
+        '201':
+          description: Version created (an Idempotency-Key replay with the same body returns the same version)
+          content:
+            application/json:
+              schema: *toolVersion
+              example:
+                tenant_id: 01999999-0000-7000-8000-000000000001
+                name: github.pr.merge
+                ordinal: 1
+                json_schema:
+                  $schema: https://json-schema.org/draft/2020-12/schema
+                  type: object
+                  required: [owner, repo, pull_number]
+                  properties:
+                    owner: {type: string, minLength: 1, maxLength: 100}
+                    repo: {type: string, minLength: 1, maxLength: 100}
+                    pull_number: {type: integer, minimum: 1}
+                    merge_method: {type: string, enum: [merge, squash, rebase]}
+                  "additionalProperties": false
+                base_risk: high
+                reversibility: irreversible
+                environments: [staging, prod-saas, dedicated]
+                description: Merge an open pull request
+                classification: declared
+                classified_by: 01999999-0000-7000-8000-0000000000aa
+                approved_by: null
+                classification_change_request_id: null
+                output_attributes:
+                  state: unset
+                  output_classification: secret
+                  reads_private_data: true
+                  ingests_untrusted_content: true
+                  external_egress: true
+                  output_schema: null
+                  revision: 0
+                  change_request_id: null
+                  approved_by: null
+                  approved_at: null
+                mcp_definition: null
+                created_at: '2026-09-29T00:00:02Z'
+        '400': *toolInvalid
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+        '409': *toolConflict
+        '412':
+          description: 'classification_pending: another version of this tool is under classification review'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example:
+                code: ERROR_CODE_V1_FAILED_PRECONDITION
+                message: classification pending
+                request_id: 01999999-0000-7000-8000-0000000000b1
+                details: [classification_pending, change_request_id=01999999-0000-7000-8000-0000000000f2]
+  /v1/tools/{name}/versions/{ordinal}:
+    parameters:
+      - *toolNameParam
+      - {name: ordinal, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      operationId: getToolsByNameVersionsByOrdinal
+      security:
+        - sessionCookie: []
+      summary: Read one immutable tool version (agent.manage)
+      responses:
+        '200': {description: Tool version, content: {application/json: {schema: *toolVersion}}}
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+  /v1/tools/{name}/versions/{ordinal}/validate-args:
+    parameters:
+      - *toolNameParam
+      - {name: ordinal, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      operationId: postToolsByNameVersionsByOrdinalValidateArgs
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Validate tool-call arguments against the version's JSON schema, as the gateway does before any execute; writes nothing (agent.manage)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [args]
+              properties:
+                args:
+                  type: object
+            example: {args: {owner: acme, repo: platform, pull_number: 42}}
+      responses:
+        '200':
+          description: Arguments conform to the schema
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid:
+                    type: boolean
+                    const: true
+              example: {valid: true}
+        '400': *toolInvalid
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+  /v1/mcp-servers:
+    get:
+      operationId: getMcpServers
+      security:
+        - sessionCookie: []
+      summary: List the upstream MCP servers of the caller's tenant by name (agent.manage)
+      responses:
+        '200':
+          description: MCP servers ordered by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &mcpServer
+                      type: object
+                      required: [tenant_id, name, endpoint_ref, declared_tools, created_at]
+                      properties:
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        name: *toolName
+                        endpoint_ref: &mcpEndpointRef
+                          type: string
+                          pattern: '^[a-z][a-z0-9-]{0,31}:[a-z0-9][a-z0-9._-]{0,127}$'
+                          description: >-
+                            Opaque scheme:name reference for operators; never a URL or a path, and never dialed. The Tool Gateway
+                            resolves the server's URL and access token through its own secret provider
+                        declared_tools:
+                          type: array
+                          maxItems: 256
+                          uniqueItems: true
+                          items: *toolName
+                        created_at:
+                          type: string
+                          format: date-time
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+    post:
+      operationId: postMcpServers
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: >-
+        Register an upstream MCP server (agent.manage, mcp.register). The registry never connects to it; the Tool Gateway calls
+        it only for a tool version that pins its definition
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, endpoint_ref]
+              properties:
+                name: *toolName
+                endpoint_ref: *mcpEndpointRef
+                declared_tools:
+                  type: array
+                  maxItems: 256
+                  uniqueItems: true
+                  items: *toolName
+            example: {name: github.mcp, endpoint_ref: 'mcp:github-cloud', declared_tools: [github.pr.merge, github.pr.comment, github.issue.create]}
+      responses:
+        '201':
+          description: MCP server recorded
+          content:
+            application/json:
+              schema: *mcpServer
+              example:
+                tenant_id: 01999999-0000-7000-8000-000000000001
+                name: github.mcp
+                endpoint_ref: 'mcp:github-cloud'
+                declared_tools: [github.pr.merge, github.pr.comment, github.issue.create]
+                created_at: '2026-09-29T00:00:00Z'
+        '400': *toolInvalid
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound
+        '409': *toolConflict
+  /v1/mcp-servers/{name}:
+    parameters:
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getMcpServersByName
+      security:
+        - sessionCookie: []
+      summary: Read one MCP server inventory entry (agent.manage)
+      responses:
+        '200': {description: MCP server, content: {application/json: {schema: *mcpServer}}}
+        '401': *toolUnauthenticated
+        '403': *toolForbidden
+        '404': *toolNotFound

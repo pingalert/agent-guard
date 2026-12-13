@@ -1,0 +1,61 @@
+# Staging image admission: the cluster runs Kyverno 1.19.1 with
+# deploy/policies/image-admission/policy.yaml in Enforce mode and fail closed
+# (webhook failurePolicy Fail); its GitOps values are
+# deploy/policies/image-admission/values.yaml. controlApi.image and ui.image must be
+# ghcr.io release digests signed by release.yml (main or v* tags) with SPDX SBOM and
+# zero-critical Trivy attestations. Tag-only, unsigned, unscanned and critical-CVE
+# images are denied, and so are the registry.example.invalid placeholders inherited
+# from values.yaml. Local developer mode (values-local.yaml) has no admission.
+#
+# `topology: staging` below is what gates
+# templates/prometheusrules.yaml and templates/alertmanager-config.yaml on.
+# values.schema.json is closed (root `additionalProperties: false`) and is
+# outside this change's scope, so no new `paging:` values key was added;
+# both templates key off the existing, already-required `topology` field
+# instead. The operator provisions a `paging-receiver-webhook` Secret (key
+# `url`) in this namespace, same convention as `objectStore.secretName` and
+# `idp.secretName` above: the chart never creates or owns it. Runbook link
+# for every routed alert: docs/runbooks/paging.md.
+topology: staging
+idp:
+  protocol: oidc
+  issuerName: staging
+  issuer: https://idp.staging.example.invalid/local
+  clientID: agent-guard-staging
+  audience: agent-guard-staging
+  secretName: oidc-client-secret
+  previousIssuer: https://idp.staging.example.invalid/previous
+secretProvider:
+  backend: local-stub
+  note: local stub only; production secret backend is excluded; not chart conformance
+session:
+  cookie:
+    name: ag_session
+    httpOnly: true
+    secure: true
+    sameSite: Lax
+  idleTTL: 15m
+  absoluteTTL: 8h
+valkey:
+  sessionPrefix: session:t/
+scim:
+  entitlement: off
+  ingress:
+    enabled: false
+    host: scim.staging.example.invalid
+    path: /scim/v2
+  tokenSecretName: scim-bearer-token
+  note: entitlement-gated config; route disabled unless entitlement is enabled; not chart conformance
+# staging uses an operated Temporal 1.32.0 cluster (never the in-chart
+# SQLite server); the worker polls namespace platform-staging there. exec.temporal stays off
+# until the staging evidence is accepted.
+temporal:
+  server:
+    enabled: false
+  external:
+    host: temporal-frontend.temporal.svc.cluster.local
+    port: 7233
+# this environment's audit archive bucket must be an S3 Object Lock bucket (COMPLIANCE mode, default
+# retention at least 365 days); with opsJobs enabled, export and segment-sweep refuse any other. Stated per environment.
+opsJobs:
+  objectLockRequired: true

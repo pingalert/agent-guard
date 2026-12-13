@@ -1,0 +1,19 @@
+# Fragment owned by (named deterministic policy pack l4-autonomy-v1). Composed
+# and validated by scripts/helm/compose_p4_values.py and loaded verbatim by
+# templates/p4-values-fragments.yaml; values.schema.json admits agp.autonomy.l4 with a closed
+# sub-schema. This fragment may set leaves under agp.autonomy.l4 only.
+#
+# agp.autonomy.l4 gates the read-only GET /api/v1/policy/autonomy-pack route
+# (internal/modules/governance/autonomy; pack dependency agp.identity, which owns the risk
+# gate and HITL approval). Disabled (the default until the pack's L4 autonomy
+# evidence passes): every path is an indistinguishable 404 and no L3/L4 label is published.
+#
+# L4 is bounded by the HITL threshold l4_max_score (default 20, 1-40): only a risk allow
+# decision below it with no HITL request is L4; every other non-denied call is L3 and needs
+# HITL approval. HITL and maker-checker are distinct controls: maker_checker_required follows
+# high_consequence on every row and no label or HITL approval clears it.
+# Rollback sets enabled false; no audit, HITL or maker-checker evidence is deleted.
+agp:
+  autonomy:
+    l4:
+      enabled: false

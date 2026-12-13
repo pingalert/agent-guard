@@ -1,0 +1,113 @@
+{{- /*
+Data-plane mTLS bundle: the only channel to the
+control chart is mutual TLS (mtls.enabled must stay true; there is no plaintext fallback --
+see internal/exec/hybrid.requireMTLSClient, which refuses a non-https endpoint or a client
+that is not genuinely mTLS-configured on every call). agp.hybrid.enabled off renders nothing
+(this plane's pack-off contract; see values.yaml and templates/tool-gw.yaml).
+
+The client certificate's Subject.CommonName is the SPIFFE-style identity string
+"spiffe://<trust-domain>/tenant/<hybrid.tenantID>/dataplane/<hybrid.dataplaneID>" (a CN, not
+a URI SAN: Helm's built-in genSignedCert has no URI-SAN primitive). hybrid.tenantID and
+hybrid.dataplaneID are required -- the render fails without them -- because that CN is the
+only thing that lets control's handler bind an incoming request to a real tenant/data plane
+instead of trusting the request body alone (api/openapi/fragments/p5-hybrid.yaml).
+
+Production (mtls.localInsecureSelfSigned false, the default): this chart NEVER signs
+anything and NEVER sees a CA private key. The operator pre-issues this data plane's client
+certificate from the control/vendor PKI and supplies mtls.cert/mtls.key/mtls.caCert with
+--set-file; this template renders those three bytes verbatim into the Secrets below. Local/
+kind smoke only (mtls.localInsecureSelfSigned true): the chart mints a throwaway CA and
+self-signs the leaf inside this render (a new CA on every `helm template`/`upgrade`) so a
+smoke install needs no external PKI -- never set this true for a real customer.
+
+clientCertSecretName carries the (real or self-signed) client cert/key plus the CA's public
+certificate (key ca.crt); caSecretName carries only the CA's public certificate (key ca.crt,
+no private key) for the operator to copy to the control chart's mtls.caSecretName so
+control-api can verify this plane's client certificate and parse its CN.
+*/ -}}
+{{- if .Values.agp.hybrid.enabled }}
+{{- if not .Values.mtls.enabled }}
+{{- fail "mtls.enabled must stay true: there is no plaintext fallback for the control<->data-plane channel" }}
+{{- end }}
+{{- if not .Values.hybrid.payloadLocal }}
+{{- fail "hybrid.payloadLocal must stay true: a single-chart-only hybrid that places payloads on control fails the payload-local requirement" }}
+{{- end }}
+{{- if or (not .Values.hybrid.tenantID) (not .Values.hybrid.dataplaneID) }}
+{{- fail "hybrid.tenantID and hybrid.dataplaneID are required: the mTLS client certificate's identity must be bound to both" }}
+{{- end }}
+{{- $trustDomain := "hybrid.agent-guard.invalid" }}
+{{- $spiffeID := printf "spiffe://%s/tenant/%s/dataplane/%s" $trustDomain .Values.hybrid.tenantID .Values.hybrid.dataplaneID }}
+{{- if .Values.mtls.localInsecureSelfSigned }}
+{{- $ca := genCA (printf "hybrid-mtls-ca.%s" .Release.Namespace) 3650 }}
+{{- $cert := genSignedCert $spiffeID nil (list) 365 $ca }}
+{{- $clientCertB64 := $cert.Cert | b64enc }}
+{{- $clientKeyB64 := $cert.Key | b64enc }}
+{{- $caCertB64 := $ca.Cert | b64enc }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.mtls.clientCertSecretName | quote }}
+  labels:
+    app.kubernetes.io/name: hybrid-mtls
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+  annotations:
+    agentguard.pingalert.io/rotate: docs/operator/hybrid.md#rotate-bundle
+    agentguard.pingalert.io/identity: {{ $spiffeID | quote }}
+    agentguard.pingalert.io/local-insecure-self-signed: "true"
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $clientCertB64 }}
+  tls.key: {{ $clientKeyB64 }}
+  ca.crt: {{ $caCertB64 }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.mtls.caSecretName | quote }}
+  labels:
+    app.kubernetes.io/name: hybrid-mtls
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+  annotations:
+    agentguard.pingalert.io/copy-to: control chart mtls.caSecretName, same key (ca.crt)
+    agentguard.pingalert.io/local-insecure-self-signed: "true"
+type: Opaque
+data:
+  ca.crt: {{ $caCertB64 }}
+{{- else }}
+{{- if or (not .Values.mtls.cert) (not .Values.mtls.key) (not .Values.mtls.caCert) }}
+{{- fail "mtls.cert, mtls.key and mtls.caCert are required for a real install (operator pre-issued via --set-file; this chart never signs them). Set mtls.localInsecureSelfSigned=true only for local/kind smoke, never for a real customer" }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.mtls.clientCertSecretName | quote }}
+  labels:
+    app.kubernetes.io/name: hybrid-mtls
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+  annotations:
+    agentguard.pingalert.io/rotate: docs/operator/hybrid.md#rotate-bundle
+    agentguard.pingalert.io/identity: {{ $spiffeID | quote }}
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ .Values.mtls.cert | b64enc }}
+  tls.key: {{ .Values.mtls.key | b64enc }}
+  ca.crt: {{ .Values.mtls.caCert | b64enc }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.mtls.caSecretName | quote }}
+  labels:
+    app.kubernetes.io/name: hybrid-mtls
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+  annotations:
+    agentguard.pingalert.io/copy-to: control chart mtls.caSecretName, same key (ca.crt)
+type: Opaque
+data:
+  ca.crt: {{ .Values.mtls.caCert | b64enc }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,16 @@
+{
+  "registryRecords": [
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry02/record/OpsHelper001",
+      "recordId": "OpsHelper001",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry02",
+      "name": "ops-helper",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Ops helper password=hidden"
+    }
+  ]
+}

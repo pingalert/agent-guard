@@ -1,0 +1,115 @@
+{
+  "description": "Kill console + recovery wizard: one agent-scope kill through engaged -> acknowledged -> reenabled, plus the terminal expired state. Mirrors internal/shared/kill/testdata/mid-run-kill.json's scenario shape and internal/shared/kill/recovery_test.go's fixtures byte-for-byte, so the UI and Go state machine assert the same story. `status` on each state object is the server's authoritative recoveryStatus (internal/shared/kill/recovery.go) -- the UI trusts it directly rather than re-deriving expired/reenabled itself. Used by ui/tests/operator/kill-console.test.tsx (vitest, pure mapping/rendering) and ui/e2e/kill-recovery.spec.ts (Playwright, recorded fixture only -- POST/GET /v1/kill are not mounted in cmd/control-api yet, see ui/lib/api/kill.ts module doc).",
+  "tenant_id": "01999999-0000-7000-8000-000000000001",
+  "operator": {
+    "principal_id": "01999999-0000-7000-8000-0000000000c1",
+    "role": "operator"
+  },
+  "kill": {
+    "id": "01999999-0000-7000-8000-0000000000f1",
+    "scope": "agent",
+    "scope_id": "01999999-0000-7000-8000-0000000000a1",
+    "reason": "drill: runaway tool loop",
+    "expires_at": null
+  },
+  "wrong_scope_confirmation": {
+    "scope": "tool",
+    "scope_id": "dataset.write"
+  },
+  "states": {
+    "engaged": {
+      "id": "01999999-0000-7000-8000-0000000000f1",
+      "scope": "agent",
+      "scope_id": "01999999-0000-7000-8000-0000000000a1",
+      "reason": "drill: runaway tool loop",
+      "expires_at": null,
+      "ack_at": null,
+      "reenabled_at": null,
+      "mttk_ms": null,
+      "audit_event_id": "",
+      "status": "engaged",
+      "expected_ui_state": "engaged",
+      "expected_actions": ["acknowledge"]
+    },
+    "acknowledged": {
+      "id": "01999999-0000-7000-8000-0000000000f1",
+      "scope": "agent",
+      "scope_id": "01999999-0000-7000-8000-0000000000a1",
+      "reason": "drill: runaway tool loop",
+      "expires_at": null,
+      "ack_at": "2026-09-29T12:00:01.5Z",
+      "reenabled_at": null,
+      "mttk_ms": 1500,
+      "audit_event_id": "11111111-1111-7111-8111-111111111111",
+      "status": "acknowledged",
+      "expected_ui_state": "acknowledged",
+      "expected_actions": ["reenable-form"]
+    },
+    "reenabled": {
+      "id": "01999999-0000-7000-8000-0000000000f1",
+      "scope": "agent",
+      "scope_id": "01999999-0000-7000-8000-0000000000a1",
+      "reason": "drill: runaway tool loop",
+      "expires_at": null,
+      "ack_at": "2026-09-29T12:00:01.5Z",
+      "reenabled_at": "2026-09-29T12:04:00Z",
+      "mttk_ms": 1500,
+      "audit_event_id": "22222222-2222-7222-8222-222222222222",
+      "status": "reenabled",
+      "expected_ui_state": "reenabled",
+      "expected_actions": []
+    },
+    "expired": {
+      "id": "01999999-0000-7000-8000-0000000000f2",
+      "scope": "agent",
+      "scope_id": "01999999-0000-7000-8000-0000000000a2",
+      "reason": "drill: expired before recovery",
+      "expires_at": "2026-09-29T12:10:00Z",
+      "ack_at": null,
+      "reenabled_at": null,
+      "mttk_ms": null,
+      "audit_event_id": "",
+      "status": "expired",
+      "expected_ui_state": "expired",
+      "expected_actions": []
+    },
+    "expired_after_acknowledged": {
+      "id": "01999999-0000-7000-8000-0000000000f3",
+      "scope": "agent",
+      "scope_id": "01999999-0000-7000-8000-0000000000a3",
+      "reason": "drill: acknowledged then expired before reenable",
+      "expires_at": "2026-09-29T12:10:00Z",
+      "ack_at": "2026-09-29T12:00:01.5Z",
+      "reenabled_at": null,
+      "mttk_ms": 1500,
+      "audit_event_id": "33333333-3333-7333-8333-333333333333",
+      "status": "expired",
+      "expected_ui_state": "expired",
+      "expected_actions": []
+    },
+    "invalid": {
+      "id": "",
+      "scope": "workspace",
+      "scope_id": "",
+      "reason": "",
+      "expires_at": null,
+      "ack_at": null,
+      "reenabled_at": null,
+      "mttk_ms": null,
+      "audit_event_id": "",
+      "status": "workspace",
+      "expected_ui_state": "invalid",
+      "expected_actions": []
+    }
+  },
+  "expect": {
+    "engage_status": 201,
+    "gateway_denies_scope": "agent",
+    "max_deny_latency_seconds": 5,
+    "reenable_restores_only_named_scope": true,
+    "wrong_scope_confirmation_blocked": true,
+    "unacknowledged_reenable_blocked": true,
+    "expired_ack_blocked": true,
+    "expired_reenable_blocked": true
+  }
+}

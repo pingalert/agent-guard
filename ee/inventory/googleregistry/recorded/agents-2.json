@@ -1,0 +1,27 @@
+{
+  "agents": [
+    {
+      "name": "projects/acme-demo/locations/us-central1/agents/agentregistry-c3e5f7a9-2b4d-4f6a-8c0e-3d5f7a9b1c03",
+      "agentId": "urn:agent:projects-acme-demo:projects:acme-demo:locations:us-central1:aiplatform:reasoningEngines:4403",
+      "displayName": "Supplier onboarding agent",
+      "description": "Fictitious agent for the local demo",
+      "location": "us-central1",
+      "version": "2.0.1",
+      "protocols": [{"type": "A2A_AGENT", "protocolVersion": "0.3"}],
+      "uid": "0f6c2d7e-1a2b-4c3d-8e9f-a0b1c2d3e403",
+      "createTime": "2026-11-04T09:00:00Z",
+      "updateTime": "2026-12-01T09:00:00Z"
+    },
+    {
+      "name": "projects/acme-demo/locations/us-central1/agents/agentregistry-d4f6a8b0-3c5e-4a7b-9d1f-4e6a8b0c2d04",
+      "agentId": "urn:agent:projects-acme-demo:projects:acme-demo:locations:us-central1:aiplatform:reasoningEngines:4404",
+      "displayName": "Ops helper password=hidden",
+      "description": "Fictitious agent whose name looks like a credential",
+      "location": "us-central1",
+      "protocols": [{"type": "A2A_AGENT", "protocolVersion": "0.3"}],
+      "uid": "0f6c2d7e-1a2b-4c3d-8e9f-a0b1c2d3e404",
+      "createTime": "2026-11-05T09:00:00Z",
+      "updateTime": "2026-12-01T09:00:00Z"
+    }
+  ]
+}

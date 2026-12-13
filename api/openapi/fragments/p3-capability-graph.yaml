@@ -1,0 +1,93 @@
+# registered-only capability graph (agp.graph). Composed into
+# api/openapi/platform-v1.yaml by scripts/openapi/compose_p3_platform_v1.py (owned by
+# this fragment is appended at the end of that script's EXPECTED_FRAGMENTS,
+# per). Inline block-style schemas only: components.schemas holds proto-backed
+# schemas exclusively. Nodes are agent | tool | delegation, each resolving to a row in the
+# P3 agent/tool registries or the P4 delegation registry; edges are always relation
+# can-invoke. Discovered and shadow inventory (unregistered estate) never appear.
+paths:
+  /v1/agents/capability-graph:
+    get:
+      operationId: getAgentsCapabilityGraph
+      security:
+        - sessionCookie: []
+      summary: >
+        The tenant's registered-only capability graph: registered agents, registered tools
+        and live delegations, joined by can-invoke edges (agp.graph; agent.manage)
+      description: >
+        Read-only; writes nothing to the agent, tool or delegation registries it composes.
+        A node's registry_ref always names a row already live in that registry: a
+        discovered- or shadow-origin agent, a delegation whose grantee does not resolve to
+        a registered agent, or a delegation capability naming no registered tool (for
+        example a vendor SaaS/Copilot declared tool) never becomes a node or an edge. No
+        query parameters are defined; any given is rejected as 400 rather than silently
+        ignored.
+      parameters: []
+      responses:
+        '200':
+          description: The graph, sorted by node and edge id; nodes/edges are empty arrays, never omitted, when nothing is registered yet
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes:
+                    type: array
+                    items: &capabilityNode
+                      type: object
+                      required: [id, kind, registry_ref]
+                      properties:
+                        id:
+                          type: string
+                          description: Opaque node id, unique within this response
+                        kind:
+                          type: string
+                          enum: [agent, tool, delegation]
+                        registry_ref:
+                          type: string
+                          description: The exact row identity in that registry (agent id, tool name, or delegation id)
+                  edges:
+                    type: array
+                    items: &capabilityEdge
+                      type: object
+                      required: [from, to, relation]
+                      properties:
+                        from:
+                          type: string
+                          description: A node id already present in the same response
+                        to:
+                          type: string
+                          description: A node id already present in the same response
+                        relation:
+                          type: string
+                          enum: [can-invoke]
+              example:
+                nodes:
+                  - {id: 'agent:01999999-0000-7000-8000-0000000000e1', kind: agent, registry_ref: 01999999-0000-7000-8000-0000000000e1}
+                  - {id: 'delegation:01999999-0000-7000-8000-00000000d101', kind: delegation, registry_ref: 01999999-0000-7000-8000-00000000d101}
+                  - {id: 'tool:github.pr.merge', kind: tool, registry_ref: github.pr.merge}
+                edges:
+                  - {from: 'agent:01999999-0000-7000-8000-0000000000e1', to: 'delegation:01999999-0000-7000-8000-00000000d101', relation: can-invoke}
+                  - {from: 'delegation:01999999-0000-7000-8000-00000000d101', to: 'tool:github.pr.merge', relation: can-invoke}
+        '400':
+          description: A query parameter was given; this route defines none
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid request, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '401':
+          description: Missing verified identity
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Verified role lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.graph disabled or unmounted, byte-identical to any unknown route
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_NOT_FOUND, message: not found, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '503':
+          description: A composed upstream (agent, tool or delegation registry) failed or is disabled; never a silently incomplete graph
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

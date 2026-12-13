@@ -1,0 +1,19 @@
+{
+  "schema": "tenant-lifecycle-suspend-fixture/v1",
+  "description": "A suspended (or offboarding/offboarded) tenant cannot start new AgentRun, EvaluationRun or ingest work: admission returns FAILED_PRECONDITION (HTTP 412) and no usage metering event is emitted. Resume restores admission.",
+  "steps": [
+    {"action": "admit", "kind": "agent_run", "want_status": 201, "want_usage_events": 1},
+    {"action": "admit", "kind": "evaluation_run", "want_status": 201, "want_usage_events": 2},
+    {"action": "admit", "kind": "ingest", "want_status": 201, "want_usage_events": 3},
+    {"action": "suspend", "want_status": 200, "want_state": "suspended"},
+    {"action": "admit", "kind": "agent_run", "want_status": 412, "want_usage_events": 3},
+    {"action": "admit", "kind": "evaluation_run", "want_status": 412, "want_usage_events": 3},
+    {"action": "admit", "kind": "ingest", "want_status": 412, "want_usage_events": 3},
+    {"action": "suspend", "want_status": 412, "want_state": "suspended"},
+    {"action": "resume", "want_status": 200, "want_state": "active"},
+    {"action": "admit", "kind": "agent_run", "want_status": 201, "want_usage_events": 4},
+    {"action": "offboard_begin", "want_status": 200, "want_state": "offboarding"},
+    {"action": "admit", "kind": "evaluation_run", "want_status": 412, "want_usage_events": 4},
+    {"action": "resume", "want_status": 412, "want_state": "offboarding"}
+  ]
+}

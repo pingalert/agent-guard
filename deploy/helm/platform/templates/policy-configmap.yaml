@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.policy.bundle.name }}
+  labels:
+    app.kubernetes.io/name: platform-authz
+    app.kubernetes.io/component: policy
+  annotations:
+    policy.bundle.version: {{ .Values.policy.bundle.version | quote }}
+    policy.bundle.digest: {{ .Values.policy.bundle.digest | quote }}
+    agentguard.pingalert.io/policy-source: {{ .Values.policy.bundle.source | quote }}
+    agentguard.pingalert.io/note: config only, not chart conformance
+data:
+  authz.rego: |
+{{ .Files.Get "files/authz.rego" | indent 4 }}

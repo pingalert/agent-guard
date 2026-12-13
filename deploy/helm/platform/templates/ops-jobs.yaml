@@ -1,0 +1,536 @@
+{{- /*
+the scheduled audit-archive jobs. opsJobs.enabled renders three CronJobs that run
+cmd/audit-archive in its --all-tenants mode as the archive service principal: export (new audit events into WORM
+segments), sweep (agent trail links past 30 days, unless the tenant is held) and verify (the archive re-derived;
+exit 3 on tampering or an export fork). Topologies staging, prod-saas, dedicated and hybrid-control only, never with the in-chart
+Postgres, and only with an https:// objectStore.endpoint. The schedules (UTC, each daily: the success-age alert
+waits two 24-hour intervals), the segment size, the verify lookback, the DSN file path and the bucket come from the
+chart fragment values-fragments/audit-archive.yaml, which is authoritative. The operator supplies the image (a
+digest whose entrypoint is /audit-archive), the Secret holding the DSN of a login that is a member of
+audit_archive_app only (shared migration 0024; the binary refuses any broader login) and the Secret holding
+object-store keys limited to the archive bucket; sweep pods get no object-store keys.: export and segment-sweep run with
+AUDIT_ARCHIVE_OBJECT_LOCK_REQUIRED from opsJobs.objectLockRequired, set per environment (the job refuses a bucket that is not in
+COMPLIANCE mode with a default retention of at least 365 days), and a fourth CronJob, segment-sweep (daily, fragment
+segmentSweepSchedule), renders only when opsJobs.objectStoreSweepSecretName names the Secret of a key that may list and delete versions. No pod mounts a Kubernetes API
+token. With the Prometheus Operator CRD installed, PrometheusRule platform-ops-jobs alerts from kube-state-metrics'
+CronJob series: no success for two intervals, no success series at all for two intervals (kube-state-metrics
+missing included), and the last scheduled run not succeeded within its deadline (a first-ever run
+included). With the jobs on, templates/alertmanager-config.yaml routes the critical OpsJobFailure alerts to paging. docs/operator/audit-archive-jobs.md.
+*/ -}}
+{{- if .Values.opsJobs.enabled }}
+{{- $ops := .Values.opsJobs }}
+{{- if not (has .Values.topology (list "staging" "prod-saas" "dedicated" "hybrid-control")) }}
+{{- fail (printf "opsJobs.enabled is refused in topology %s: the archive jobs run against an external control-plane Postgres (staging, prod-saas, dedicated, hybrid-control)" .Values.topology) }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+{{- fail "opsJobs.enabled is refused with postgres.enabled: the in-chart Postgres admits only its listed clients" }}
+{{- end }}
+{{- if not (hasPrefix "https://" .Values.objectStore.endpoint) }}
+{{- fail "opsJobs.enabled needs an https:// objectStore.endpoint" }}
+{{- end }}
+{{- $image := required "opsJobs.image is required with opsJobs.enabled" $ops.image }}
+{{- $dbSecret := required "opsJobs.databaseSecretName is required with opsJobs.enabled" $ops.databaseSecretName }}
+{{- $storeSecret := required "opsJobs.objectStoreSecretName is required with opsJobs.enabled" $ops.objectStoreSecretName }}
+{{- $fragment := fromYaml (.Files.Get "values-fragments/audit-archive.yaml") }}
+{{- $job := dig "auditArchive" "job" dict $fragment }}
+{{- $bucket := required "values-fragments/audit-archive.yaml: auditArchive.objectStore.bucket is required" (dig "auditArchive" "objectStore" "bucket" "" $fragment) }}
+{{- $dsnFile := required "values-fragments/audit-archive.yaml: auditArchive.job.databaseUrlSecretFile is required" (get $job "databaseUrlSecretFile") }}
+{{- $segmentSize := int (required "values-fragments/audit-archive.yaml: auditArchive.job.segmentSize is required" (get $job "segmentSize")) }}
+{{- $lookbackDays := int (required "values-fragments/audit-archive.yaml: auditArchive.job.verifyLookbackDays is required" (get $job "verifyLookbackDays")) }}
+{{- $lockRequired := toString (dig "objectLockRequired" true $ops) }}
+{{- $sweepSecret := default "" $ops.objectStoreSweepSecretName }}
+{{- $jobs := list }}
+{{- $jobs = append $jobs (dict "name" "export" "schedule" (get $job "schedule") "deadline" 10800 "store" true "secret" $storeSecret "lock" true "severity" "critical") }}
+{{- $jobs = append $jobs (dict "name" "sweep" "schedule" (get $job "sweepSchedule") "deadline" 3600 "store" false "secret" "" "lock" false "severity" "warning") }}
+{{- $jobs = append $jobs (dict "name" "verify" "schedule" (get $job "verifySchedule") "deadline" 7200 "store" true "secret" $storeSecret "lock" false "severity" "critical") }}
+{{- if $sweepSecret }}
+{{- $jobs = append $jobs (dict "name" "segment-sweep" "schedule" (required "values-fragments/audit-archive.yaml: auditArchive.job.segmentSweepSchedule is required with opsJobs.objectStoreSweepSecretName" (get $job "segmentSweepSchedule")) "deadline" 3600 "store" true "secret" $sweepSecret "lock" true "severity" "warning") }}
+{{- end }}
+{{- range $jobs }}
+{{- if not (regexMatch "^[0-5]?[0-9] (1?[0-9]|2[0-3]) [*] [*] [*]$" (toString .schedule)) }}
+{{- fail (printf "values-fragments/audit-archive.yaml: the %s schedule %q must be daily (M H * * *, UTC): the success-age alert waits two 24-hour intervals" .name (toString .schedule)) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-audit-archive
+  labels:
+    app.kubernetes.io/name: platform-audit-archive
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# The archive pods reach DNS, the control-plane Postgres and the object store; nothing reaches them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-audit-archive
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: platform-audit-archive
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" .Values.objectStore.endpoint }}
+          protocol: TCP
+{{- range $jobs }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: platform-audit-archive-{{ .name }}
+  labels:
+    app.kubernetes.io/name: platform-audit-archive-{{ .name }}
+    app.kubernetes.io/component: ops-job
+    {{- include "platform.labels" $ | nindent 4 }}
+spec:
+  schedule: {{ .schedule | quote }}
+  timeZone: Etc/UTC
+  # A run still going when the next is due: the next is skipped, never run beside it.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app: platform-audit-archive
+        {{- include "platform.labels" $ | nindent 8 }}
+    spec:
+      # No retry inside a Job: the next scheduled run is the retry, so an attempt never starts with the deadline
+      # nearly spent.
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ .deadline }}
+      podFailurePolicy:
+        rules:
+          # Exit 3 is an integrity finding (a broken archive or an export fork); 2 is left to a Go runtime crash.
+          - action: FailJob
+            onExitCodes:
+              containerName: audit-archive
+              operator: In
+              values: [3]
+      template:
+        metadata:
+          labels:
+            app: platform-audit-archive
+            platform.agentguard.pingalert.io/ops-job: {{ .name }}
+            {{- include "platform.labels" $ | nindent 12 }}
+        spec:
+          serviceAccountName: platform-audit-archive
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: audit-archive
+              image: {{ $image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["/audit-archive"]
+              args:
+                - {{ .name | quote }}
+                - "--all-tenants"
+                - "--tenant-budget"
+                - "15m"
+                # The run ends ten minutes before the Job's deadline, so its report is printed.
+                - "--run-budget"
+                - {{ printf "%ds" (sub .deadline 600) | quote }}
+                {{- if eq .name "export" }}
+                - "--segment-size"
+                - {{ $segmentSize | toString | quote }}
+                - "--environment"
+                - {{ $.Values.topology | quote }}
+                {{- end }}
+                {{- if eq .name "verify" }}
+                - "--lookback"
+                - {{ printf "%dh" (mul $lookbackDays 24) | quote }}
+                {{- end }}
+              env:
+                - name: AUDIT_ARCHIVE_DATABASE_URL_FILE
+                  value: {{ $dsnFile | quote }}
+                {{- if .store }}
+                - name: AUDIT_ARCHIVE_S3_ENDPOINT
+                  value: {{ $.Values.objectStore.endpoint | quote }}
+                - name: AUDIT_ARCHIVE_S3_BUCKET
+                  value: {{ $bucket | quote }}
+                {{- with $ops.objectStoreRegion }}
+                - name: AUDIT_ARCHIVE_S3_REGION
+                  value: {{ . | quote }}
+                {{- end }}
+                - name: AUDIT_ARCHIVE_S3_ACCESS_KEY_FILE
+                  value: /var/run/secrets/audit-archive-objects/access-key
+                - name: AUDIT_ARCHIVE_S3_SECRET_KEY_FILE
+                  value: /var/run/secrets/audit-archive-objects/secret-key
+                {{- if .lock }}
+                - name: AUDIT_ARCHIVE_OBJECT_LOCK_REQUIRED
+                  value: {{ $lockRequired | quote }}
+                {{- end }}
+                {{- end }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: audit-archive-db
+                  mountPath: {{ dir $dsnFile | quote }}
+                  readOnly: true
+                {{- if .store }}
+                - name: audit-archive-objects
+                  mountPath: /var/run/secrets/audit-archive-objects
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: audit-archive-db
+              secret:
+                secretName: {{ $dbSecret | quote }}
+                items:
+                  - key: database-url
+                    path: {{ base $dsnFile | quote }}
+            {{- if .store }}
+            - name: audit-archive-objects
+              secret:
+                secretName: {{ .secret | quote }}
+                items:
+                  - key: access-key
+                    path: access-key
+                  - key: secret-key
+                    path: secret-key
+            {{- end }}
+{{- end }}
+{{- if $.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platform-ops-jobs
+  labels:
+    app.kubernetes.io/name: platform-ops-jobs
+    app.kubernetes.io/component: alerting
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: platform-ops-jobs
+      rules:
+        {{- range $jobs }}
+        {{- $series := printf "{namespace=%q,cronjob=\"platform-audit-archive-%s\"}" $.Release.Namespace .name }}
+        - alert: OpsJobFailure
+          expr: {{ printf "time() - max(kube_cronjob_status_last_successful_time%s) > 172800" $series | quote }}
+          for: 10m
+          labels:
+            severity: {{ .severity }}
+            service: audit-archive
+            signal: {{ printf "%s_success_age" .name }}
+          annotations:
+            summary: {{ printf "audit-archive %s: no successful run for two daily intervals" .name | quote }}
+            description: {{ printf "kube-state-metrics reports the last successful run of CronJob platform-audit-archive-%s more than 48 hours ago." .name | quote }}
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/audit-archive-jobs.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "absent(kube_cronjob_status_last_successful_time%s)" $series | quote }}
+          for: 48h
+          labels:
+            severity: {{ .severity }}
+            service: audit-archive
+            signal: {{ printf "%s_success_missing" .name }}
+          annotations:
+            summary: {{ printf "audit-archive %s: no success recorded for two daily intervals" .name | quote }}
+            description: {{ printf "No kube_cronjob_status_last_successful_time series for CronJob platform-audit-archive-%s for 48 hours: the job never succeeded, or kube-state-metrics is not scraped." .name | quote }}
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/audit-archive-jobs.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "max(kube_cronjob_status_last_schedule_time%s) > (max(kube_cronjob_status_last_successful_time%s) or vector(0))" $series $series | quote }}
+          for: {{ printf "%dm" (div (add .deadline 1800) 60) }}
+          labels:
+            severity: {{ .severity }}
+            service: audit-archive
+            signal: {{ printf "%s_last_run_failed" .name }}
+          annotations:
+            summary: {{ printf "audit-archive %s: the last scheduled run did not succeed within its deadline" .name | quote }}
+            description: {{ printf "The last scheduled run of CronJob platform-audit-archive-%s has not succeeded 30 minutes past its deadline (a first-ever failure included; a verify exit 3 fails the Job at once)." .name | quote }}
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/audit-archive-jobs.md"
+        {{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+the scheduled logical backup of the control-plane Postgres, independent of the archive jobs
+above. opsJobs.backup.enabled renders CronJob platform-postgres-backup: pg_dumpall (globals, no role passwords) and
+pg_dump (custom format) from the chart's pinned postgres image (postgres.image) into the operator's
+PersistentVolumeClaim, one directory per run, keeping the newest opsJobs.backup.keep complete runs. The schedule is
+the topology's approved RPO in docs/runbooks/recovery.md (scripts/helm/ops_jobs_render_test.py holds the two equal):
+hourly for prod-saas, dedicated and hybrid-control (1h), daily for staging (24h). Other topologies are refused:
+hybrid-dp's RPO covers data-plane payloads, not a control-plane Postgres; airgap has no target; local and ci run the
+in-chart Postgres. A run that fails, or whose dump holds no platform_migration_ledger data, exits non-zero and keeps
+nothing. With the Prometheus Operator CRD, PrometheusRule platform-postgres-backup raises OpsJobFailure from
+kube-state-metrics' CronJob series: no success for two RPO intervals, no success series for two intervals,
+the last scheduled run not succeeded in time. The login comes by reference: Secret opsJobs.backup.databaseSecretName,
+keys database-url (a DSN without password or sslmode) and password, and an optional ca.crt for verify-full. The job
+refuses a DSN holding a password, sslmode or a percent-encoded parameter, a second run while one holds the claim's lock, and a login that is not
+exactly LOGIN, BYPASSRLS and pg_read_all_data over TLS. Restore: docs/runbooks/recovery.md.
+*/ -}}
+{{- if .Values.opsJobs.backup.enabled }}
+{{- $backup := .Values.opsJobs.backup }}
+{{- $rpoSeconds := dict "staging" 86400 "prod-saas" 3600 "dedicated" 3600 "hybrid-control" 3600 }}
+{{- $rpo := int (get $rpoSeconds .Values.topology | default 0) }}
+{{- if not $rpo }}
+{{- fail (printf "opsJobs.backup.enabled is refused in topology %s: docs/runbooks/recovery.md declares no control-plane Postgres RPO for it" .Values.topology) }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+{{- fail "opsJobs.backup.enabled is refused with postgres.enabled: the in-chart Postgres admits only its listed clients" }}
+{{- end }}
+{{- $dbSecret := required "opsJobs.backup.databaseSecretName is required with opsJobs.backup.enabled" $backup.databaseSecretName }}
+{{- $claim := required "opsJobs.backup.claimName is required with opsJobs.backup.enabled" $backup.claimName }}
+{{- $timings := dict "3600" (dict "schedule" "7 * * * *" "deadline" 2700 "start" 600 "failedFor" "60m") "86400" (dict "schedule" "7 1 * * *" "deadline" 10800 "start" 3600 "failedFor" "210m") }}
+{{- $t := required (printf "opsJobs.backup: no schedule for an RPO of %d seconds" $rpo) (get $timings (toString $rpo)) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-postgres-backup
+  labels:
+    app.kubernetes.io/name: platform-postgres-backup
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# The backup pods reach DNS and the control-plane Postgres; nothing reaches them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-postgres-backup
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: platform-postgres-backup
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: platform-postgres-backup
+  labels:
+    app.kubernetes.io/name: platform-postgres-backup
+    app.kubernetes.io/component: ops-job
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  # Once per RPO interval of the topology (docs/runbooks/recovery.md), UTC.
+  schedule: {{ get $t "schedule" | quote }}
+  timeZone: Etc/UTC
+  # A run still going when the next is due: the next is skipped, never run beside it.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ get $t "start" }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app: platform-postgres-backup
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      # No retry inside a Job: the next scheduled run is the retry.
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ get $t "deadline" }}
+      template:
+        metadata:
+          labels:
+            app: platform-postgres-backup
+            {{- include "platform.labels" . | nindent 12 }}
+        spec:
+          serviceAccountName: platform-postgres-backup
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: postgres-backup
+              image: {{ .Values.postgres.image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "-c"]
+              # Never prints the DSN or the password. Refuses a DSN holding a password, sslmode or a percent-encoded parameter, a concurrent run and a
+              # login that is not exactly LOGIN, BYPASSRLS and pg_read_all_data over TLS. A run is promoted from
+              # .partial-<stamp> only when pg_restore reads the dump and it holds the platform_migration_ledger data;
+              # any failure exits non-zero and keeps nothing.
+              args:
+                - |
+                  set -eu
+                  umask 077
+                  trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "postgres-backup: FAILED exit $rc" >&2; fi' EXIT
+                  root=${PG_BACKUP_DIR:?}
+                  dsn=$(cat "$PG_BACKUP_DATABASE_URL_FILE")
+                  probe=$(printf '%s' "$dsn" | tr -d '[:space:]')
+                  case "$probe" in *password=*|*://*:*@*) echo "postgres-backup: database-url must not hold the password (Secret key password)" >&2; exit 1;; esac
+                  case "$probe" in *sslmode=*|*sslrootcert=*) echo "postgres-backup: database-url must not set sslmode or sslrootcert (the job sets verify-full)" >&2; exit 1;; esac
+                  case "$probe" in *\?*%*) echo "postgres-backup: database-url must not percent-encode its parameters" >&2; exit 1;; esac
+                  PGPASSWORD=$(cat "$PG_BACKUP_PASSWORD_FILE"); export PGPASSWORD
+                  export PGSSLMODE=verify-full
+                  if [ -f /var/run/secrets/postgres-backup/ca.crt ]; then PGSSLROOTCERT=/var/run/secrets/postgres-backup/ca.crt; else PGSSLROOTCERT=system; fi; export PGSSLROOTCERT
+                  export PGCONNECT_TIMEOUT=10
+                  exec 9>"$root/.lock"
+                  flock -n 9 || { echo "postgres-backup: another run holds the lock" >&2; exit 1; }
+                  check="WITH RECURSIVE me AS (SELECT * FROM pg_catalog.pg_roles WHERE rolname = current_user),
+                    granted(oid) AS (SELECT roleid FROM pg_catalog.pg_auth_members WHERE member = (SELECT oid FROM me)
+                      UNION SELECT m.roleid FROM pg_catalog.pg_auth_members m JOIN granted g ON m.member = g.oid)
+                    SELECT CASE
+                    WHEN session_user <> current_user THEN 'session_user'
+                    WHEN me.rolsuper THEN 'superuser'
+                    WHEN me.rolcreaterole THEN 'createrole'
+                    WHEN me.rolcreatedb THEN 'createdb'
+                    WHEN me.rolreplication THEN 'replication'
+                    WHEN NOT me.rolbypassrls THEN 'bypass_rls'
+                    WHEN (SELECT coalesce(pg_catalog.array_agg(rolname::text ORDER BY rolname), '{}') FROM pg_catalog.pg_roles WHERE oid IN (SELECT oid FROM granted)) <> ARRAY['pg_read_all_data'] THEN 'roles'
+                    WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = me.oid AND admin_option) THEN 'roles'
+                    WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND (pg_catalog.has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT, UPDATE'))) THEN 'write'
+                    WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = me.oid) OR EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = me.oid) OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = me.oid) OR EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database() AND datdba = me.oid) THEN 'owner'
+                    WHEN NOT coalesce((SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()), false) THEN 'ssl'
+                    ELSE 'ok' END FROM me"
+                  refused=$(psql --dbname="$dsn" -XAtq -v ON_ERROR_STOP=1 -c "$check")
+                  if [ "$refused" != ok ]; then echo "postgres-backup: login refused: $refused" >&2; exit 1; fi
+                  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+                  work="$root/.partial-$stamp"
+                  find "$root" -mindepth 1 -maxdepth 1 -type d -name '.partial-*' -exec rm -rf -- {} +
+                  mkdir -- "$work"
+                  pg_dumpall --dbname="$dsn" --globals-only --no-role-passwords --file="$work/globals.sql"
+                  pg_dump --dbname="$dsn" --format=custom --file="$work/platform.dump"
+                  pg_restore --list "$work/platform.dump" > "$work/toc.list"
+                  if ! grep -q ' TABLE DATA public platform_migration_ledger ' "$work/toc.list"; then
+                    echo "postgres-backup: the dump holds no platform_migration_ledger data" >&2; exit 1
+                  fi
+                  (cd "$work" && sha256sum globals.sql platform.dump toc.list > SHA256SUMS)
+                  sync
+                  mv -T -- "$work" "$root/$stamp"
+                  ls -1 "$root" | grep -E '^[0-9]{8}T[0-9]{6}Z$' | sort -r | tail -n +"$((PG_BACKUP_KEEP + 1))" | while read -r old; do rm -rf -- "${root:?}/${old:?}"; done
+                  echo "postgres-backup: OK $stamp"
+              env:
+                - name: PG_BACKUP_DIR
+                  value: /var/lib/platform-backup
+                - name: PG_BACKUP_DATABASE_URL_FILE
+                  value: /var/run/secrets/postgres-backup/database-url
+                - name: PG_BACKUP_PASSWORD_FILE
+                  value: /var/run/secrets/postgres-backup/password
+                - name: PG_BACKUP_KEEP
+                  value: {{ $backup.keep | int | toString | quote }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: backups
+                  mountPath: /var/lib/platform-backup
+                - name: credentials
+                  mountPath: /var/run/secrets/postgres-backup
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ $claim | quote }}
+            # Only the keys the job reads: database-url and password, and ca.crt when the Secret holds one.
+            - name: credentials
+              projected:
+                defaultMode: 0440
+                sources:
+                  - secret:
+                      name: {{ $dbSecret | quote }}
+                      items:
+                        - key: database-url
+                          path: database-url
+                        - key: password
+                          path: password
+                  - secret:
+                      name: {{ $dbSecret | quote }}
+                      optional: true
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+{{- if .Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+{{- $series := printf "{namespace=%q,cronjob=\"platform-postgres-backup\"}" .Release.Namespace }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platform-postgres-backup
+  labels:
+    app.kubernetes.io/name: platform-postgres-backup
+    app.kubernetes.io/component: alerting
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: platform-postgres-backup
+      rules:
+        - alert: OpsJobFailure
+          expr: {{ printf "time() - max(kube_cronjob_status_last_successful_time%s) > %d" $series (mul 2 $rpo) | quote }}
+          for: 10m
+          labels:
+            severity: critical
+            service: postgres-backup
+            signal: backup_success_age
+          annotations:
+            summary: "postgres-backup: no successful backup for two RPO intervals"
+            description: {{ printf "kube-state-metrics reports the last successful run of CronJob platform-postgres-backup more than %d seconds ago (twice the %s RPO)." (mul 2 $rpo) .Values.topology | quote }}
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/recovery.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "absent(kube_cronjob_status_last_successful_time%s)" $series | quote }}
+          for: {{ printf "%dm" (div (mul 2 $rpo) 60) }}
+          labels:
+            severity: critical
+            service: postgres-backup
+            signal: backup_success_missing
+          annotations:
+            summary: "postgres-backup: no success recorded for two RPO intervals"
+            description: "No kube_cronjob_status_last_successful_time series for CronJob platform-postgres-backup for two RPO intervals: the backup never succeeded, or kube-state-metrics is not scraped."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/recovery.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "max(kube_cronjob_status_last_schedule_time%s) > (max(kube_cronjob_status_last_successful_time%s) or vector(0))" $series $series | quote }}
+          for: {{ get $t "failedFor" }}
+          labels:
+            severity: critical
+            service: postgres-backup
+            signal: backup_last_run_failed
+          annotations:
+            summary: "postgres-backup: the last scheduled backup did not succeed in time"
+            description: "The last scheduled run of CronJob platform-postgres-backup has not succeeded past its deadline (a first-ever failure included)."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/recovery.md"
+{{- end }}
+{{- end }}

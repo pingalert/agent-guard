@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.agent.version.created.json",
+  "title": "agp.agent.version.created",
+  "description": "An agent version was created.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.agent.version.created"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agent-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "ordinal",
+        "artifact_digest",
+        "config_digest",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "ordinal": {
+          "type": "string",
+          "description": "Version ordinal."
+        },
+        "artifact_digest": {
+          "type": "string",
+          "description": "Digest of the artifact."
+        },
+        "config_digest": {
+          "type": "string",
+          "description": "Digest of the configuration."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "model_digest": {
+          "type": "string",
+          "description": "Digest of the model."
+        },
+        "prompt_digest": {
+          "type": "string",
+          "description": "Digest of the prompt."
+        },
+        "tool_digest": {
+          "type": "string",
+          "description": "Digest of the tool set."
+        },
+        "policy_digest": {
+          "type": "string",
+          "description": "Digest of the policy."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777736",
+      "source": "urn:pingalert:agentguard:agp:agents",
+      "type": "agp.agent.version.created",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agent-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "ordinal": "1",
+        "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "config_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "model_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "prompt_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "tool_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "policy_digest": "6666666666666666666666666666666666666666666666666666666666666666"
+      }
+    }
+  ]
+}

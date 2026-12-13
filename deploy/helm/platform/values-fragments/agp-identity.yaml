@@ -1,0 +1,18 @@
+# Fragment owned by (agp.identity: Delegation). Composed and validated by
+# scripts/helm/compose_p4_values.py and loaded verbatim by
+# templates/p4-values-fragments.yaml. values.schema.json is closed and admits no agp.*, so
+# agp.identity is not a key of values.yaml (recorded in the task evidence blocked_by).
+#
+# agp.identity gates the Delegation HTTP API (internal/modules/governance/delegation) and
+# the Tool Gateway's P4 checks (cmd/tool-gw: AGP_IDENTITY_ENABLED). Disabled
+# means no delegation route (every path an indistinguishable 404) and the gateway skips the
+# delegation, identity, risk and approval checks; the P3 capability -> OPA -> execute path
+# is unchanged. Enabled, every tool invoke must prove its delegation chain (deny-closed).
+# the shipped default is on. It is effective only where modules.governance.enabled
+# is true (templates/spire-server.yaml, platform.spire.enabled): SPIRE and its entries render only in
+# spire.topologies (local, ci and airgap never), and without governance the flag is inert.
+# The governance control migration (migrations/modules/governance/0005_agp_identity) still
+# runs with the pack off, and retained delegations are never deleted.
+agp:
+  identity:
+    enabled: true

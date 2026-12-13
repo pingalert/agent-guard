@@ -1,0 +1,26 @@
+{
+  "description": "Fixture: a no-op run start and the script played by the script adapter. IDs are fixed canonical UUIDv7 test values; no paid model API is involved.",
+  "start": {
+    "tenant_id": "01999999-0000-7000-8000-000000000001",
+    "agent_version_id": "01999999-0000-7000-8000-0000000000c1",
+    "purpose": "evaluate",
+    "environment": "local",
+    "idempotency_key": "runtime-noop-start-1"
+  },
+  "expect": {
+    "adapter": "noop",
+    "state": "running",
+    "events": ["run.started"],
+    "state_after_cancel": "cancelled",
+    "start_event_type": "agp.agent.run.started",
+    "cancel_event_type": "agp.agent.run.cancelled"
+  },
+  "script": {
+    "steps": [
+      {"type": "run.output", "data": {"step": "plan"}},
+      {"type": "run.awaiting_input", "data": {"reason": "approval"}},
+      {"type": "run.output", "data": {"step": "act"}},
+      {"type": "run.succeeded"}
+    ]
+  }
+}

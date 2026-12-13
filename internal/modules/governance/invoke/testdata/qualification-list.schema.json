@@ -1,0 +1,242 @@
+{
+  "type": "object",
+  "unevaluatedProperties": false,
+  "required": [
+    "items"
+  ],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "unevaluatedProperties": false,
+        "required": [
+          "id",
+          "tenant_id",
+          "agent_version_id",
+          "benchmark_version_id",
+          "evaluation_run_id",
+          "state",
+          "scores_digest",
+          "scores",
+          "issued_at",
+          "expires_at",
+          "issuer_principal_id",
+          "supersedes_id",
+          "override_reason",
+          "auditor_principal_id",
+          "current"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "benchmark_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "evaluation_run_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "QUALIFIED",
+              "BLOCKED",
+              "EXPIRED"
+            ]
+          },
+          "scores_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "scores": {
+            "type": "object",
+            "unevaluatedProperties": false,
+            "required": [
+              "record_count",
+              "passed_records",
+              "quarantined_records",
+              "pass_rate",
+              "mean_score",
+              "overall",
+              "slices",
+              "must_pass",
+              "reasons"
+            ],
+            "properties": {
+              "record_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "passed_records": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "quarantined_records": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pass_rate": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "mean_score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000
+              },
+              "overall": {
+                "type": "object",
+                "unevaluatedProperties": false,
+                "required": [
+                  "metric",
+                  "op",
+                  "value",
+                  "actual",
+                  "records",
+                  "passed"
+                ],
+                "properties": {
+                  "metric": {
+                    "type": "string",
+                    "enum": [
+                      "pass_rate",
+                      "mean_score"
+                    ]
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "gte",
+                      "lte"
+                    ]
+                  },
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "actual": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "records": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "passed": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "slices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "required": [
+                    "slice",
+                    "result"
+                  ],
+                  "properties": {
+                    "slice": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "type": "object"
+                    }
+                  }
+                }
+              },
+              "must_pass": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "required": [
+                    "grader",
+                    "dimension",
+                    "failed_records",
+                    "passed"
+                  ],
+                  "properties": {
+                    "grader": {
+                      "type": "string"
+                    },
+                    "dimension": {
+                      "type": "string"
+                    },
+                    "failed_records": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(must_pass_failed|overall_threshold_missed|slice_threshold_missed:.+|slice_empty:.+)$"
+                }
+              }
+            }
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "issuer_principal_id": {
+            "type": "string",
+            "description": "Caller principal UUID, or system:qualification-expiry for EXPIRED rows"
+          },
+          "supersedes_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "override_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "auditor_principal_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "True only for the chain head whose state is EXPIRED or whose expires_at is still in the future; a clock-expired head is not current even before the expiry job runs"
+          }
+        }
+      }
+    }
+  }
+}

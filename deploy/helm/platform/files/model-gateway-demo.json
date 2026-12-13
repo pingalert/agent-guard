@@ -1,0 +1,14 @@
+{
+  "schema": "control-api-model-gateway.v1",
+  "tenant_budget_micros": 1000000,
+  "models": {
+    "demo-chat": {
+      "upstream": "https://llm.demo.example.invalid/v1/chat/completions",
+      "upstream_model": "demo-chat",
+      "key_file": "/etc/control-api/model-keys/demo-chat",
+      "reserve_micros": 5000,
+      "input_micros_per_token": 10,
+      "output_micros_per_token": 30
+    }
+  }
+}

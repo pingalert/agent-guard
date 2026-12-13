@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.shadow.item.discovered.json",
+  "title": "agp.shadow.item.discovered",
+  "description": "A shadow agent item was discovered and recorded.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.shadow.item.discovered"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "origin",
+        "attachment_mode",
+        "coverage_percent",
+        "qualify_eligible",
+        "kind",
+        "source_feed",
+        "transport",
+        "external_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "description": "Origin of the agent."
+        },
+        "attachment_mode": {
+          "type": "string",
+          "description": "How the agent is attached."
+        },
+        "coverage_percent": {
+          "type": "string",
+          "description": "Coverage percentage."
+        },
+        "qualify_eligible": {
+          "type": "string",
+          "description": "Whether the agent may be qualified.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "description": "Kind of the subject."
+        },
+        "source_feed": {
+          "type": "string",
+          "description": "Feed the item came from."
+        },
+        "transport": {
+          "type": "string",
+          "description": "Transport the item was seen on."
+        },
+        "external_sha256": {
+          "type": "string",
+          "description": "Digest of the external identifier."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777750",
+      "source": "urn:pingalert:agentguard:agp:shadow",
+      "type": "agp.shadow.item.discovered",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "origin": "discovered",
+        "attachment_mode": "discovered",
+        "coverage_percent": "0",
+        "qualify_eligible": "false",
+        "kind": "agent",
+        "source_feed": "feed-1",
+        "transport": "push",
+        "external_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

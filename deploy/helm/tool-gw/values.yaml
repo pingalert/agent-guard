@@ -1,0 +1,79 @@
+# Tool Gateway chart. Installed next to deploy/helm/platform in the same
+# namespace. agp.tools.enabled mirrors the composed platform value of the same key
+# (scripts/helm/compose_p3_values.py); off (the default) renders no workload at all:
+# no Deployment, Service or NetworkPolicy, and the invoke route does not exist.
+agp:
+  tools:
+    enabled: false
+
+topology: staging
+
+# Structural placeholder digest; release pipelines substitute the signed tool-gw image.
+image: registry.example.invalid/tool-gw@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+replicas: 2
+port: 8080
+
+# Secret holding key "database-url": DSN of the RLS-bound tenancy_app role.
+databaseSecretName: tool-gw-database
+
+policy:
+  # ConfigMap rendered by the platform chart (templates/policy-configmap.yaml, key
+  # authz.rego); the gateway evaluates exactly the platform bundle.
+  configMapName: platform-authz
+  version: platform-authz-v1
+
+# the Policy Studio. Enabled outside topology local, the gateway needs the policy public key
+# (operator Secret publicKeySecretName, item public-keys.pem: one to eight P-256 PUBLIC KEY PEM
+# blocks, the public half of the worker's signing key) or it refuses every tenant that has a
+# published version; the render fails without it.
+policyStudio:
+  enabled: false
+  publicKeySecretName: ""
+
+# Shared per-tenant gateway quota (internal/shared/ratelimit). Without valkeyAddr the
+# gateway limiter stays deny-closed and every invocation is refused (503).
+rateLimit:
+  valkeyAddr: ""
+  # Secret holding key "password" for Valkey; empty means no AUTH.
+  valkeySecretName: ""
+  gatewayPerMinute: 60
+
+telemetry:
+  # Optional allowlisted OTLP/HTTP exporter, e.g. https://collector.example.org
+  otlpEndpoint: ""
+  otlpAllowedHost: ""
+
+networkPolicy:
+  # Pods allowed to call POST /v1/tool-gateway/invoke.
+  callers:
+    - app: control-api
+  # Pods allowed to scrape /metrics on the gateway port.
+  metricsScrapers:
+    - app: platform-otel-collector
+  dns:
+    namespaceLabels:
+      kubernetes.io/metadata.name: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # In-cluster peers by pod label; set cidr instead for an external endpoint.
+  postgres:
+    podLabels:
+      app: postgres
+    cidr: ""
+    port: 5432
+  valkey:
+    podLabels:
+      app: valkey
+    cidr: ""
+    port: 6379
+  otelCollector:
+    podLabels:
+      app: platform-otel-collector
+    port: 4318
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

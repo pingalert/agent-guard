@@ -1,0 +1,26 @@
+# the audit archive job of the local demo (Compose service audit-archive, profile archive:
+# never started by `up`; used with `scripts/local_compose.py run audit-archive export ...`). It
+# archives a tenant's audit events as write-once segments in the object store and records each
+# segment in the index the evidence trail reads. Build inputs are the agent-guard import closure
+# of ./cmd/audit-archive (scripts/local_compose.py COPY_DIRS["auditarchive"];
+# scripts/test_local_compose.py checks both against go list -deps). Local demo only.
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/audit-archive ./cmd/audit-archive
+COPY gen/go/platform/v1 ./gen/go/platform/v1
+COPY internal/adapters/secrets ./internal/adapters/secrets
+COPY internal/shared/audit ./internal/shared/audit
+COPY internal/shared/contracts ./internal/shared/contracts
+COPY internal/shared/events ./internal/shared/events
+COPY internal/shared/rbac ./internal/shared/rbac
+COPY internal/shared/storage/object ./internal/shared/storage/object
+COPY internal/shared/tenancy ./internal/shared/tenancy
+COPY internal/shared/types ./internal/shared/types
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /audit-archive ./cmd/audit-archive
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /audit-archive /audit-archive
+USER 65532:65532
+ENTRYPOINT ["/audit-archive"]

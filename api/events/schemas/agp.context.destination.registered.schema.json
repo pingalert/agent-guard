@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.context.destination.registered.json",
+  "title": "agp.context.destination.registered",
+  "description": "A flow destination was registered or its visibility replaced.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.context.destination.registered"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/context-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "destination_kind",
+        "visibility",
+        "version",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "destination_kind": {
+          "type": "string",
+          "description": "Kind of destination."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Destination visibility."
+        },
+        "version": {
+          "type": "string",
+          "description": "Version or revision number of the resource after the change, as decimal text."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777741",
+      "source": "urn:pingalert:agentguard:agp:context",
+      "type": "agp.context.destination.registered",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/context-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "destination_kind": "model",
+        "visibility": "internal",
+        "version": "1",
+        "request_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

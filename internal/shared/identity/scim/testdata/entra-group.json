@@ -1,0 +1,17 @@
+{
+  "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+  "id": "8c601452-959b-4a95-a1c2-3b5c7e8d9f0a",
+  "externalId": "8c601452-959b-4a95-a1c2-3b5c7e8d9f0a",
+  "displayName": "Recorded Engineering",
+  "members": [
+    {
+      "value": "00u1recordeddelete01",
+      "display": "ada.recorded@example.invalid",
+      "$ref": "https://idp.example.invalid/scim/v2/Users/00u1recordeddelete01",
+      "type": "User"
+    }
+  ],
+  "meta": {
+    "resourceType": "Group"
+  }
+}

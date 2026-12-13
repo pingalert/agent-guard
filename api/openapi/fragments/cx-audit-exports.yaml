@@ -1,0 +1,210 @@
+# SIEM export as a long-running audit-export operation. Composed into
+# api/openapi/platform-v1.yaml by scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas
+# only; anchors are cxAuditExport-prefixed. Backed by internal/shared/audit/archive (exports*.go).
+# Absent (404) unless the install sets CONTROL_API_SIEM_EXPORT=enabled.
+paths:
+  /v1/audit/exports:
+    post:
+      operationId: postAuditExports
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Start a Splunk HEC export of the tenant's audit chain in a window (entitlement.manage and audit.read; Idempotency-Key replay returns the same operation)
+      description: >-
+        Queues an operation and returns it (202, Location /v1/audit/exports/{id}); a control-api worker
+        delivers the tenant's audit events whose occurred_at lies in [from, to] and whose sequence is at most
+        the chain head recorded at the start, in chain order and in batches, each event with its sequence,
+        previous_hash, event_hash and hash_verified. The window is at most 30 days, not older than the
+        365-day audit retention and not in the future. kind is splunk_hec. The endpoint is https, its path is
+        exactly /services/collector/event, it has no query, fragment, @, userinfo or credential-shaped text, is
+        at most 2048 bytes, and its host is on the operator's list (CONTROL_API_SIEM_EXPORT_ALLOWED_HOSTS).
+        index is the HEC index. hec_token_secret and signing_secret are plain names; the stored references are
+        tenants/{tenant_id}/siem-export/{name} in the operator's secret store, never values. Only an active
+        tenant starts an export, and an operation whose tenant is no longer active ends tenant_not_active. A
+        tenant has at most 3 queued or running operations whose deadline is ahead. An operation must be claimed
+        within 4 hours of its creation and then runs for at most one hour; a SIEM outage leaves it running and
+        retried until then. It exports at most 100000 events (more ends succeeded with truncated true). The
+        audit row and event carry digests, never the endpoint or the secret references.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, endpoint, index, hec_token_secret, signing_secret, from, to]
+              properties:
+                kind:
+                  type: string
+                  enum: [splunk_hec]
+                endpoint:
+                  type: string
+                  maxLength: 2048
+                index:
+                  type: string
+                  description: Splunk index, 1 to 80 of a-z, 0-9, _ and -
+                hec_token_secret:
+                  type: string
+                  description: A plain lowercase name (a-z, 0-9, ., _ and -), at most 63 characters, without .. and without the words password, secret, token, authorization, credential, bearer, sk_live_, ghp_ or AKIA in any case (splunk-prod passes, hec-token does not); stored under the tenant's namespace
+                signing_secret:
+                  type: string
+                  description: The HMAC-SHA256 signing secret's name (X-Ent-Signature), by the same rules (splunk-hmac passes, hmac-secret does not); stored likewise
+                from:
+                  type: string
+                  format: date-time
+                to:
+                  type: string
+                  format: date-time
+      responses:
+        '202':
+          description: The operation (on replay, in its current state)
+          headers:
+            Location:
+              description: /v1/audit/exports/{id}
+              schema:
+                type: string
+          content:
+            application/json:
+              schema: &cxAuditExportOperation
+                type: object
+                required: [id, state, kind, endpoint, index, hec_token_ref, signing_secret_ref, from, to, head_sequence,
+                  cursor_sequence, events_exported, batches_delivered, truncated, requested_by, created_at, deadline_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum: [queued, running, succeeded, failed]
+                  kind:
+                    type: string
+                    enum: [splunk_hec]
+                  endpoint:
+                    type: string
+                  index:
+                    type: string
+                  hec_token_ref:
+                    type: string
+                    description: The full secret-store name, tenants/{tenant_id}/siem-export/{name}
+                  signing_secret_ref:
+                    type: string
+                    description: The full secret-store name, tenants/{tenant_id}/siem-export/{name}
+                  from:
+                    type: string
+                    format: date-time
+                  to:
+                    type: string
+                    format: date-time
+                  head_sequence:
+                    type: integer
+                    description: The tenant chain's last sequence when the operation started; later events are not exported
+                  cursor_sequence:
+                    type: integer
+                    description: The sequence of the last event delivered
+                  events_exported:
+                    type: integer
+                  batches_delivered:
+                    type: integer
+                  truncated:
+                    type: boolean
+                    description: True when the window held more than 100000 events
+                  failure_reason:
+                    type: string
+                    enum: [endpoint_not_allowed, secret_unavailable, delivery_rejected, deadline_exceeded, tenant_not_active]
+                    description: Present only when failed
+                  requested_by:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  started_at:
+                    type: string
+                    format: date-time
+                  finished_at:
+                    type: string
+                    format: date-time
+                  deadline_at:
+                    type: string
+                    format: date-time
+                    description: Until the first claim, created_at plus 4 hours; from the first claim, the earlier of that and one hour after it
+        '400':
+          description: Invalid body, field, window, query string or Idempotency-Key; an endpoint refused by the allow-list rules carries the detail endpoint_not_allowed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxAuditExportUnauthenticated
+          description: Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxAuditExportForbidden
+          description: Caller lacks the capability (entitlement.manage and audit.read to start; either to read)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &cxAuditExportAbsent
+          description: SIEM export not enabled on this install (indistinguishable from an absent route), or an unknown, malformed or other-tenant id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with a different body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The tenant is not active (suspended, offboarding or offboarded)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: The tenant already has 3 queued or running operations whose deadline is ahead
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxAuditExportUnavailable
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getAuditExports
+      security:
+        - sessionCookie: []
+      summary: List the tenant's newest 50 SIEM export operations (audit.read or entitlement.manage)
+      responses:
+        '200':
+          description: The operations, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items: *cxAuditExportOperation
+        '400':
+          description: A query string was sent
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *cxAuditExportUnauthenticated
+        '403': *cxAuditExportForbidden
+        '404': *cxAuditExportAbsent
+        '503': *cxAuditExportUnavailable
+  /v1/audit/exports/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Operation ID (UUIDv7); unknown, malformed and other-tenant ids are the same 404
+        schema:
+          type: string
+    get:
+      operationId: getAuditExportsById
+      security:
+        - sessionCookie: []
+      summary: Read one SIEM export operation (audit.read or entitlement.manage)
+      responses:
+        '200':
+          description: The operation
+          content:
+            application/json:
+              schema: *cxAuditExportOperation
+        '400':
+          description: A query string was sent
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *cxAuditExportUnauthenticated
+        '403': *cxAuditExportForbidden
+        '404': *cxAuditExportAbsent
+        '503': *cxAuditExportUnavailable

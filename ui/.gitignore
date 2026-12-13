@@ -1,0 +1,8 @@
+node_modules
+.next/
+test-results/
+playwright-report/
+next-env.d.ts
+*.tsbuildinfo
+# review screenshots (e2e/screenshots.live.spec.ts)
+e2e/screenshots/

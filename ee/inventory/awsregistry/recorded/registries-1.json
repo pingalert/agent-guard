@@ -1,0 +1,25 @@
+{
+  "registries": [
+    {
+      "registryId": "demoRegistry01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry01",
+      "name": "sales-agents",
+      "description": "Fictitious registry for the local demo",
+      "authorizerType": "AWS_IAM",
+      "status": "READY",
+      "createdAt": "2026-11-01T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z"
+    },
+    {
+      "registryId": "demoRegistry02",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry02",
+      "name": "operations-agents",
+      "description": "Fictitious registry for the local demo",
+      "authorizerType": "AWS_IAM",
+      "status": "READY",
+      "createdAt": "2026-11-01T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z"
+    }
+  ],
+  "nextToken": "p2"
+}

@@ -1,0 +1,81 @@
+# bounded 30-day agent evidence trail. Fragment only: composed into
+# api/openapi/platform-v1.yaml by the owner glob; this change does not
+# invoke OpenAPI compose. Inline block-style schemas only; anchors are cxAuditTrail-prefixed.
+# The P0 GET /api/v1/audit-events path is unchanged; the privileged-read alert that wraps it
+# has its own audit retention class (internal/shared/audit/archive/retention.go).
+paths:
+  /api/v1/agents/{id}/evidence-trail:
+    parameters:
+      - {name: id, in: path, required: true, description: Agent ID (UUIDv7); unknown, malformed and other-tenant agents are the same 404, schema: {type: string}}
+      - {name: from, in: query, required: true, description: Window start (RFC 3339); not older than 30 days, schema: {type: string, format: date-time}}
+      - {name: to, in: query, required: true, description: Window end (RFC 3339); at most 30 days after from and not in the future, schema: {type: string, format: date-time}}
+    get:
+      operationId: getApiAgentsByIdEvidenceTrail
+      security:
+        - sessionCookie: []
+      summary: Bounded 30-day evidence trail of one agent in the caller's tenant (admin or auditor)
+      description: >
+        Tenant and identity come only from authentication. Returns at most 1000 events in
+        chain order with their hash-chain proof and the WORM archive segments that hold them.
+        The read is itself audited (platform.audit.trail_read). Absent when the audit-trail
+        pack is disabled.
+      responses:
+        '200':
+          description: Agent evidence trail
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, from, to, retention_class, retention_days, items, archive_segments, truncated]
+                properties:
+                  agent_id: {type: string}
+                  from: {type: string, format: date-time}
+                  to: {type: string, format: date-time}
+                  retention_class: {type: string, enum: [agent_trail]}
+                  retention_days: {type: integer, enum: [30]}
+                  truncated: {type: boolean, description: True when more than 1000 events matched}
+                  items:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required: [sequence, id, occurred_at, action, resource, outcome, previous_hash, event_hash, hash_verified]
+                      properties:
+                        sequence: {type: integer}
+                        id: {type: string}
+                        occurred_at: {type: string, format: date-time}
+                        action: {type: string}
+                        resource: {type: string}
+                        outcome: {type: string}
+                        request_id: {type: string}
+                        trace_id: {type: string}
+                        previous_hash: {type: string, description: Lowercase hex SHA-256 of the predecessor in the tenant chain}
+                        event_hash: {type: string, description: Lowercase hex SHA-256 (P0 audit hash framing)}
+                        hash_verified: {type: boolean}
+                        payload_redacted: {type: object, description: P0-redacted audit payload}
+                  archive_segments:
+                    type: array
+                    items:
+                      type: object
+                      required: [segment_index, object_key, sha256]
+                      properties:
+                        segment_index: {type: integer}
+                        object_key: {type: string, description: 'tenants/{tenant}/audit-archive/{yyyy}/{mm}/…'}
+                        sha256: {type: string}
+        '400': &cxAuditTrailInvalid
+          description: Window missing, unparseable, reversed, wider than 30 days, older than retention, or in the future
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing verified tenant identity
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Verified role without audit.read
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown, malformed or other-tenant agent, or pack disabled (indistinguishable)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

@@ -1,0 +1,59 @@
+# Fragment owned by (webhook executor). Loaded verbatim by
+# templates/p3-values-fragments.yaml with .Files.Get and validated/overlaid by
+# scripts/helm/compose_p3_values.py; not merged into values.yaml (values.schema.json is
+# closed, so wiring toolExecutor into the schema and the tool-gw Deployment env is
+# recorded as blocked_by in the task evidence).
+#
+# The webhook executor (internal/exec/toolgw/webhook) is registered through
+# toolgw.RegisterExecutor and configured from the TOOLGW_WEBHOOK_* environment:
+#   TOOLGW_WEBHOOK_ALLOWED_HOSTS             allowedHosts joined with ","
+#   TOOLGW_WEBHOOK_TIMEOUT_SECONDS           timeoutSeconds (1..30)
+#   TOOLGW_WEBHOOK_MAX_ATTEMPTS              retry.maxAttempts (1..5, first attempt included)
+#   TOOLGW_WEBHOOK_BACKOFF_MILLIS            retry.baseBackoffMillis
+#   TOOLGW_WEBHOOK_MAX_BACKOFF_MILLIS        retry.maxBackoffMillis
+#   TOOLGW_WEBHOOK_RETRY_BUDGET_SECONDS      retry.budgetSeconds
+#   TOOLGW_WEBHOOK_BREAKER_FAILURES          breaker.failureThreshold
+#   TOOLGW_WEBHOOK_BREAKER_COOLDOWN_SECONDS  breaker.cooldownSeconds
+#   TOOLGW_WEBHOOK_MINT_TTL_SECONDS          credentialMint.ttlSeconds (stub, max 300)
+#   TOOLGW_WEBHOOK_CA_FILE                   caBundle.mountPath + "/ca.pem" when caBundle.secretName is set
+# With agp.tools on and allowedHosts empty, no executor is registered and every live tool
+# call is refused (503); dry runs still use the in-process stub.
+#
+# Executor URLs and signing keys are NEVER chart values. Per tenant and tool they are
+# resolved on every call through the P0 SecretProvider:
+#   toolgw/webhook/{tenant_id}/{capability}/executor-url   https URL; host:port must be in allowedHosts
+#   toolgw/webhook/{tenant_id}/{capability}/signing-key    >= 32 bytes, HMAC-SHA256 key
+# Rotation: write the new key to signing-key (tool-gw picks it up on the next call);
+# the customer executor keeps the old key as its "previous" key for replayWindowSeconds
+# plus the retry budget, then drops it.
+#
+# Callbacks carry X-AGP-Timestamp, X-AGP-Nonce and X-AGP-Signature
+# (v1=hex HMAC-SHA256 over "v1\n{timestamp}\n{nonce}\n{body}") plus X-AGP-Idempotency-Key.
+# Receivers reject timestamps outside replayWindowSeconds and any nonce seen within it.
+# Retries: only undelivered requests and explicit 429/503 refusals are retried (same body
+# and idempotency key, fresh nonce); a customer executor must answer 429/503 only when it
+# did not act. Timeouts after send and other 5xx are never retried.
+toolExecutor:
+  enabled: false
+  allowedHosts: []
+  timeoutSeconds: 10
+  replayWindowSeconds: 300
+  retry:
+    maxAttempts: 3
+    baseBackoffMillis: 200
+    maxBackoffMillis: 2000
+    budgetSeconds: 60
+  breaker:
+    failureThreshold: 5
+    cooldownSeconds: 30
+  credentialMint:
+    # Stub only: an opaque, use-scoped, short-lived handle labelled stub=true. It is not a
+    # real credential; a real broker needs its own reference.
+    mode: stub
+    ttlSeconds: 60
+  caBundle:
+    secretName: ""
+    mountPath: /etc/agent-guard/tool-executor-ca
+  secretNames:
+    executorUrl: "toolgw/webhook/{tenant_id}/{capability}/executor-url"
+    signingKey: "toolgw/webhook/{tenant_id}/{capability}/signing-key"

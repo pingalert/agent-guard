@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.ratelimit.denied.json",
+  "title": "platform.ratelimit.denied",
+  "description": "A request was refused by the per-tenant rate limiter (internal/shared/ratelimit). Emitted in the same transaction as the audit row.",
+  "allOf": [{ "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json" }],
+  "properties": {
+    "type": { "const": "platform.ratelimit.denied" },
+    "dataschema": { "const": "https://schemas.agentguard.pingalert.io/v1/ratelimit-denied.json" },
+    "data": {
+      "type": "object",
+      "required": ["dimension"],
+      "properties": {
+        "dimension": { "type": "string", "enum": ["ingest", "eval", "gateway"], "description": "The limited dimension." }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777777b",
+      "source": "urn:pingalert:agentguard:shared:ratelimit",
+      "type": "platform.ratelimit.denied",
+      "subject": "ratelimit/ingest",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/ratelimit-denied.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": { "dimension": "ingest" }
+    }
+  ]
+}

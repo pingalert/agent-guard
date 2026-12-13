@@ -1,0 +1,239 @@
+policy:
+  bundle:
+    name: platform-authz
+    version: platform-authz-v1
+    digest: sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6
+    source: policies/platform/authz.rego
+  image: docker.io/openpolicyagent/opa:1.20.2@sha256:7b15f9d96345dfa639322ad97f65a0b38260f95efcdd7f5c24e284228708f06c
+  note: config only, not chart conformance
+# modules.governance.enabled is the chart-level switch for the governance plane. The AGP
+# packs inside it, agp.core (agent registry) and agp.tools (tool registry + Tool Gateway),
+# default off and are carried by values-fragments/agp-core.yaml and agp-tools.yaml, loaded
+# by templates/p3-values-fragments.yaml. They are not keys of this file because
+# values.schema.json is closed and does not admit agp.*; scripts/helm/compose_p3_values.py
+# composes them and rejects agp.core/agp.tools enabled while
+# modules.governance.enabled is false. agp.identity (P4 Delegation) follows the same rule:
+# it lives in values-fragments/agp-identity.yaml (default true; inert while governance is off), loaded by
+# templates/p4-values-fragments.yaml and composed by scripts/helm/compose_p4_values.py.
+modules:
+  quality:
+    enabled: false
+  governance:
+    enabled: false
+topology: staging
+# Signed verdicts (templates/verdict-signing-key.yaml): the Ed25519 verdict signing key that
+# tool-gw signs every decision row with and control-api verifies them with. The operator creates
+# Secret existingSecret (item secretKey: the seed as 64 lowercase hex digits) before installing;
+# a missing Secret keeps the pods from starting. seed, when set (e.g. --set-file), renders a
+# chart-managed Secret instead; the chart never defaults one. Without either the render fails
+# outside topology local (values-local.yaml clears existingSecret; ci is not exempt). Rotation:
+# the operator also creates Secret publicKeyringSecret (item publicKeyringKey) holding the verdict
+# public keyring, {"keys":[{key_id, public_key, status: active|retired, not_after?}]}, in which the
+# seed's key is active; it is required with the key and mounted beside it.
+verdictSigning:
+  existingSecret: verdict-signing-key
+  secretKey: seed
+  seed: ""
+  publicKeyringSecret: verdict-public-keyring
+  publicKeyringKey: keyring.json
+# the Policy Studio's keys (templates/policy-studio-key.yaml). publicKeySecretName (item
+# public-keys.pem, one to eight P-256 PUBLIC KEY PEM blocks) is mounted into control-api and the
+# platform tool-gw; signingKeySecretName (item private-key.pem) into worker-temporal only. Enabled
+# outside topology local without the public key fails the render.
+policyStudio:
+  enabled: false
+  publicKeySecretName: ""
+  signingKeySecretName: ""
+# the holder-bound run token (templates/run-token-key.yaml). Off while existingSecret
+# is empty. existingSecret names the operator's Secret holding control-api's dedicated run-token key (item
+# secretKey: one PEM "PRIVATE KEY" block, PKCS #8, ECDSA P-256); publicKeyringSecret, required with it,
+# names the Secret holding the run-token public keyring (item publicKeyringKey), mounted into control-api
+# and the platform tool-gw; it must be another Secret than existingSecret. SPIRE must be on. control-api and
+# tool-gw read both at boot only. require (TOOLGW_REQUIRE_RUN_TOKEN) makes tool-gw refuse an agent call
+# without a run token: leave it false until every agent client sends one and the HITL resume carries one
+# (Open Points O3 (c)); a resumed call carries none and would be refused.
+runToken:
+  existingSecret: ""
+  secretKey: private-key.pem
+  publicKeyringSecret: ""
+  publicKeyringKey: keyring.json
+  require: false
+kubeVersion: "1.37"
+controlApi:
+  image: registry.example.invalid/control-api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  secretName: control-api-credentials
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  # demo wiring (templates/control-api.yaml). mockAuth and modelGateway.mock are
+  # local-only and runtime noop is local/ci-only (schema and template refuse them elsewhere).
+  # packsDefault makes a missing entitlement row read as enabled for every tenant; only
+  # values-local.yaml commits it, and staging and prod-saas can never set it.
+  mockAuth: false
+  packsDefault: disabled
+  auditTrail: false
+  statusPage: false
+  entitlements: none
+  marketplaceVerifierSecretName: ""
+  runtime: ""
+  modelGateway:
+    mock: false
+    file: none
+    keySecretName: ""
+  # one replica where a second adds nothing (local, ci, staging); values-prod-saas.yaml,
+  # values-dedicated.yaml and values-hybrid-control.yaml set 2 and the schema refuses less there. With autoscaling.enabled
+  # the Deployment omits spec.replicas and the HPA (CPU utilisation, templates/control-api-hpa.yaml) runs minReplicas..maxReplicas.
+  replicas: 1
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  # S3 model path: the model of the model gateway behind tool-gw's injection classify route
+  # (CONTROL_API_INJECTION_MODEL). Empty: the route answers 503. Needs a composed model gateway.
+  injectionModel: ""
+  # SIEM export operations (POST/GET /v1/audit/exports; templates/control-api.yaml). Needs auditTrail.
+  # allowedHosts are the SIEM hosts an export may name (exact lowercase DNS names); secretName is the operator
+  # Secret whose keys are <tenant-id>.<name>, the files the exports' tenants/<tenant-id>/siem-export/<name>
+  # references resolve to; egressPorts are the TCP ports the control-api NetworkPolicy opens to any address
+  # for delivery. Delivery attempts come from values-fragments/audit-archive.yaml.
+  siemExport:
+    enabled: false
+    allowedHosts: []
+    secretName: ""
+    egressPorts: [443]
+ui:
+  image: registry.example.invalid/ui@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  # local-only demo identity (APP_LOCAL_TENANT_ID / APP_LOCAL_PRINCIPAL_ID),
+  # rendered only when both are set; refused outside topology local.
+  localTenantID: ""
+  localPrincipalID: ""
+postgres:
+  enabled: false
+  image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+  secretName: postgres-credentials
+  externalHost: db.example.invalid
+valkey:
+  enabled: false
+  image: docker.io/valkey/valkey:9.1.2@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d
+  secretName: valkey-credentials
+  externalHost: cache.example.invalid
+  sessionPrefix: session:t/
+  # the port of externalHost, used only while enabled is false (the in-chart Valkey is on 6379).
+  # Managed hosts that serve TLS on another port set it, for example Azure Cache for Redis on 6380.
+  externalPort: 6379
+  # an optional ACL user, and TLS to an external Valkey (the in-chart Valkey serves no TLS). caSecretName
+  # names a Secret with key ca.crt and is required with tls.enabled (the control-api image has no system CA bundle;
+  # for a publicly trusted managed Valkey, put the provider's root CA in it); serverName overrides the verified name
+  # (empty: externalHost).
+  username: ""
+  tls:
+    enabled: false
+    caSecretName: ""
+    serverName: ""
+# Local/CI only (schema-enforced): the chart generates random store credentials at install time.
+localCredentials:
+  enabled: false
+objectStore:
+  endpoint: https://objects.example.invalid
+  secretName: object-store-credentials
+ingress:
+  enabled: false
+  host: platform.example.invalid
+  tlsSecretName: platform-tls
+  controllerNamespace: ingress-nginx
+scim:
+  entitlement: "off"
+  ingress:
+    enabled: false
+    host: scim.example.invalid
+    path: /scim/v2
+  tokenSecretName: scim-bearer-token
+  issuerName: agent-guard
+outboxPublisher:
+  enabled: false
+  image: ""
+  secretName: ""
+  sinkURL: ""
+  sinkAllowedHost: ""
+telemetry:
+  enabled: false
+  egressEndpoint: ""
+  allowedEgressHosts: []
+  image: docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+migrations:
+  enabled: false
+  image: ""
+  secretName: ""
+# the scheduled audit-archive jobs (templates/ops-jobs.yaml): daily export, sweep and verify
+# CronJobs running cmd/audit-archive --all-tenants as the archive service principal. Off in every committed values
+# file. enabled needs topology staging, prod-saas, dedicated or hybrid-control, an external Postgres, an https://
+# objectStore.endpoint, image (a digest whose entrypoint is /audit-archive), databaseSecretName (key database-url:
+# the DSN of a login that is a member of audit_archive_app only, shared migration 0024) and objectStoreSecretName
+# (keys access-key and secret-key, limited to the archive bucket). objectStoreRegion is optional (empty: us-east-1).
+# Schedules, segment size and the verify lookback come from values-fragments/audit-archive.yaml.
+opsJobs:
+  enabled: false
+  image: ""
+  databaseSecretName: ""
+  objectStoreSecretName: ""
+  objectStoreRegion: ""
+  # the Secret (keys access-key, secret-key) of a key that may list and delete object versions under
+  # tenants/*/audit-archive/*. Set, it renders the segment-sweep CronJob (365-day segment deletion); empty, no sweep.
+  objectStoreSweepSecretName: ""
+  # the Object Lock requirement of this environment's archive bucket. export and segment-sweep run with
+  # AUDIT_ARCHIVE_OBJECT_LOCK_REQUIRED set to it. true: the job refuses a bucket that is not in COMPLIANCE mode with a
+  # default retention of at least 365 days. false: it warns and goes on (a store without Object Lock); never for an
+  # install whose archive must be tamper-evident. A boolean (the schema refuses a string); every committed values file
+  # whose topology may enable opsJobs states it.
+  objectLockRequired: true
+  # the logical backup CronJob of templates/ops-jobs.yaml, independent of the archive jobs.
+  # Off in every committed values file. It must not be enabled where tenant data exists until the data-placement and
+  # threat-model entries for its runs and its login merge (the blocking placement follow-up). enabled needs
+  # topology staging, prod-saas, dedicated or hybrid-control and an external Postgres; the schedule is the topology's
+  # RPO in docs/runbooks/recovery.md (hourly; daily for staging). databaseSecretName: keys database-url (the backup
+  # login's DSN, without password or sslmode) and password, and optionally ca.crt (docs/runbooks/recovery.md,
+  # Scheduled Logical Backup); claimName: an existing PersistentVolumeClaim the runs are written to; keep: complete
+  # runs kept (2-1000).
+  backup:
+    enabled: false
+    databaseSecretName: ""
+    claimName: ""
+    keep: 48
+  # the scheduled shadow-agent discovery CronJob platform-shadow-sync (templates/shadow-inventory-cron.yaml).
+  # It has no switch here: it renders only when modules.governance.enabled, agp.shadow.enabled and agp.shadow.cron.enabled
+  # are all true (values-fragments/shadow.yaml; all off in every committed values file). These are what it then needs:
+  # image (a digest whose entrypoint is /shadow-sync), databaseSecretName (key database-url: a login in roles tenancy_app
+  # and shadow_sync_app, never a superuser or BYPASSRLS) and principalId (the service principal UUIDv7 the sync acts as).
+  # The connectors come from the registry; the credential Secret is agp.shadow.saas_inventory.auth_secret_name.
+  # docs/operator/shadow-inventory.md.
+  shadowSync:
+    image: ""
+    databaseSecretName: ""
+    principalId: ""
+# temporal.enabled is the exec.temporal pack (default off: no server, worker or
+# bootstrap renders). entitledPacks lists the workflow packs enabled for the worker; unless one
+# of them owns a workflow the worker registers, the worker Deployment is scaled to 0. The namespace is always platform-<topology>. The
+# in-chart server (SQLite in memory) is local/ci only; other topologies use temporal.external.
+temporal:
+  enabled: false
+  entitledPacks: []
+  server:
+    enabled: false
+    image: docker.io/temporalio/server:1.32.0@sha256:c3e752127759616bb1615e0f9ba0e21635aeb5fdeb922de4f371c350955f46ae
+  external:
+    host: ""
+    port: 7233
+  worker:
+    image: ""
+    workflows: []
+    taskQueue: platform-workflows

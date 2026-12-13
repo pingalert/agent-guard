@@ -1,0 +1,36 @@
+{{- /*
+control-api's HorizontalPodAutoscaler, rendered only with controlApi.autoscaling.enabled (never in airgap,
+which renders no control-api). CPU utilisation only: the charts expose no custom or external metrics API. The Deployment then
+omits spec.replicas (control-api.yaml). Utilisation is a percentage of the container's CPU request, so a request is required.
+*/ -}}
+{{- if ne .Values.topology "airgap" }}
+{{- $ca := .Values.controlApi | toYaml | fromYaml }}
+{{- $hpa := dig "autoscaling" dict $ca }}
+{{- if dig "enabled" false $hpa }}
+{{- $min := int (dig "minReplicas" 2 $hpa) }}
+{{- $max := int (dig "maxReplicas" 6 $hpa) }}
+{{- if lt $max $min }}{{ fail "controlApi.autoscaling.maxReplicas must be at least controlApi.autoscaling.minReplicas" }}{{ end }}
+{{- if not (dig "resources" "requests" "cpu" "" $ca) }}{{ fail "controlApi.autoscaling.enabled needs controlApi.resources.requests.cpu (CPU utilisation is a percentage of the request)" }}{{ end }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: control-api
+  labels:
+    app.kubernetes.io/name: control-api
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: control-api
+  minReplicas: {{ $min }}
+  maxReplicas: {{ $max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ int (dig "targetCPUUtilizationPercentage" 70 $hpa) }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,23 @@
+{
+  "schema": "airgap-egress-expectation/v1",
+  "network_policy": "airgap-default-deny-egress",
+  "node_egress": {
+    "registry_pull_image": "docker.io/library/busybox:1.37.0",
+    "external_name": "example.com",
+    "expect": "denied"
+  },
+  "unbundled_image_pod": {
+    "image": "docker.io/library/busybox:1.37.0",
+    "expect_waiting_reasons": ["ErrImagePull", "ImagePullBackOff"]
+  },
+  "probes": [
+    {"id": "release-to-other-namespace-service", "from": "release", "target": "other-namespace-service", "expect": "denied"},
+    {"id": "release-to-external-address", "from": "release", "target": "external", "expect": "denied"},
+    {"id": "release-to-same-namespace-service", "from": "release", "target": "same-namespace-service", "expect": "allowed"},
+    {"id": "release-to-cluster-dns", "from": "release", "target": "cluster-dns", "expect": "allowed"},
+    {"id": "control-to-other-namespace-service", "from": "control", "target": "other-namespace-service", "expect": "allowed"},
+    {"id": "control-to-external-address", "from": "control", "target": "external", "expect": "denied"},
+    {"id": "release-to-external-name", "from": "release", "target": "external-name", "expect": "denied"},
+    {"id": "control-to-external-name", "from": "control", "target": "external-name", "expect": "denied"}
+  ]
+}

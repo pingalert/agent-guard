@@ -1,0 +1,15 @@
+[project]
+name = "pingalert-agent-guard"
+version = "0.1.0"
+description = "PingAlert Agent Guard attach SDK: wraps Tool/Model Gateway base URLs, injects ActionEnvelopeV1, emits required OTel attributes."
+requires-python = ">=3.11"
+# Standard library only. deploy/toolchain.toml pins no Python version or
+# package; no third-party dependency (including any OTel SDK) is added here.
+dependencies = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

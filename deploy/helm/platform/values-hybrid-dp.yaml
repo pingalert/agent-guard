@@ -1,0 +1,16 @@
+topology: hybrid-dp
+# Egress bindings: every destination below is declared for topology `hybrid-dp` in
+# the data-placement matrix; the egress conformance check rejects any other host.
+# Payloads and traces stay in these customer-operated stores under customer keys.
+postgres:
+  externalHost: db.customer-dp.example.invalid
+valkey:
+  externalHost: cache.customer-dp.example.invalid
+  # an external managed Valkey over TLS is required here (values.schema.json refuses the in-chart
+  # Valkey and TLS off). The operator provides Secret valkey-tls-ca (key ca.crt: the provider's root CA) in the namespace.
+  # A managed host that serves TLS on 6380 (Azure Cache) also sets valkey.externalPort=6380.
+  tls:
+    enabled: true
+    caSecretName: valkey-tls-ca
+objectStore:
+  endpoint: https://objects.customer-dp.example.invalid

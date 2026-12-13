@@ -1,0 +1,63 @@
+{
+  "description": "Capability fixture: the github.pr.merge tool, its first immutable version, the MCP server inventory stub that declares it, argument cases and rejected registrations. Names are dotted capability names; the tool name is the public identity.",
+  "mcp_server": {
+    "name": "github.mcp",
+    "endpoint_ref": "mcp:github-cloud",
+    "declared_tools": ["github.pr.merge", "github.pr.comment", "github.issue.create"]
+  },
+  "tool": {
+    "name": "github.pr.merge",
+    "description": "Merge an open pull request",
+    "mcp_server_ref": "github.mcp"
+  },
+  "version": {
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["owner", "repo", "pull_number"],
+      "properties": {
+        "owner": {"type": "string", "minLength": 1, "maxLength": 100},
+        "repo": {"type": "string", "minLength": 1, "maxLength": 100},
+        "pull_number": {"type": "integer", "minimum": 1},
+        "merge_method": {"type": "string", "enum": ["merge", "squash", "rebase"]}
+      },
+      "additionalProperties": false
+    },
+    "base_risk": "high",
+    "reversibility": "irreversible",
+    "environments": ["staging", "prod-saas", "dedicated"]
+  },
+  "valid_args": [
+    {"owner": "acme", "repo": "platform", "pull_number": 42},
+    {"owner": "acme", "repo": "platform", "pull_number": 7, "merge_method": "squash"}
+  ],
+  "invalid_args": {
+    "missing_pull_number": {"owner": "acme", "repo": "platform"},
+    "pull_number_string": {"owner": "acme", "repo": "platform", "pull_number": "42"},
+    "pull_number_zero": {"owner": "acme", "repo": "platform", "pull_number": 0},
+    "unknown_merge_method": {"owner": "acme", "repo": "platform", "pull_number": 42, "merge_method": "force"},
+    "extra_field": {"owner": "acme", "repo": "platform", "pull_number": 42, "force": true},
+    "not_an_object": ["acme", "platform", 42]
+  },
+  "unknown_environments": {
+    "legacy_prod": ["prod"],
+    "airgap_not_in_contract": ["airgap"],
+    "misspelled": ["staging", "prod_saas"],
+    "uppercase": ["CI"],
+    "empty_string": [""],
+    "hybrid_dataplane_legacy": ["hybrid-dataplane"]
+  },
+  "invalid_schemas": {
+    "not_object_type": {"type": "array"},
+    "missing_type": {"properties": {"owner": {"type": "string"}}},
+    "unknown_type": {"type": "object", "properties": {"owner": {"type": "strng"}}},
+    "remote_ref": {"type": "object", "properties": {"owner": {"$ref": "https://schemas.example.com/owner.json"}}},
+    "file_ref": {"type": "object", "properties": {"owner": {"$ref": "file:///etc/passwd"}}},
+    "remote_metaschema": {"$schema": "https://schemas.example.com/custom-meta.json", "type": "object"},
+    "bad_pattern": {"type": "object", "properties": {"owner": {"type": "string", "pattern": "("}}}
+  },
+  "names": {
+    "valid": ["github.pr.merge", "github.issue.create", "slack.chat.post_message", "jira.issue.transition", "k8s.deployment.roll-back"],
+    "invalid": ["github", "GitHub.pr.merge", "github..merge", ".github.pr", "github.pr.", "github pr merge", "github/pr/merge", "1github.pr.merge"]
+  }
+}

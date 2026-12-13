@@ -1,0 +1,50 @@
+schema_version: 1
+# Exact CLI pins repeated from deploy/toolchain.toml. This file adds no pin of
+# its own; deploy/toolchain.toml is the single source of truth, and
+# scripts/sec/test_run_appsec.py fails if the two disagree. gosec, govulncheck and
+# gitleaks were pinned by a reviewed change on 2026-10-01.
+trivy: "0.74.0"
+pnpm: "12.4.2"
+gosec: "2.29.0"
+govulncheck: "1.8.0"
+gitleaks: "8.30.1"
+# Trivy and pnpm audit fail at critical severity. The other scanners fail closed on
+# their own real results. gosec: any HIGH or MEDIUM finding not listed in
+# ci/sec/gosec-triage.md, by rule and the line its row anchors on, as a FALSE
+# POSITIVE or ACCEPTED; LOW findings are reported in the scanner report and never fail.
+# govulncheck fails on any vulnerability reachable from this repository's code (exit 3),
+# and gitleaks on any secret in git history.
+fail_on: critical
+gosec_fail_on: unlisted_high_or_medium
+gosec_report_only: [LOW]
+gosec_triage: ci/sec/gosec-triage.md
+govulncheck_fail_on: any_reachable_vulnerability
+gitleaks_fail_on: any_leak
+fail_on_scanner_error: true
+allow_bypass: false
+# A finding is allowlisted only by an entry that names a justification and is reviewed.
+# There are three allowlists. gosec: ci/sec/gosec-triage.md (gosec_triage above;
+# each row names a reason, and each in-source #nosec carries its own). govulncheck:
+# exactly GO-2026-4883, GO-2026-4887 and GO-2026-7067 on github.com/docker/docker v28.5.2+incompatible,
+# each with its trace, reason, owner and review date. scripts/sec/run_appsec.py
+# matches exact advisory ID, module and version, stops honouring an entry after its review
+# date, and reports every excluded finding.
+govulncheck_exclusions: ci/sec/govulncheck-exclusions.json
+# gitleaks reads only this reviewed allowlist: each entry names one rule, the files it
+# applies to and the exact values or whole-line shapes it allows, with its reason.
+# run_appsec.py loads it strictly before gitleaks runs and fails gitleaks on an invalid
+# or expired entry. Inline gitleaks:allow comments and .gitleaksignore files are not
+# honoured. No other scanner has suppressions, and changing any allowlist is a reviewed
+# change.
+gitleaks_config: ci/sec/gitleaks.toml
+suppressions: []
+log_redaction:
+  checker: scripts/sec/check_redaction.py
+  clean_fixture: scripts/sec/testdata/clean-log.json
+  dirty_fixture: scripts/sec/testdata/token-in-log.json
+  token_patterns:
+    - sk-
+    - ghp_
+    - "-----BEGIN"
+    - AWS_SECRET
+    - "Bearer ey"

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.tool.updated.json",
+  "title": "agp.tool.updated",
+  "description": "A tool was updated.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.tool.updated"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tool-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "name",
+        "mcp_server_ref",
+        "version",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name."
+        },
+        "mcp_server_ref": {
+          "type": "string",
+          "description": "MCP server reference, empty if none."
+        },
+        "version": {
+          "type": "string",
+          "description": "Version or revision number of the resource after the change, as decimal text."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777765",
+      "source": "urn:pingalert:agentguard:agp:tools",
+      "type": "agp.tool.updated",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tool-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "name": "example-tool",
+        "mcp_server_ref": "",
+        "version": "1",
+        "request_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

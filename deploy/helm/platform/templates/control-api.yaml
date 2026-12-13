@@ -1,0 +1,1136 @@
+{{- define "platform.labels" -}}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+{{- end }}
+{{- define "platform.dnsEgress" -}}
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+{{- end }}
+{{- /* Destination outside the release (external store, IdP, object store, sink): any address, one port. */ -}}
+{{- define "platform.anyPeer" -}}
+- ipBlock:
+    cidr: 0.0.0.0/0
+- namespaceSelector: {}
+{{- end }}
+{{- /* Port of an http(s) URL: explicit port, else 80 for http and 443 otherwise. */ -}}
+{{- define "platform.urlPort" -}}
+{{- $u := urlParse . }}
+{{- if contains ":" $u.host }}{{ last (splitList ":" $u.host) }}{{ else if eq $u.scheme "http" }}80{{ else }}443{{ end }}
+{{- end }}
+{{- define "platform.ingressControllerPeer" -}}
+{{- if or .Values.ingress.enabled (and (eq (toString .Values.scim.entitlement) "enabled") .Values.scim.ingress.enabled) }}
+- from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ .Values.ingress.controllerNamespace | quote }}
+  ports:
+    - port: {{ .port }}
+      protocol: TCP
+{{- end }}
+{{- end }}
+{{- /*
+a duration written <N>s, <N>m or <N>h (N up to six digits; the schema also refuses a leading zero) as whole
+seconds; anything else fails the render naming the field. Input: dict value, field.
+*/ -}}
+{{- define "platform.durationSeconds" -}}
+{{- $v := toString .value }}
+{{- if not (regexMatch "^[0-9]{1,6}(s|m|h)$" $v) }}{{ fail (printf "%s must be <N>s, <N>m or <N>h" .field) }}{{ end }}
+{{- $unit := dict "s" 1 "m" 60 "h" 3600 }}
+{{- mul (atoi (regexFind "^[0-9]+" $v)) (get $unit (regexFind "[smh]$" $v)) }}
+{{- end }}
+{{- /*
+the validated hybridControl settings (topology hybrid-control only) as YAML. The
+bounds are the binary's (hybrid.ConfigFromEnv, hybridretention.MinInterval/MaxInterval); the
+retention floor is 24h because HYBRID_WORK_LEASE keeps its 24h default and may not exceed it.
+Input: the root context.
+*/ -}}
+{{- define "platform.hybridControl.settings" -}}
+{{- $h := .Values.hybridControl | default dict }}
+{{- $secret := toString ($h.cursorKeySecretName | default "") }}
+{{- if eq $secret "" }}{{ fail "hybridControl.cursorKeySecretName is required in topology hybrid-control" }}{{ end }}
+{{- $item := "cursor-key" }}
+{{- if hasKey $h "cursorKeyItem" }}{{ $item = toString (get $h "cursorKeyItem") }}{{ end }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $item) }}{{ fail "hybridControl.cursorKeyItem must be a non-empty Secret key name" }}{{ end }}
+{{- $hb := "10s" }}
+{{- if hasKey $h "heartbeatMinInterval" }}{{ $hb = toString (get $h "heartbeatMinInterval") }}{{ end }}
+{{- $stale := "60s" }}
+{{- if hasKey $h "staleAfter" }}{{ $stale = toString (get $h "staleAfter") }}{{ end }}
+{{- $ret := "168h" }}
+{{- if hasKey $h "workRetention" }}{{ $ret = toString (get $h "workRetention") }}{{ end }}
+{{- $int := "1h" }}
+{{- if hasKey $h "retentionInterval" }}{{ $int = toString (get $h "retentionInterval") }}{{ end }}
+{{- $hbS := include "platform.durationSeconds" (dict "value" $hb "field" "hybridControl.heartbeatMinInterval") | atoi }}
+{{- $staleS := include "platform.durationSeconds" (dict "value" $stale "field" "hybridControl.staleAfter") | atoi }}
+{{- $retS := include "platform.durationSeconds" (dict "value" $ret "field" "hybridControl.workRetention") | atoi }}
+{{- $intS := include "platform.durationSeconds" (dict "value" $int "field" "hybridControl.retentionInterval") | atoi }}
+{{- if or (lt $hbS 1) (gt $hbS 3600) }}{{ fail "hybridControl.heartbeatMinInterval must be between 1s and 1h" }}{{ end }}
+{{- if or (lt $staleS 1) (gt $staleS 86400) (le $staleS $hbS) }}{{ fail "hybridControl.staleAfter must be between 1s and 24h and greater than heartbeatMinInterval" }}{{ end }}
+{{- if or (lt $retS 86400) (gt $retS 31536000) }}{{ fail "hybridControl.workRetention must be between 24h and 8760h" }}{{ end }}
+{{- if or (lt $intS 300) (gt $intS 86400) }}{{ fail "hybridControl.retentionInterval must be between 5m and 24h" }}{{ end }}
+{{- $queue := "" }}
+{{- if hasKey $h "retentionTaskQueue" }}{{ $queue = toString (get $h "retentionTaskQueue") }}{{ end }}
+{{- if eq $queue "" }}{{ $queue = toString .Values.temporal.worker.taskQueue }}{{ end }}
+{{- if not (regexMatch "^[a-z][a-z0-9._-]{0,127}$" $queue) }}{{ fail "hybridControl.retentionTaskQueue must match ^[a-z][a-z0-9._-]{0,127}$" }}{{ end }}
+{{- dict "cursorKeySecretName" $secret "cursorKeyItem" $item "heartbeatMinInterval" $hb "staleAfter" $stale "workRetention" $ret "retentionInterval" $int "retentionTaskQueue" $queue | toYaml }}
+{{- end }}
+{{- /*
+the demo flags the schema refuses outside their topologies are refused here too, so a
+render with --skip-schema-validation also fails closed (spec §1).
+*/ -}}
+{{- $ca := .Values.controlApi }}
+{{- $caGateway := $ca.modelGateway | default dict }}
+{{- if and $ca.mockAuth (ne .Values.topology "local") }}{{ fail "controlApi.mockAuth is allowed only in topology local" }}{{ end }}
+{{- if and $caGateway.mock (ne .Values.topology "local") }}{{ fail "controlApi.modelGateway.mock is allowed only in topology local" }}{{ end }}
+{{- if and (eq (toString $ca.runtime) "noop") (not (has .Values.topology (list "local" "ci"))) }}{{ fail "controlApi.runtime noop is allowed only in topologies local and ci" }}{{ end }}
+{{- if and (eq (toString $ca.packsDefault) "enabled") (has .Values.topology (list "staging" "prod-saas")) }}{{ fail "controlApi.packsDefault must stay disabled in staging and prod-saas" }}{{ end }}
+{{- if ne .Values.topology "airgap" }}
+{{- /*
+ composition inputs (no values keys; values.schema.json is closed):
+- ext_proc (F13): exec.models.envoy.enabled read from values-fragments/envoy-ai-gw.yaml (as
+  templates/envoy-ai-gw.yaml does); the listener is :9002 and the NetworkPolicy below admits
+  it only from pods labelled app: envoy-ai-gw.
+- workload identity: pods run as ServiceAccount control-api. The
+  Workload API socket, the in-cluster X.509-SVID mutual-TLS service listener on 8444 (container port
+  and Service port "service"; amends, because hybrid-control's data-plane listener
+  keeps 8443) and the control-api-service-allowlist.v2 ConfigMap render only with SPIRE rendered and
+  a caller ($serviceOn; only current callers): today tool-gw's injection classifier.
+  The allowlist cannot be empty and the listener needs it, so with SPIRE on and no caller there is
+  no listener. The worker never reaches control-api: no ingress from it.
+- data-plane mTLS (F15): topology hybrid-control only; the operator supplies the Secrets
+  control-api-dataplane-mtls (tls.crt, tls.key, ca.crt) and control-api-dataplane-revocations
+  (revocations.json). The data-plane chart's CN trust domain is hybrid.agent-guard.invalid.
+- the role map Secret control-api-role-map (role-map.json) is required: without it the process
+  refuses to boot (every request would be 401 otherwise). Its closed role set is admin, operator,
+  reviewer, adjudicator, agent-owner, auditor, security-lead (: only
+  break_glass.approve_beyond_cap, no write capability) and change-approver (: only
+  change_request.decide; the checker of every maker-checker kind); any other role value refuses
+  boot. Map an IdP group to change-approver (and add it to precedence) before the upgrade, or
+  pending change requests expire.
+- hybrid settings: topology hybrid-control only. The operator Secret named by
+  hybridControl.cursorKeySecretName (required; item cursorKeyItem, default cursor-key, at least 32
+  random bytes) is mounted read-only and named by CONTROL_API_HYBRID_CURSOR_KEY_FILE, and the
+  validated HYBRID_* settings render from .Values.hybridControl; a missing Secret keeps the pod from
+  starting. Defaults and bounds are the binary's (platform.hybridControl.settings).
+- verdict signing key: the Secret platform.verdictSigning names (templates/verdict-signing-key.yaml)
+  is mounted read-only and named by CONTROL_API_VERDICT_SIGNING_KEY_FILE, and beside it the verdict
+  public keyring Secret (verdictSigning.publicKeyringSecret) named by
+  CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE; without the key the render fails outside topology local,
+  where the binary refuses to boot without it.
+- run-token key: with runToken.existingSecret (templates/run-token-key.yaml) the key Secret is
+  mounted read-only and named by CONTROL_API_RUN_TOKEN_KEY_FILE, the run-token public keyring beside it by
+  CONTROL_API_RUN_TOKEN_KEYRING_FILE, and CONTROL_API_RUN_TOKEN_TRUST_DOMAIN is the SPIRE trust domain;
+  unset, nothing renders and no run tokens are issued.
+*/ -}}
+{{- $envoyOn := false }}
+{{- $envoyRaw := .Files.Get "values-fragments/envoy-ai-gw.yaml" }}
+{{- if $envoyRaw }}
+{{- $envoyCfg := dig "exec" "models" "envoy" dict (fromYaml $envoyRaw) }}
+{{- if kindIs "bool" (get $envoyCfg "enabled") }}{{ $envoyOn = get $envoyCfg "enabled" }}{{ end }}
+{{- end }}
+{{- $spireOn := eq (include "platform.spire.enabled" .) "true" }}
+{{- $spire := dict }}
+{{- if $spireOn }}{{ $spire = include "platform.spire.fragment" . | fromYaml }}{{ end }}
+{{- $hybridControl := eq .Values.topology "hybrid-control" }}
+{{- $hc := dict }}
+{{- if $hybridControl }}{{ $hc = include "platform.hybridControl.settings" . | fromYaml }}{{ end }}
+{{- $cvalues := .Values | toYaml | fromYaml }}
+{{- $verdictKey := include "platform.verdictSigning" . | fromYaml }}
+{{- $runToken := include "platform.runToken" . | fromYaml }}
+{{- if and $runToken.secretName (not $spireOn) }}{{ fail "runToken.existingSecret needs SPIRE (agp.identity.spire): the run token is bound to the agent's SPIFFE ID (CONTROL_API_RUN_TOKEN_TRUST_DOMAIN)" }}{{ end }}
+{{- $policyStudio := include "platform.policyStudio" . | fromYaml }}
+{{- /* the SCIM mount follows the entitlement (as scim-ingress.yaml), ingress or not. */ -}}
+{{- $scimOn := eq (toString .Values.scim.entitlement) "enabled" }}
+{{- $temporalOn := dig "temporal" "enabled" false $cvalues }}
+{{- /*
+every variable the binary reads.
+- the object store is configured only for an https endpoint (s3.go refuses plain HTTP outside a
+  local allowlist), so its key files, and the model gateway that needs all four OBJECT_STORE_*
+  values, render only then;
+- OIDC renders with protocol oidc and an issuer, and then requires idp.clientID and idp.secretName;
+- the maker-checker file is the platform-p4-values key templates/p4-values-fragments.yaml renders
+  exactly when values-fragments/maker-checker.yaml is present.
+*/ -}}
+{{- $objectsOn := hasPrefix "https://" (toString .Values.objectStore.endpoint) }}
+{{- $idp := .Values.idp | default dict }}
+{{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+{{- $makerCheckerOn := ne (.Files.Get "values-fragments/maker-checker.yaml") "" }}
+{{- $verifier := toString ($ca.marketplaceVerifierSecretName | default "") }}
+{{- /*
+SIEM export operations. controlApi.siemExport.enabled renders CONTROL_API_SIEM_EXPORT and its
+companions, mounts the operator Secret controlApi.siemExport.secretName read-only (keys <tenant-id>.<name>)
+and opens TCP egress on controlApi.siemExport.egressPorts. It needs controlApi.auditTrail, at least one
+allowed host and the Secret. Delivery attempts per batch come from the chart fragment
+values-fragments/audit-archive.yaml (auditArchive.siemExport.maxAttempts, 1 to 5).
+*/ -}}
+{{- $siem := $ca.siemExport | default dict }}
+{{- $siemOn := and (kindIs "bool" $siem.enabled) $siem.enabled }}
+{{- $siemAttempts := 3 }}
+{{- if $siemOn }}
+{{- if not $ca.auditTrail }}{{ fail "controlApi.siemExport.enabled requires controlApi.auditTrail" }}{{ end }}
+{{- if not $siem.allowedHosts }}{{ fail "controlApi.siemExport.allowedHosts is required with controlApi.siemExport.enabled" }}{{ end }}
+{{- range $siem.allowedHosts }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" (toString .)) }}{{ fail "controlApi.siemExport.allowedHosts entries must be lowercase DNS names" }}{{ end }}
+{{- end }}
+{{- if eq (toString ($siem.secretName | default "")) "" }}{{ fail "controlApi.siemExport.secretName is required with controlApi.siemExport.enabled" }}{{ end }}
+{{- if not $siem.egressPorts }}{{ fail "controlApi.siemExport.egressPorts is required with controlApi.siemExport.enabled" }}{{ end }}
+{{- $siemAttempts = int (dig "auditArchive" "siemExport" "maxAttempts" 3 (fromYaml (.Files.Get "values-fragments/audit-archive.yaml"))) }}
+{{- if or (lt $siemAttempts 1) (gt $siemAttempts 5) }}{{ fail "auditArchive.siemExport.maxAttempts must be 1 to 5" }}{{ end }}
+{{- end }}
+{{- /* with agp.shadow and agp.shadow.saas_inventory on (templates/_shadow.tpl), the shadow
+connector registry's allow-list, its credential Secret (auth_secret_name, keys <tenant-id>.<name>) and https egress. */ -}}
+{{- $shadowChart := include "platform.shadow" . | fromJson }}
+{{- $scriptRuntime := eq (toString $ca.runtime) "script" }}
+{{- $gatewayMock := and $caGateway.mock $objectsOn }}
+{{- $gatewayFile := and (eq (toString $caGateway.file) "demo") $objectsOn }}
+{{- /* the model gateway reads the run taint of every completion that names a run, so control-api
+starts run taint wherever the model gateway is composed, except in the hybrid planes, whose completions that name a run
+fail closed (503) until the data plane has run taint. */ -}}
+{{- $modelGatewayRunTaint := and (or $gatewayMock $gatewayFile) (not (has (toString .Values.topology) (list "hybrid-control" "hybrid-dp"))) }}
+{{- /*
+S3 model path: controlApi.injectionModel is CONTROL_API_INJECTION_MODEL and needs the composed
+model gateway (the binary refuses to start without it, so the render does too). With
+agp.tools.gateway.injection.enabled (platform.toolgw.injection) the service allowlist below also names
+tool-gw's SPIFFE ID with role injection-classifier and the group injection-classify.
+*/ -}}
+{{- $injectionModel := toString ($ca.injectionModel | default "") }}
+{{- if and $injectionModel (not (or $gatewayMock $gatewayFile)) }}{{ fail "controlApi.injectionModel needs the model gateway: controlApi.modelGateway.mock (local) or modelGateway.file demo with an https objectStore.endpoint" }}{{ end }}
+{{- /* The control API refuses to start on a model its gateway does not serve (loadInjectionModelConfig): the gateway file's models, or mock-echo with the mock. */ -}}
+{{- if $injectionModel }}
+{{- $served := list }}
+{{- if $gatewayFile }}{{ $served = concat $served (keys (get (.Files.Get "files/model-gateway-demo.json" | fromJson) "models") | sortAlpha) }}{{ end }}
+{{- if $gatewayMock }}{{ $served = append $served "mock-echo" }}{{ end }}
+{{- if not (has $injectionModel $served) }}{{ fail (printf "controlApi.injectionModel %q is not served by the model gateway (the control API would not start); it must be one of: %s" $injectionModel (join ", " $served)) }}{{ end }}
+{{- end }}
+{{- $injection := include "platform.toolgw.injection" . | fromYaml }}
+{{- $runRelay := include "platform.toolgw.runRelay" . | fromYaml }}
+{{- /* the service listener, its socket and its allowlist render only with a caller (or the run relay). */ -}}
+{{- $serviceOn := and $spireOn (or $injection.enabled $runRelay.enabled) }}
+{{- /*
+the allowlist, route groups of exact route templates; only current callers are
+allowlisted (tool-gw's injection classifier and its run relay). It is built here, before the Deployment, because
+control-api reads it only at boot: the pod template's checksum/service-allowlist annotation rolls the pods when
+it changes, so turning the relay on or off never leaves pods on the old allowlist.
+*/ -}}
+{{- $allowlistJSON := "" }}
+{{- if $serviceOn }}
+{{- $td := required "agp.identity.spire.trustDomain required" (get $spire "trustDomain" | default "") }}
+{{- $groups := dict }}
+{{- $callers := dict }}
+{{- if $injection.enabled }}
+{{- /* S3 model path: tool-gw's injection classifier reaches the classify route and nothing else. */ -}}
+{{- $_ := set $groups "injection-classify" (list "POST /v1/governance/injection/classify") }}
+{{- end }}
+{{- /* the run relay's reserved group; tool-gw keeps one entry, with the role of its other group. */ -}}
+{{- $toolGroups := list }}
+{{- if $injection.enabled }}{{ $toolGroups = append $toolGroups "injection-classify" }}{{ end }}
+{{- if $runRelay.enabled }}
+{{- $_ := set $groups "agent-run-relay" (list "POST /v1/agents/{id}/runs" "POST /v1/agents/{id}/runs/{run}/end") }}
+{{- $toolGroups = append $toolGroups "agent-run-relay" }}
+{{- end }}
+{{- $_ := set $callers (printf "spiffe://%s/ns/%s/sa/tool-gw" $td .Release.Namespace) (dict "role" (ternary "injection-classifier" "agent-run-relay" $injection.enabled) "groups" $toolGroups) }}
+{{- $allowlistJSON = dict "schema" "control-api-service-allowlist.v2" "trust_domain" $td "groups" $groups "callers" $callers | toJson }}
+{{- end }}
+{{- /*
+the kill snapshot publisher. values-fragments/kill.yaml (read with .Files.Get, as
+templates/kill-fallback.yaml does) is authoritative. With kill.enabled, control-api gets the four
+CONTROL_API_KILL_* variables, the operator Secret kill.signingKeySecretName (key private-key.pem: one
+PKCS#8 or SEC1 P-256 private key) mounted read-only, and a writable emptyDir fallback directory
+(readOnlyRootFilesystem stays true). The database, Valkey and entitlements inputs it also needs are
+rendered above; without agp.tools or agp.hybrid enabled at install the binary logs
+"not composed" and the kill routes stay 503. The private key is never a chart value.
+*/ -}}
+{{- $killCfg := get (.Files.Get "values-fragments/kill.yaml" | fromYaml) "kill" | default dict }}
+{{- $killOn := get $killCfg "enabled" }}
+{{- $killSecret := "" }}
+{{- $killKeyID := "" }}
+{{- $killTTL := 30 }}
+{{- if $killOn }}
+{{- $killSecret = get $killCfg "signingKeySecretName" | default "" | toString }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $killSecret) }}{{ fail "kill.signingKeySecretName (values-fragments/kill.yaml) must be a DNS label naming the Secret with control-api's kill signing key (private-key.pem)" }}{{ end }}
+{{- $killKeyID = get (get $killCfg "signing" | default dict) "keyId" | default "" | toString }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,64}$" $killKeyID) }}{{ fail "kill.signing.keyId (values-fragments/kill.yaml) must be 1..64 of A-Za-z0-9._- for control-api's kill publisher" }}{{ end }}
+{{- if hasKey $killCfg "ttlSeconds" }}{{ $killTTL = int (get $killCfg "ttlSeconds") }}{{ end }}
+{{- if or (lt $killTTL 1) (gt $killTTL 30) }}{{ fail "kill.ttlSeconds (values-fragments/kill.yaml) must be within 1..30 for control-api's kill publisher" }}{{ end }}
+{{- end }}
+{{- /*
+replicas, zone spread and the PodDisruptionBudget (control-api-pdb.yaml) and HPA
+(control-api-hpa.yaml) of control-api. With the HPA on, spec.replicas is omitted so a rollout or helm upgrade does not reset
+the autoscaler's count; autoscaling.minReplicas is then the floor.
+*/ -}}
+{{- $replicas := int (get $ca "replicas" | default 1) }}
+{{- $hpaOn := dig "autoscaling" "enabled" false $cvalues.controlApi }}
+{{- $multi := or $hpaOn (ge $replicas 2) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-api
+  labels:
+    app.kubernetes.io/name: control-api
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  {{- if not $hpaOn }}
+  replicas: {{ $replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: control-api
+  template:
+    metadata:
+      labels:
+        app: control-api
+        {{- include "platform.labels" . | nindent 8 }}
+      {{- if $serviceOn }}
+      annotations:
+        # control-api reads the service allowlist only at boot; a change of it rolls the pods.
+        checksum/service-allowlist: {{ $allowlistJSON | sha256sum }}
+      {{- end }}
+    spec:
+      serviceAccountName: control-api
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if $multi }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: control-api
+      {{- end }}
+      containers:
+        - name: control-api
+          image: {{ .Values.controlApi.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+            {{- if $envoyOn }}
+            - name: grpc-extproc
+              containerPort: 9002
+            {{- end }}
+            {{- if $hybridControl }}
+            - name: dataplane
+              containerPort: 8443
+            {{- end }}
+            {{- if $serviceOn }}
+            - name: service
+              containerPort: 8444
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          env:
+            - name: CONTROL_API_DATABASE_URL_FILE
+              value: /var/run/secrets/control-api-db/database-url
+            - name: OBJECT_STORE_ENDPOINT
+              value: {{ .Values.objectStore.endpoint | quote }}
+            - name: OBJECT_STORE_SECRET_NAME
+              value: {{ .Values.objectStore.secretName | quote }}
+            # the tenant ObjectStore bucket and credentials come from the externally
+            # provisioned objectStore Secret (keys bucket, access-key, secret-key), as the
+            # worker-temporal Deployment reads them.
+            - name: OBJECT_STORE_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.objectStore.secretName | quote }}
+                  key: bucket
+            {{- if $objectsOn }}
+            - name: OBJECT_STORE_ACCESS_KEY_FILE
+              value: /var/run/secrets/control-api-objects/access-key
+            - name: OBJECT_STORE_SECRET_KEY_FILE
+              value: /var/run/secrets/control-api-objects/secret-key
+            {{- end }}
+            - name: CONTROL_API_ADDR
+              value: "0.0.0.0:8080"
+            - name: CONTROL_API_ENVIRONMENT
+              value: {{ .Values.topology | quote }}
+            - name: CONTROL_API_ROLE_MAP_FILE
+              value: /etc/control-api/role-map/role-map.json
+            - name: CONTROL_API_EXTPROC_ENABLED
+              value: {{ ternary "true" "false" $envoyOn | quote }}
+            {{- if $envoyOn }}
+            - name: CONTROL_API_EXTPROC_ADDR
+              value: ":9002"
+            {{- end }}
+            - name: CONTROL_API_VALKEY_ADDR
+              {{- if .Values.valkey.enabled }}
+              value: "valkey:6379"
+              {{- else }}
+              value: {{ printf "%s:%d" (required "valkey.externalHost required" .Values.valkey.externalHost) (int (.Values.valkey.externalPort | default 6379)) | quote }}
+              {{- end }}
+            - name: CONTROL_API_VALKEY_PASSWORD_FILE
+              value: /var/run/secrets/control-api-valkey/password
+            {{- if or .Values.valkey.username (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.env" (dict "prefix" "CONTROL_API_" "root" $) | nindent 12 }}
+            {{- end }}
+            {{- if or (eq (include "platform.toolgw.renders" .) "true") $modelGatewayRunTaint }}
+            # tool-gw reads the run taint of every agent call that names a run, and the
+            # model gateway that of every completion that names one, so every created run starts it in this Valkey
+            # (lease CONTROL_API_RUN_LEASE, default 1h, plus 2 minutes). A run whose taint cannot be started is not
+            # created (503): run creation depends on this Valkey.
+            - name: CONTROL_API_RUN_TAINT
+              value: enabled
+            {{- end }}
+            {{- if $oidcOn }}
+            - name: CONTROL_API_OIDC_ISSUER
+              value: {{ $idp.issuer | quote }}
+            - name: CONTROL_API_OIDC_CLIENT_ID
+              value: {{ required "idp.clientID required" $idp.clientID | quote }}
+            - name: CONTROL_API_OIDC_CLIENT_SECRET_FILE
+              value: /var/run/secrets/control-api-oidc/client-secret
+            {{- end }}
+            {{- if .Values.ingress.enabled }}
+            - name: CONTROL_API_PUBLIC_BASE_URL
+              value: {{ printf "https://%s" .Values.ingress.host | quote }}
+            {{- end }}
+            {{- if eq (toString $ca.entitlements) "all-packs" }}
+            - name: PLATFORM_ENTITLEMENTS_FILE
+              value: /etc/control-api/entitlements/entitlements.json
+            {{- end }}
+            - name: CONTROL_API_POLICY_DIR
+              value: /etc/control-api/policies
+            {{- if $makerCheckerOn }}
+            - name: CONTROL_API_MAKER_CHECKER_FILE
+              value: /etc/control-api/maker-checker/maker-checker.yaml
+            {{- end }}
+            {{- if $ca.auditTrail }}
+            - name: CONTROL_API_AUDIT_TRAIL
+              value: enabled
+            {{- end }}
+            {{- if $ca.statusPage }}
+            - name: CONTROL_API_STATUS_PAGE
+              value: enabled
+            {{- end }}
+            {{- if eq (toString $ca.packsDefault) "enabled" }}
+            - name: CONTROL_API_PACKS_DEFAULT
+              value: enabled
+            {{- end }}
+            {{- if $ca.mockAuth }}
+            - name: CONTROL_API_MODE
+              value: local
+            - name: CONTROL_API_MOCK_AUTH
+              value: enabled
+            {{- end }}
+            {{- if $siemOn }}
+            - name: CONTROL_API_SIEM_EXPORT
+              value: enabled
+            - name: CONTROL_API_SIEM_EXPORT_ALLOWED_HOSTS
+              value: {{ join "," $siem.allowedHosts | quote }}
+            - name: CONTROL_API_SIEM_EXPORT_SECRET_DIR
+              value: /var/run/secrets/control-api-siem-export
+            - name: CONTROL_API_SIEM_EXPORT_MAX_ATTEMPTS
+              value: {{ $siemAttempts | quote }}
+            {{- end }}
+            {{- if $shadowChart.saas }}
+            - name: CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS
+              value: {{ join "," $shadowChart.hosts | quote }}
+            {{- if $shadowChart.secret }}
+            - name: CONTROL_API_SHADOW_AUTH_DIR
+              value: /var/run/secrets/shadow-connectors
+            {{- end }}
+            {{- end }}
+            {{- if $verifier }}
+            - name: CONTROL_API_MARKETPLACE_VERIFIER_KEY_FILE
+              value: /var/run/secrets/control-api-marketplace/public-key.pem
+            {{- end }}
+            {{- if $ca.runtime }}
+            - name: CONTROL_API_RUNTIME
+              value: {{ $ca.runtime | quote }}
+            {{- end }}
+            {{- if $scriptRuntime }}
+            - name: CONTROL_API_RUNTIME_SCRIPT_FILE
+              value: /etc/control-api/runtime/script.json
+            {{- end }}
+            {{- if $gatewayMock }}
+            - name: CONTROL_API_MODEL_GATEWAY_MOCK
+              value: enabled
+            {{- end }}
+            {{- if $gatewayFile }}
+            - name: CONTROL_API_MODEL_GATEWAY_FILE
+              value: /etc/control-api/model-gateway/gateway.json
+            {{- end }}
+            {{- if $injectionModel }}
+            - name: CONTROL_API_INJECTION_MODEL
+              value: {{ $injectionModel | quote }}
+            {{- end }}
+            {{- if $temporalOn }}
+            {{- $frontend := "temporal-frontend:7233" }}
+            {{- if not .Values.temporal.server.enabled }}
+            {{- $frontend = printf "%s:%d" (required "temporal.external.host required" .Values.temporal.external.host) (int .Values.temporal.external.port) }}
+            {{- end }}
+            - name: TEMPORAL_FRONTEND_ADDRESS
+              value: {{ $frontend | quote }}
+            - name: TEMPORAL_TASK_QUEUE
+              value: {{ .Values.temporal.worker.taskQueue | quote }}
+            {{- end }}
+            {{- if $serviceOn }}
+            - name: CONTROL_API_SPIFFE_SOCKET
+              value: /run/spire/agent-sockets/spire-agent.sock
+            - name: CONTROL_API_SPIFFE_JWT_ISSUER
+              value: {{ get $spire "jwtIssuer" | default "" | quote }}
+            - name: CONTROL_API_SERVICE_ALLOWLIST_FILE
+              value: /etc/control-api/service-allowlist/allowlist.json
+            - name: CONTROL_API_SERVICE_ADDR
+              value: "0.0.0.0:8444"
+            {{- end }}
+            {{- if $hybridControl }}
+            - name: CONTROL_API_DATAPLANE_ADDR
+              value: "0.0.0.0:8443"
+            - name: CONTROL_API_DATAPLANE_CA_FILE
+              value: /etc/control-api/dataplane/ca.crt
+            - name: CONTROL_API_DATAPLANE_CERT_FILE
+              value: /etc/control-api/dataplane/tls.crt
+            - name: CONTROL_API_DATAPLANE_KEY_FILE
+              value: /etc/control-api/dataplane/tls.key
+            - name: CONTROL_API_DATAPLANE_TRUST_DOMAIN
+              value: "hybrid.agent-guard.invalid"
+            - name: CONTROL_API_DATAPLANE_REVOCATION_FILE
+              value: /etc/control-api/dataplane-revocations/revocations.json
+            - name: CONTROL_API_HYBRID_CURSOR_KEY_FILE
+              value: /etc/control-api/hybrid-cursor-key/cursor-key
+            - name: HYBRID_HEARTBEAT_MIN_INTERVAL
+              value: {{ $hc.heartbeatMinInterval | quote }}
+            - name: HYBRID_STALE_AFTER
+              value: {{ $hc.staleAfter | quote }}
+            - name: HYBRID_WORK_RETENTION
+              value: {{ $hc.workRetention | quote }}
+            - name: HYBRID_RETENTION_INTERVAL
+              value: {{ $hc.retentionInterval | quote }}
+            - name: HYBRID_RETENTION_TASK_QUEUE
+              value: {{ $hc.retentionTaskQueue | quote }}
+            {{- end }}
+            {{- if $verdictKey.secretName }}
+            - name: CONTROL_API_VERDICT_SIGNING_KEY_FILE
+              value: /etc/control-api/verdict-signing/seed
+            - name: CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE
+              value: /etc/control-api/verdict-keyring/keyring.json
+            {{- end }}
+            {{- if $runToken.secretName }}
+            - name: CONTROL_API_RUN_TOKEN_KEY_FILE
+              value: /etc/control-api/run-token/private-key.pem
+            - name: CONTROL_API_RUN_TOKEN_KEYRING_FILE
+              value: /etc/control-api/run-token-keyring/keyring.json
+            - name: CONTROL_API_RUN_TOKEN_TRUST_DOMAIN
+              value: {{ get $spire "trustDomain" | quote }}
+            {{- end }}
+            {{- if $policyStudio.publicKeySecret }}
+            - name: CONTROL_API_POLICY_PUBLIC_KEY_FILE
+              value: /etc/control-api/policy-public/public-keys.pem
+            {{- end }}
+            {{- if $scimOn }}
+            - name: CONTROL_API_SCIM
+              value: "enabled"
+            - name: CONTROL_API_SCIM_ISSUER_NAME
+              value: {{ .Values.scim.issuerName | default "agent-guard" | quote }}
+            - name: CONTROL_API_SCIM_TOKENS_DIR
+              value: /etc/control-api/scim-tokens
+            {{- end }}
+            {{- if $killOn }}
+            - name: CONTROL_API_KILL_SIGNING_KEY_FILE
+              value: /etc/control-api/kill-signing/private-key.pem
+            - name: CONTROL_API_KILL_KEY_ID
+              value: {{ $killKeyID | quote }}
+            - name: CONTROL_API_KILL_FALLBACK_DIR
+              value: /var/lib/control-api/kill-fallback
+            - name: CONTROL_API_KILL_TTL_SECONDS
+              value: {{ $killTTL | toString | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: role-map
+              mountPath: /etc/control-api/role-map
+              readOnly: true
+            - name: control-api-db
+              mountPath: /var/run/secrets/control-api-db
+              readOnly: true
+            - name: control-api-valkey
+              mountPath: /var/run/secrets/control-api-valkey
+              readOnly: true
+            {{- if (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.caMount" . | nindent 12 }}
+            {{- end }}
+            - name: control-api-policies
+              mountPath: /etc/control-api/policies
+              readOnly: true
+            {{- if $objectsOn }}
+            - name: control-api-objects
+              mountPath: /var/run/secrets/control-api-objects
+              readOnly: true
+            {{- end }}
+            {{- if $oidcOn }}
+            - name: control-api-oidc
+              mountPath: /var/run/secrets/control-api-oidc
+              readOnly: true
+            {{- end }}
+            {{- if eq (toString $ca.entitlements) "all-packs" }}
+            - name: control-api-entitlements
+              mountPath: /etc/control-api/entitlements
+              readOnly: true
+            {{- end }}
+            {{- if $makerCheckerOn }}
+            - name: control-api-maker-checker
+              mountPath: /etc/control-api/maker-checker
+              readOnly: true
+            {{- end }}
+            {{- if $verifier }}
+            - name: control-api-marketplace
+              mountPath: /var/run/secrets/control-api-marketplace
+              readOnly: true
+            {{- end }}
+            {{- if $siemOn }}
+            - name: control-api-siem-export
+              mountPath: /var/run/secrets/control-api-siem-export
+              readOnly: true
+            {{- end }}
+            {{- if and $shadowChart.saas $shadowChart.secret }}
+            - name: shadow-connectors-auth
+              mountPath: /var/run/secrets/shadow-connectors
+              readOnly: true
+            {{- end }}
+            {{- if $scriptRuntime }}
+            - name: control-api-runtime-script
+              mountPath: /etc/control-api/runtime
+              readOnly: true
+            {{- end }}
+            {{- if $gatewayFile }}
+            - name: control-api-model-gateway
+              mountPath: /etc/control-api/model-gateway
+              readOnly: true
+            - name: control-api-model-keys
+              mountPath: /etc/control-api/model-keys
+              readOnly: true
+            {{- end }}
+            {{- if $serviceOn }}
+            - name: spire-agent-socket
+              mountPath: /run/spire/agent-sockets
+              readOnly: true
+            - name: service-allowlist
+              mountPath: /etc/control-api/service-allowlist
+              readOnly: true
+            {{- end }}
+            {{- if $hybridControl }}
+            - name: dataplane-mtls
+              mountPath: /etc/control-api/dataplane
+              readOnly: true
+            - name: dataplane-revocations
+              mountPath: /etc/control-api/dataplane-revocations
+              readOnly: true
+            - name: hybrid-cursor-key
+              mountPath: /etc/control-api/hybrid-cursor-key
+              readOnly: true
+            {{- end }}
+            {{- if $verdictKey.secretName }}
+            - name: verdict-signing
+              mountPath: /etc/control-api/verdict-signing
+              readOnly: true
+            - name: verdict-keyring
+              mountPath: /etc/control-api/verdict-keyring
+              readOnly: true
+            {{- end }}
+            {{- if $runToken.secretName }}
+            - name: run-token
+              mountPath: /etc/control-api/run-token
+              readOnly: true
+            - name: run-token-keyring
+              mountPath: /etc/control-api/run-token-keyring
+              readOnly: true
+            {{- end }}
+            {{- if $policyStudio.publicKeySecret }}
+            - name: policy-public
+              mountPath: /etc/control-api/policy-public
+              readOnly: true
+            {{- end }}
+            {{- if $scimOn }}
+            - name: scim-tokens
+              mountPath: /etc/control-api/scim-tokens
+              readOnly: true
+            {{- end }}
+            {{- if $killOn }}
+            - name: kill-signing
+              mountPath: /etc/control-api/kill-signing
+              readOnly: true
+            - name: kill-fallback
+              mountPath: /var/lib/control-api/kill-fallback
+            {{- end }}
+          resources:
+{{ toYaml .Values.controlApi.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: role-map
+          secret:
+            secretName: control-api-role-map
+        - name: control-api-db
+          secret:
+            secretName: {{ required "controlApi.secretName required" $ca.secretName | quote }}
+            items:
+              - key: database-url
+                path: database-url
+        - name: control-api-valkey
+          secret:
+            secretName: {{ required "valkey.secretName required" .Values.valkey.secretName | quote }}
+            items:
+              - key: password
+                path: password
+        {{- if (.Values.valkey.tls | default dict).enabled }}
+        {{- include "platform.valkey.caVolume" . | nindent 8 }}
+        {{- end }}
+        - name: control-api-policies
+          configMap:
+            name: control-api-policies
+            items:
+              {{- range $key := list "governance.risk_map.rego" "governance.maker_checker.rego" }}
+              - key: {{ $key }}
+                path: {{ replace "." "/" (trimSuffix ".rego" $key) }}.rego
+              {{- end }}
+        {{- if $objectsOn }}
+        - name: control-api-objects
+          secret:
+            secretName: {{ required "objectStore.secretName required" .Values.objectStore.secretName | quote }}
+            items:
+              - key: access-key
+                path: access-key
+              - key: secret-key
+                path: secret-key
+        {{- end }}
+        {{- if $oidcOn }}
+        - name: control-api-oidc
+          secret:
+            secretName: {{ required "idp.secretName required" $idp.secretName | quote }}
+            items:
+              - key: client-secret
+                path: client-secret
+        {{- end }}
+        {{- if eq (toString $ca.entitlements) "all-packs" }}
+        - name: control-api-entitlements
+          configMap:
+            name: control-api-entitlements
+            items:
+              - key: entitlements.json
+                path: entitlements.json
+        {{- end }}
+        {{- if $makerCheckerOn }}
+        - name: control-api-maker-checker
+          configMap:
+            name: platform-p4-values
+            items:
+              - key: maker-checker.yaml
+                path: maker-checker.yaml
+        {{- end }}
+        {{- if $verifier }}
+        - name: control-api-marketplace
+          secret:
+            secretName: {{ $verifier | quote }}
+            items:
+              - key: public-key.pem
+                path: public-key.pem
+        {{- end }}
+        {{- if $siemOn }}
+        - name: control-api-siem-export
+          secret:
+            secretName: {{ $siem.secretName | quote }}
+        {{- end }}
+        {{- if and $shadowChart.saas $shadowChart.secret }}
+        - name: shadow-connectors-auth
+          secret:
+            secretName: {{ $shadowChart.secret | quote }}
+        {{- end }}
+        {{- if $scriptRuntime }}
+        - name: control-api-runtime-script
+          configMap:
+            name: control-api-runtime-script
+            items:
+              - key: script.json
+                path: script.json
+        {{- end }}
+        {{- if $gatewayFile }}
+        - name: control-api-model-gateway
+          configMap:
+            name: control-api-model-gateway
+            items:
+              - key: gateway.json
+                path: gateway.json
+        - name: control-api-model-keys
+          secret:
+            secretName: {{ required "controlApi.modelGateway.keySecretName required" $caGateway.keySecretName | quote }}
+            items:
+              - key: demo-chat
+                path: demo-chat
+        {{- end }}
+        {{- if $serviceOn }}
+        - name: spire-agent-socket
+          hostPath:
+            path: /run/spire/agent-sockets
+            type: Directory
+        - name: service-allowlist
+          configMap:
+            name: control-api-service-allowlist
+        {{- end }}
+        {{- if $verdictKey.secretName }}
+        - name: verdict-signing
+          secret:
+            secretName: {{ $verdictKey.secretName | quote }}
+            items:
+              - key: {{ $verdictKey.key | quote }}
+                path: seed
+        - name: verdict-keyring
+          secret:
+            secretName: {{ $verdictKey.keyringSecret | quote }}
+            items:
+              - key: {{ $verdictKey.keyringKey | quote }}
+                path: keyring.json
+        {{- end }}
+        {{- if $runToken.secretName }}
+        - name: run-token
+          secret:
+            secretName: {{ $runToken.secretName | quote }}
+            items:
+              - key: {{ $runToken.key | quote }}
+                path: private-key.pem
+        - name: run-token-keyring
+          secret:
+            secretName: {{ $runToken.keyringSecret | quote }}
+            items:
+              - key: {{ $runToken.keyringKey | quote }}
+                path: keyring.json
+        {{- end }}
+        {{- if $policyStudio.publicKeySecret }}
+        - name: policy-public
+          secret:
+            secretName: {{ $policyStudio.publicKeySecret | quote }}
+            items:
+              - key: public-keys.pem
+                path: public-keys.pem
+        {{- end }}
+        {{- if $scimOn }}
+        # Keys are the SHA-256 hex digests of the SCIM bearer tokens; each value is the tenant UUIDv7.
+        - name: scim-tokens
+          secret:
+            secretName: {{ required "scim.tokenSecretName required" .Values.scim.tokenSecretName | quote }}
+        {{- end }}
+        {{- if $killOn }}
+        - name: kill-signing
+          secret:
+            secretName: {{ $killSecret | quote }}
+            items:
+              - key: private-key.pem
+                path: private-key.pem
+        - name: kill-fallback
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- end }}
+        {{- if $hybridControl }}
+        - name: dataplane-mtls
+          secret:
+            secretName: control-api-dataplane-mtls
+        - name: dataplane-revocations
+          secret:
+            secretName: control-api-dataplane-revocations
+        - name: hybrid-cursor-key
+          secret:
+            secretName: {{ $hc.cursorKeySecretName | quote }}
+            optional: false
+            items:
+              - key: {{ $hc.cursorKeyItem | quote }}
+                path: cursor-key
+        {{- end }}
+---
+# the SPIFFE ID spiffe://<td>/ns/<namespace>/sa/control-api (spire-entries.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: control-api
+  labels:
+    app.kubernetes.io/name: control-api
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- if $serviceOn }}
+---
+# the allowlist built above ($allowlistJSON, with the pod template's checksum).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-api-service-allowlist
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  allowlist.json: {{ $allowlistJSON | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-api
+  labels:
+    app: control-api
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: control-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: metrics
+      port: 9090
+      targetPort: http
+    {{- if $hybridControl }}
+    - name: dataplane
+      port: 8443
+      targetPort: dataplane
+    {{- end }}
+    {{- if $serviceOn }}
+    - name: service
+      port: 8444
+      targetPort: service
+    {{- end }}
+---
+# Namespace default-deny: every pod without an explicit allow policy below has no traffic.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-default-deny
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: control-api
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: control-api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ui
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- if .Values.telemetry.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
+    {{- include "platform.ingressControllerPeer" (dict "port" 8080 "Values" .Values) | nindent 4 }}
+    {{- if $serviceOn }}
+    # S3 model path: the same listener, from tool-gw's injection classifier.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: tool-gw
+      ports:
+        - port: 8444
+          protocol: TCP
+    {{- end }}
+    {{- if $envoyOn }}
+    # ext_proc (F13): only the Envoy AI Gateway pods (pod-template label app: envoy-ai-gw).
+    - from:
+        - podSelector:
+            matchLabels:
+              app: envoy-ai-gw
+      ports:
+        - port: 9002
+          protocol: TCP
+    {{- end }}
+    {{- if $hybridControl }}
+    # Data-plane mTLS listener (F15): customer data planes are outside the cluster; the
+    # listener itself requires a client certificate from the hybrid CA.
+    - from:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: 8443
+          protocol: TCP
+    {{- end }}
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    {{- if $temporalOn }}
+    - to:
+        {{- if .Values.temporal.server.enabled }}
+        - podSelector:
+            matchLabels:
+              app: temporal
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ ternary 7233 (int .Values.temporal.external.port) .Values.temporal.server.enabled }}
+          protocol: TCP
+    {{- end }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        {{- if .Values.valkey.enabled }}
+        - podSelector:
+            matchLabels:
+              app: valkey
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ ternary 6379 (int (.Values.valkey.externalPort | default 6379)) .Values.valkey.enabled }}
+          protocol: TCP
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" .Values.objectStore.endpoint }}
+          protocol: TCP
+    {{- with .Values.idp }}
+    {{- if .issuer }}
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" .issuer }}
+          protocol: TCP
+    {{- end }}
+    {{- end }}
+    {{- if .Values.telemetry.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+    {{- end }}
+    {{- if $siemOn }}
+    # SIEM export delivery to the operator-listed hosts (controlApi.siemExport).
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        {{- range $siem.egressPorts }}
+        - port: {{ int . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
+    {{- if and $shadowChart.saas $shadowChart.hosts }}
+    # shadow inventory feeds on the operator's allow-list (agp.shadow.saas_inventory), https only.
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: 443
+          protocol: TCP
+    {{- end }}
+{{- if .Values.outboxPublisher.enabled }}
+---
+# outbox-publisher.yaml is owned by; its allow policy lives with the control plane.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: outbox-publisher
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: outbox-publisher
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" .Values.outboxPublisher.sinkURL }}
+          protocol: TCP
+    {{- if .Values.telemetry.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- if .Values.migrations.enabled }}
+---
+# migrate-job.yaml is owned by the migrations task; Job pods carry the controller-set job-name label.
+# a hook object (weight -20, before the migrate Job at -10) so the allow exists when the
+# pre-upgrade hook runs under default-deny, even on the upgrade that first enables migrations
+# (release objects are applied after pre-hooks). The postgres ingress rule for the Job is
+# unconditional (postgres.yaml), so this egress allow is the only piece the hook needed.
+# Delete policy is before-hook-creation only, like the Job: hook-succeeded would remove the policy
+# right after creation (no readiness), before the Job runs. Hook objects are not release-owned, so
+# the policy outlives uninstall.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-migrate
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      batch.kubernetes.io/job-name: platform-migrate
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+{{- end }}
+{{- end }}

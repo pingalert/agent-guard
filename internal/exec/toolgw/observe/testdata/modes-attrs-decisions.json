@@ -1,0 +1,46 @@
+{
+  "coverage_percent": {
+    "hosted_enforce": 100,
+    "attached_traces_present": 80,
+    "attached_missing_sdk": 40,
+    "protocol": 40,
+    "external": 20,
+    "discovered": 0
+  },
+  "cases": [
+    {"name": "required_privileged_all_present", "privileged": true, "observation_traces": "required", "missing": [], "expect": "allow"},
+    {"name": "required_privileged_all_missing", "privileged": true, "observation_traces": "required", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "deny"},
+    {"name": "required_privileged_missing_tenant", "privileged": true, "observation_traces": "required", "missing": ["platform.tenant.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_principal", "privileged": true, "observation_traces": "required", "missing": ["platform.principal.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_pack", "privileged": true, "observation_traces": "required", "missing": ["platform.pack.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_agent", "privileged": true, "observation_traces": "required", "missing": ["platform.agent.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_agent_version", "privileged": true, "observation_traces": "required", "missing": ["platform.agent_version.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_agent_run", "privileged": true, "observation_traces": "required", "missing": ["platform.agent_run.id"], "expect": "deny"},
+    {"name": "required_privileged_missing_purpose", "privileged": true, "observation_traces": "required", "missing": ["platform.purpose"], "expect": "deny"},
+    {"name": "required_privileged_missing_capability", "privileged": true, "observation_traces": "required", "missing": ["platform.capability"], "expect": "deny"},
+    {"name": "required_privileged_missing_environment", "privileged": true, "observation_traces": "required", "missing": ["platform.environment"], "expect": "deny"},
+
+    {"name": "required_nonprivileged_all_present", "privileged": false, "observation_traces": "required", "missing": [], "expect": "allow"},
+    {"name": "required_nonprivileged_all_missing", "privileged": false, "observation_traces": "required", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "allow"},
+
+    {"name": "optional_privileged_all_present", "privileged": true, "observation_traces": "optional", "missing": [], "expect": "allow"},
+    {"name": "optional_privileged_all_missing", "privileged": true, "observation_traces": "optional", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "allow"},
+    {"name": "optional_privileged_missing_agent_run_only", "privileged": true, "observation_traces": "optional", "missing": ["platform.agent_run.id"], "expect": "allow"},
+
+    {"name": "optional_nonprivileged_all_present", "privileged": false, "observation_traces": "optional", "missing": [], "expect": "allow"},
+    {"name": "optional_nonprivileged_all_missing", "privileged": false, "observation_traces": "optional", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "allow"},
+
+    {"name": "off_privileged_all_present", "privileged": true, "observation_traces": "off", "missing": [], "expect": "allow"},
+    {"name": "off_privileged_all_missing", "privileged": true, "observation_traces": "off", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "allow"},
+    {"name": "off_privileged_missing_agent_run_only", "privileged": true, "observation_traces": "off", "missing": ["platform.agent_run.id"], "expect": "allow"},
+
+    {"name": "off_nonprivileged_all_present", "privileged": false, "observation_traces": "off", "missing": [], "expect": "allow"},
+    {"name": "off_nonprivileged_all_missing", "privileged": false, "observation_traces": "off", "missing": ["platform.tenant.id", "platform.principal.id", "platform.pack.id", "platform.agent.id", "platform.agent_version.id", "platform.agent_run.id", "platform.purpose", "platform.capability", "platform.environment"], "expect": "allow"},
+
+    {"name": "unknown_mode_empty_privileged", "privileged": true, "observation_traces": "", "missing": [], "expect": "deny"},
+    {"name": "unknown_mode_empty_nonprivileged", "privileged": false, "observation_traces": "", "missing": [], "expect": "allow"},
+    {"name": "unknown_mode_malformed_privileged", "privileged": true, "observation_traces": "requird", "missing": [], "expect": "deny"},
+    {"name": "unknown_mode_malformed_nonprivileged", "privileged": false, "observation_traces": "requird", "missing": [], "expect": "allow"},
+    {"name": "unknown_mode_legacy_enforce_privileged", "privileged": true, "observation_traces": "ENFORCE", "missing": [], "expect": "deny"}
+  ]
+}

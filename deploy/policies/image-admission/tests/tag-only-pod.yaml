@@ -1,0 +1,16 @@
+# Tag-only release fixture: no sha256 digest. Must be denied before any registry lookup.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: tag-only-release
+  namespace: agent-guard-staging
+  labels:
+    app.kubernetes.io/name: control-api
+    agentguard.pingalert.io/admission-fixture: tag-only
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+    - name: control-api
+      image: ghcr.io/repository-unset.invalid/agent-guard/control-api:v0.0.0-fixture

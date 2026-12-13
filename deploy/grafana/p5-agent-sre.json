@@ -1,0 +1,16 @@
+{
+  "uid": "p5-agent-sre",
+  "title": "P5 Agent SRE",
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {"list": [{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "current": {"text": "Prometheus", "value": "Prometheus"}}]},
+  "panels": [
+    {"id": 1, "title": "Cost hierarchy (org_id)", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum by (org_id) (rate(agp_sre_cost_micros_total[5m]))", "legendFormat": "{{org_id}}"}]},
+    {"id": 2, "title": "Kill recommendations by reason", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum by (reason) (rate(agp_sre_kill_recommendations_total[5m]))", "legendFormat": "{{reason}}"}]},
+    {"id": 3, "title": "Availability SLO", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "agp_sre_availability_ratio", "legendFormat": "availability"}]},
+    {"id": 4, "title": "Mean time to kill recommendation (ms)", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "agp_sre_mttk_ms", "legendFormat": "mttk_ms"}]},
+    {"id": 5, "title": "Kill recommendation precision", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "agp_sre_kill_recommend_precision", "legendFormat": "precision"}]}
+  ]
+}

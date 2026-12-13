@@ -1,0 +1,18 @@
+{
+  "specversion": "1.0",
+  "id": "not-a-valid-uuidv7",
+  "tenantid": "01999999-0000-7000-8000-000000000001",
+  "source": "not a url and definitely not urn:platform:*",
+  "type": "totally not reverse dns",
+  "subject": "",
+  "time": "not-a-timestamp",
+  "datacontenttype": "application/json",
+  "dataschema": "not-a-schema-url",
+  "idempotencykey": "",
+  "traceparent": "not-a-traceparent",
+  "data": {
+    "note": "Poison fixture: this CloudEvent fails every contract check (id/source/type/subject/time/dataschema/idempotencykey/traceparent) and must quarantine rather than retry unbounded.",
+    "password": "do-not-persist-this-secret",
+    "callback": "https://bob:hunter2@example.org/private"
+  }
+}

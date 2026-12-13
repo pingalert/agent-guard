@@ -1,0 +1,222 @@
+# signed policy/entitlement bundles for the hybrid data plane (agp.hybrid).
+# Composed into api/openapi/platform-v1.yaml by scripts/openapi/compose_p5_platform_v1.py at
+# merge (follow-on --check-only owned by, order CX < P3 < P4 < P5 < P6); this
+# change never writes platform-v1.yaml. Inline block-style schemas only: components.schemas
+# holds proto-backed schemas exclusively.
+#
+# Served by internal/modules/governance/bundle.NewHandler. The bundle-publisher Job
+# (deploy/helm/control/templates/bundle-publisher.yaml) signs the canonical PolicyBundleV1
+# manifest with Cosign 3.1.3 and POSTs it with the detached signature and the policy archive.
+# The control plane verifies before it stores anything: trusted public key resolved through the
+# SecretProvider by signing_key_id, signature over the exact manifest bytes, manifest tenant ==
+# authenticated tenant, sha256(archive) == manifest digest, not stale (now < expires_at), and a
+# version strictly newer than every published version of the bundle (no rollback). Tenant comes
+# only from authentication, never the body. Idempotency-Key follows the P0 replay contract: the
+# same key and body returns the original (also after the window closed); the same key with a
+# different body is 409. Capability entitlement.manage. With agp.hybrid off every path is 404.
+paths:
+  /v1/policy-bundles:
+    post:
+      operationId: postPolicyBundles
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Publish one Cosign-signed policy/entitlement bundle version for the caller's tenant (agp.hybrid; entitlement.manage)
+      parameters:
+        - &bundleIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [manifest, signature, signing_key_id, archive]
+              properties:
+                manifest:
+                  type: string
+                  format: byte
+                  description: Standard base64 of the exact canonical manifest bytes that were signed (unknown body fields are 400) (compact JSON, fixed key order tenant_id, bundle_id, version, digest, not_before, expires_at, entitlements, policy_paths; whole-second UTC timestamps). Any other encoding is 400
+                signature:
+                  type: string
+                  format: byte
+                  description: Standard base64 of the detached signature file written by cosign sign-blob (Cosign 3.1.3, ECDSA P-256 over SHA-256 of the manifest)
+                signing_key_id:
+                  type: string
+                  pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'
+                  description: Id of the trusted public key registered by the key ceremony
+                archive:
+                  type: string
+                  format: byte
+                  description: Standard base64 of the policy archive ({version}.tar.zst, at most 8 MiB) whose sha256 the manifest digest names
+      responses:
+        '201':
+          description: Verified and stored under bundles/{tenant_id}/{bundle_id}/{version}.tar.zst, .json and .json.sig
+          content:
+            application/json:
+              schema: &policyBundlePublished
+                type: object
+                required: [id, bundle_id, version, digest, not_before, expires_at, entitlements, policy_paths, signing_key_id, object_key, manifest_key, signature_key, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  bundle_id:
+                    type: string
+                    format: uuid
+                  version:
+                    type: integer
+                    minimum: 1
+                  digest:
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                  not_before:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  entitlements:
+                    type: array
+                    items:
+                      type: string
+                  policy_paths:
+                    type: array
+                    items:
+                      type: string
+                  signing_key_id:
+                    type: string
+                  object_key:
+                    type: string
+                  manifest_key:
+                    type: string
+                  signature_key:
+                    type: string
+                  created_at:
+                    type: string
+                    format: date-time
+        '400':
+          description: Missing, null, duplicate, case-variant or unknown field; bad base64; malformed or non-canonical manifest
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Not entitled to entitlement.manage, or a verification deny with one fixed detail (bundle_untrusted_key, bundle_signature_invalid, bundle_tenant_mismatch, bundle_digest_mismatch)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key replayed with a different body, or a version not newer than the latest published version (rollback refused)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: Stale bundle (now >= expires_at), detail bundle_stale
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/policy-bundles/{bundle_id}/versions/{version}:
+    get:
+      operationId: getPolicyBundlesByBundleIdVersionsByVersion
+      security:
+        - sessionCookie: []
+      summary: Read one published policy bundle version of the caller's tenant (agp.hybrid; entitlement.manage)
+      parameters:
+        - name: bundle_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: The published version (signature and archive bytes stay in the object store)
+          content:
+            application/json:
+              schema: *policyBundlePublished
+        '401':
+          description: Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Not entitled to entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown or another tenant's bundle version (indistinguishable), malformed id, or agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/policy-bundles/{bundle_id}/current/{artifact}:
+    get:
+      operationId: getPolicyBundlesByBundleIdCurrentByArtifact
+      security:
+        - dataplaneMtls: []
+      summary: Fetch one artifact of the certificate tenant's current (highest published) bundle version (data-plane mTLS listener only; agp.hybrid)
+      description: >
+        Served by internal/modules/governance/bundle.NewFetchHandler only on the
+        control API's data-plane mutual-TLS listener, never on the human listener. The tenant is
+        the one in the caller's verified client certificate CN
+        (spiffe://<trust-domain>/tenant/<tenant_id>/dataplane/<dataplane_id>), never a path,
+        query or header value; the certificate is the authorization (no session, no RBAC).
+      parameters:
+        - name: bundle_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: artifact
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [manifest, signature, archive]
+      responses:
+        '200':
+          description: The exact stored bytes (canonical PolicyBundleV1 manifest, detached Cosign signature file, or the {version}.tar.zst policy archive), checked against the published row before they are served
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the version's manifest bytes; identical for the three artifacts of one version
+              schema:
+                type: string
+            X-Bundle-Version:
+              description: The version served
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                type: string
+                format: binary
+            text/plain:
+              schema:
+                type: string
+                format: binary
+            application/zstd:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Any query parameter
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Revoked client certificate or data plane (on an established connection)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown bundle, another tenant's bundle, unknown artifact, malformed id, or agp.hybrid off for the certificate's tenant (one indistinguishable body)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable, or a stored object that no longer matches its published row
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

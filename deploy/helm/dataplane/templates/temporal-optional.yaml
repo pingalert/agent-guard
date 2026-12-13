@@ -1,0 +1,81 @@
+{{- /*
+Optional Temporal Server (task text "optional temporal"). This is a chart
+template only: temporal.enabled false (the default) renders nothing -- no workload, no
+Service, nothing desired -- and when true it renders the pinned Temporal Server image with
+no application wiring. No Go code in this PR depends on the Temporal SDK
+(go.temporal.io/sdk is added by as a direct dependency and consumed by later
+tasks; this chart does not import it). The image is the exact digest
+deploy/toolchain.toml and deploy/images.lock pin for Temporal Server 1.32.0; this chart
+never invents a version or digest.
+
+agp.hybrid.enabled false also renders nothing, even if
+temporal.enabled is true: the pack gates every workload in this chart.
+*/ -}}
+{{- if and .Values.agp.hybrid.enabled .Values.temporal.enabled }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.temporal.image | toString)) }}
+{{- fail "temporal.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- if ne .Values.temporal.image "docker.io/temporalio/server:1.32.0@sha256:c3e752127759616bb1615e0f9ba0e21635aeb5fdeb922de4f371c350955f46ae" }}
+{{- fail "temporal.image must be the pinned Temporal Server 1.32.0 digest from deploy/toolchain.toml" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hybrid-temporal
+  labels:
+    app: hybrid-temporal
+    app.kubernetes.io/name: hybrid-temporal
+    app.kubernetes.io/component: data-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hybrid-temporal
+  template:
+    metadata:
+      labels:
+        app: hybrid-temporal
+        app.kubernetes.io/name: hybrid-temporal
+        app.kubernetes.io/component: data-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: temporal
+          image: {{ .Values.temporal.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: grpc
+              containerPort: 7233
+          resources:
+{{ toYaml .Values.temporal.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hybrid-temporal
+  labels:
+    app: hybrid-temporal
+    app.kubernetes.io/name: hybrid-temporal
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: hybrid-temporal
+  ports:
+    - name: grpc
+      port: 7233
+      targetPort: grpc
+{{- end }}

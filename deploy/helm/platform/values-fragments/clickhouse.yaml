@@ -1,0 +1,26 @@
+# Fragment owned by (obs.clickhouse). Loaded verbatim, skip-if-absent,
+# by templates/p5-values-fragments.yaml and verified by scripts/helm/compose_p5_values.py
+# --check-only; never merged into values.yaml. templates/otel-collector.yaml and
+# templates/clickhouse.yaml read this file with .Files.Get (an operator -f value under obs is
+# schema-checked but does not change rendering).
+#
+# obs.clickhouse gates the OTel Collector's `clickhouse` exporter (the exporter already shipped
+# in the pinned OTel Collector Contrib 0.161.0 image): on, the collector adds the exporter to its
+# traces and metrics pipelines and the chart either runs an in-chart ClickHouse (server.enabled,
+# local/ci only) or points at an operated one (external.host/port). Disabled (the default) means
+# no exporter, no ClickHouse workload, Service or NetworkPolicy, and no socket. ClickHouse is an
+# analytics sink only: no code path reads from it; Postgres remains the source of truth for
+# qualification. Optional pack; not v1 core path; excluded from (pack-off is required there).
+# Turning the pack on also needs obs.clickhouse.passwordSecretName: the name of an existing Secret
+# whose key `password` holds the ClickHouse password. The in-chart server and the
+# collector's exporter both read it; there is no default and the chart never creates the Secret.
+obs:
+  clickhouse:
+    enabled: false
+    username: otel
+    server:
+      enabled: false
+      image: docker.io/clickhouse/clickhouse-server:26.8.18.2@sha256:d97c9867f770fab06113bfe82f2cd17dcc9535f0773972469a2464b4fefc6a48
+    external:
+      host: ""
+      port: 9000

@@ -1,0 +1,353 @@
+# agp.marketplace catalog. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_p6_platform_v1.py (owned by). Inline block-style
+# schemas only: components.schemas holds proto-backed schemas exclusively. Listing,
+# approving, composing and cloning never execute anything; with agp.marketplace off every
+# path is an indistinguishable 404.
+paths:
+  /v1/marketplace/listings:
+    get:
+      operationId: getMarketplaceListings
+      security:
+        - sessionCookie: []
+      summary: List the tenant catalog - approved (signed, SBOM-bound) listings by default, or the pending listings with state=pending (agp.marketplace; agent.manage)
+      description: >-
+        Without a parameter the catalog: approved listings only, so an unsigned or unverified
+        listing is never in it. state=pending lists the tenant's listings still awaiting
+        approval, oldest submission first, so they can be opened and approved without knowing an
+        id; state=approved is the catalog. Any other parameter, a repeated state or another value is 400.
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [approved, pending]
+            default: approved
+      responses:
+        '200':
+          description: Listings in the requested state, approved by approval time and pending by submission time; with no parameter, approved only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &mktListing
+                      type: object
+                      required: [id, tenant_id, kind, agent_id, agent_version_id, artifact_digest, config_digest, origin, attachment_mode, control_mode, observation_traces, sbom_digest, signature, signing_key_id, components, state, signed_statement, created_at, approved_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        kind:
+                          type: string
+                          enum: [agent, composite]
+                        agent_id:
+                          type: string
+                          format: uuid
+                        agent_version_id:
+                          type: string
+                          format: uuid
+                          description: The listed immutable AgentVersion (the version pin)
+                        artifact_digest: &mktDigest
+                          type: string
+                          pattern: '^sha256:[0-9a-f]{64}$'
+                        config_digest: *mktDigest
+                        origin: &mktMode
+                          type: string
+                          enum: [hosted, attached, protocol, external]
+                        attachment_mode: *mktMode
+                        control_mode:
+                          type: string
+                          enum: [observe, enforce]
+                        observation_traces:
+                          type: string
+                          enum: ['off', optional, required]
+                        sbom_digest:
+                          type: [string, 'null']
+                          pattern: '^sha256:[0-9a-f]{64}$'
+                          description: sha256 of the Syft 1.52.0 SPDX 2.3 JSON SBOM; null means the listing can never be approved
+                        signature:
+                          type: [string, 'null']
+                          description: Verified Cosign signature (standard base64); null until approved
+                        signing_key_id:
+                          type: [string, 'null']
+                        components:
+                          type: array
+                          maxItems: 16
+                          items:
+                            type: object
+                            required: [listing_id, artifact_digest]
+                            properties:
+                              listing_id:
+                                type: string
+                                format: uuid
+                              artifact_digest: *mktDigest
+                        state:
+                          type: string
+                          enum: [pending, approved]
+                        signed_statement:
+                          type: string
+                          description: The exact bytes a publisher signs with `cosign sign-blob --key` (compact JSON binding artifact_digest, config_digest, sbom_digest and component pins)
+                        created_at:
+                          type: string
+                          format: date-time
+                        approved_at:
+                          type: [string, 'null']
+                          format: date-time
+        '400': &mktInvalid
+          description: Malformed body, explicit null, unknown field, query parameter, invalid SBOM or signature encoding, signature without key id (or the reverse)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              examples:
+                invalid:
+                  value: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid request, request_id: 01999999-0000-7000-8000-0000000000b1}
+                invalid_sbom:
+                  value: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid sbom, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '401': &mktUnauthenticated
+          description: Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &mktForbidden
+          description: Caller lacks agent.manage in the tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &mktNotFound
+          description: agp.marketplace (or agp.core) disabled, foreign tenant or unknown resource (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_NOT_FOUND, message: not found, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '503': &mktUnavailable
+          description: Retryable dependency failure
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    post:
+      operationId: postMarketplaceListings
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Submit an AgentVersion for listing in state pending (agent.manage; Idempotency-Key replay with the same body returns the original, another body is 409)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, agent_version_id]
+              properties:
+                agent_id:
+                  type: string
+                  format: uuid
+                agent_version_id:
+                  type: string
+                  format: uuid
+                  description: The immutable version to pin; aliases such as latest are not accepted
+                sbom:
+                  type: string
+                  contentEncoding: base64
+                  description: Standard base64 of a Syft 1.52.0 SPDX 2.3 JSON SBOM (at most 512 KiB decoded); required before approval
+      responses:
+        '201':
+          description: Pending listing; the pin and agent profile are copied from the registry
+          content:
+            application/json:
+              schema: *mktListing
+        '400': *mktInvalid
+        '401': *mktUnauthenticated
+        '403': *mktForbidden
+        '404': *mktNotFound
+        '409': &mktConflict
+          description: Idempotency-Key reused with another operation or body
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_ALREADY_EXISTS, message: conflict, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '412': &mktPrecondition
+          description: FAILED_PRECONDITION - unsigned, SBOM missing, untrusted key, signature does not verify, not pending, not approved, or a discovered agent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              examples:
+                unsigned:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: listing is not signed, request_id: 01999999-0000-7000-8000-0000000000b1}
+                sbom_required:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: sbom required, request_id: 01999999-0000-7000-8000-0000000000b1}
+                untrusted_key:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: signing key is not trusted, request_id: 01999999-0000-7000-8000-0000000000b1}
+                bad_signature:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: signature verification failed, request_id: 01999999-0000-7000-8000-0000000000b1}
+                not_approved:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: listing is not approved, request_id: 01999999-0000-7000-8000-0000000000b1}
+                discovered:
+                  value: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: discovered agents cannot be listed, request_id: 01999999-0000-7000-8000-0000000000b1}
+        '503': *mktUnavailable
+  /v1/marketplace/listings/{id}:
+    get:
+      operationId: getMarketplaceListingsById
+      security:
+        - sessionCookie: []
+      summary: Read one listing in the caller's tenant in any state (agent.manage)
+      parameters:
+        - &mktListingID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Listing
+          content: {application/json: {schema: *mktListing}}
+        '401': *mktUnauthenticated
+        '403': *mktForbidden
+        '404': *mktNotFound
+        '503': *mktUnavailable
+  /v1/marketplace/listings/{id}/approve:
+    post:
+      operationId: postMarketplaceListingsByIdApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Verify the SBOM and Cosign signature over signed_statement and approve (pending to approved, compare-and-set; fails closed)
+      parameters:
+        - *mktListingID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Both fields or neither; neither is an unsigned approval attempt (412)
+              properties:
+                signature:
+                  type: string
+                  contentEncoding: base64
+                  description: Output of `cosign sign-blob --key` over signed_statement (standard base64 DER ECDSA P-256)
+                signing_key_id:
+                  type: string
+                  pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'
+                  description: Id of an operator-trusted Cosign public key
+      responses:
+        '200':
+          description: Approved listing
+          content: {application/json: {schema: *mktListing}}
+        '400': *mktInvalid
+        '401': *mktUnauthenticated
+        '403': *mktForbidden
+        '404': *mktNotFound
+        '409': *mktConflict
+        '412': *mktPrecondition
+        '503': *mktUnavailable
+  /v1/marketplace/listings/{id}/clone:
+    post:
+      operationId: postMarketplaceListingsByIdClone
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Clone an approved listing into a new agent whose only version pins the listed digests (never a live alias; nothing is executed)
+      parameters:
+        - *mktListingID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, sponsor_principal_id]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                sponsor_principal_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Completed clone (a retry with the same Idempotency-Key resumes or replays it)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tenant_id, listing_id, agent_id, agent_version_id, artifact_digest, config_digest, state, created_at, completed_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  listing_id:
+                    type: string
+                    format: uuid
+                  agent_id:
+                    type: string
+                    format: uuid
+                  agent_version_id:
+                    type: string
+                    format: uuid
+                  artifact_digest: *mktDigest
+                  config_digest: *mktDigest
+                  state:
+                    type: string
+                    enum: [completed]
+                  created_at:
+                    type: string
+                    format: date-time
+                  completed_at:
+                    type: string
+                    format: date-time
+        '400': *mktInvalid
+        '401': *mktUnauthenticated
+        '403': *mktForbidden
+        '404': *mktNotFound
+        '409': *mktConflict
+        '412': *mktPrecondition
+        '503': *mktUnavailable
+  /v1/marketplace/compositions:
+    post:
+      operationId: postMarketplaceCompositions
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Compose a new pending listing for a composite AgentVersion from approved listings only (their pins are copied and signed with it)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, agent_version_id, component_listing_ids]
+              properties:
+                agent_id:
+                  type: string
+                  format: uuid
+                agent_version_id:
+                  type: string
+                  format: uuid
+                sbom:
+                  type: string
+                  contentEncoding: base64
+                component_listing_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '201':
+          description: Pending composite listing
+          content: {application/json: {schema: *mktListing}}
+        '400': *mktInvalid
+        '401': *mktUnauthenticated
+        '403': *mktForbidden
+        '404': *mktNotFound
+        '409': *mktConflict
+        '412': *mktPrecondition
+        '503': *mktUnavailable

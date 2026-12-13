@@ -1,0 +1,240 @@
+{{- /*
+Data-plane default-deny NetworkPolicy (SOV-F03, finding). It selects EVERY
+data-plane workload this chart renders (tool-gw, context-fw, hybrid-workers, the optional
+hybrid-temporal and the optional hybrid-spire-agent) and denies ingress and egress by default.
+
+Egress is allowed only to:
+  - DNS: kube-dns in kube-system, port 53 over UDP and TCP;
+  - same-namespace data-plane pods;
+  - the hybrid-dp destinations the data-placement matrix declares: postgres, valkey,
+    object-store and control-plane, each from
+    networkPolicy.egress.<destination> as customer-supplied ipBlock CIDRs plus ports. All four
+    are required; any other key, an empty list, a malformed CIDR, a 0.0.0.0/0 or ::/0 CIDR, or
+    a port outside 1..65535 fails the render.
+Ingress is allowed from same-namespace pods, and to tool-gw from the agent namespaces in
+networkPolicy.toolGwIngress.namespaceSelectors on the tool-gw port.
+
+SPIRE (R4-B): with spire.enabled, spire.serverAddress must be an IPv4 or IPv6 literal inside one of
+the control-plane CIDRs of its family and spire.serverPort one of its ports; Helm cannot resolve
+hostnames at render time, so a hostname fails the render rather than going unchecked (
+adds IPv6: the defines below parse a literal into eight groups and compare network prefixes; a
+control-plane IPv6 CIDR they cannot parse fails the render).
+
+agp.hybrid.enabled false renders nothing (no workload exists to select).
+*/ -}}
+{{- /*
+dataplane.ipv6Groups: input a lower-cased IPv6 literal; output the toJson of its eight 16-bit groups,
+or "" when it is outside the grammar: only [0-9a-f:], at most one "::" and no ":::", no single leading or
+trailing ":", groups of 1-4 hex digits, exactly eight groups without "::" and at most seven with it. A zone,
+brackets or a dotted IPv4 tail are outside the grammar.
+*/ -}}
+{{- define "dataplane.ipv6Groups" -}}
+{{- $s := . | toString -}}
+{{- $ok := regexMatch "^[0-9a-f:]+$" $s -}}
+{{- if contains ":::" $s }}{{ $ok = false }}{{ end -}}
+{{- if and (hasPrefix ":" $s) (not (hasPrefix "::" $s)) }}{{ $ok = false }}{{ end -}}
+{{- if and (hasSuffix ":" $s) (not (hasSuffix "::" $s)) }}{{ $ok = false }}{{ end -}}
+{{- $halves := splitList "::" $s -}}
+{{- if gt (len $halves) 2 }}{{ $ok = false }}{{ end -}}
+{{- $groups := list -}}
+{{- if $ok }}
+{{- if eq (len $halves) 2 }}
+{{- $left := list -}}{{- if index $halves 0 }}{{ $left = splitList ":" (index $halves 0) }}{{ end -}}
+{{- $right := list -}}{{- if index $halves 1 }}{{ $right = splitList ":" (index $halves 1) }}{{ end -}}
+{{- $fill := sub 8 (add (len $left) (len $right)) | int -}}
+{{- if lt $fill 1 }}{{ $ok = false }}{{ end -}}
+{{- $groups = $left -}}
+{{- range until (max $fill 0 | int) }}{{ $groups = append $groups "0" }}{{ end -}}
+{{- $groups = concat $groups $right -}}
+{{- else }}
+{{- $groups = splitList ":" $s -}}
+{{- end }}
+{{- end }}
+{{- if and $ok (ne (len $groups) 8) }}{{ $ok = false }}{{ end -}}
+{{- if $ok }}
+{{- range $groups }}{{ if not (regexMatch "^[0-9a-f]{1,4}$" .) }}{{ $ok = false }}{{ end }}{{ end -}}
+{{- end }}
+{{- if $ok }}
+{{- $hex := dict "0" 0 "1" 1 "2" 2 "3" 3 "4" 4 "5" 5 "6" 6 "7" 7 "8" 8 "9" 9 "a" 10 "b" 11 "c" 12 "d" 13 "e" 14 "f" 15 -}}
+{{- $values := list -}}
+{{- range $groups }}
+{{- $v := 0 -}}
+{{- range (regexSplit "" . -1) }}{{ $v = add (mul $v 16) (get $hex .) | int }}{{ end -}}
+{{- $values = append $values $v -}}
+{{- end }}
+{{- toJson $values -}}
+{{- end }}
+{{- end }}
+{{- /*
+dataplane.ipv6Inside: input a dict with a (address groups), n (network groups) and p (prefix 1..128);
+output "true" when the first p bits agree: equal first div p 16 groups and, for a partial group, equal
+values after dropping its low 16 - mod p 16 bits.
+*/ -}}
+{{- define "dataplane.ipv6Inside" -}}
+{{- $a := .a -}}{{- $n := .n -}}{{- $full := div .p 16 | int -}}{{- $rem := mod .p 16 | int -}}
+{{- $same := true -}}
+{{- range until $full }}{{ if ne (index $a . | int) (index $n . | int) }}{{ $same = false }}{{ end }}{{ end -}}
+{{- if and $same (gt $rem 0) }}
+{{- $unit := 1 -}}
+{{- range until (sub 16 $rem | int) }}{{ $unit = mul $unit 2 }}{{ end -}}
+{{- if ne (div (index $a $full | int) $unit) (div (index $n $full | int) $unit) }}{{ $same = false }}{{ end -}}
+{{- end }}
+{{- if $same }}true{{ end -}}
+{{- end }}
+{{- if .Values.agp.hybrid.enabled }}
+{{- $destinations := list "postgres" "valkey" "object-store" "control-plane" }}
+{{- $egress := .Values.networkPolicy.egress | default dict }}
+{{- range $key, $_ := $egress }}
+{{- if not (has $key $destinations) }}
+{{- fail (printf "networkPolicy.egress.%s is not a hybrid-dp destination of the data-placement matrix (allowed: postgres, valkey, object-store, control-plane)" $key) }}
+{{- end }}
+{{- end }}
+{{- $cidrRE := "^(((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])|[0-9a-fA-F:]*:[0-9a-fA-F:.]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$" }}
+{{- range $dest := $destinations }}
+{{- $d := get $egress $dest }}
+{{- if not $d }}
+{{- fail (printf "networkPolicy.egress.%s is required: the customer CIDRs and ports of that matrix destination" $dest) }}
+{{- end }}
+{{- range $k, $_ := $d }}
+{{- if not (has $k (list "cidrs" "ports")) }}
+{{- fail (printf "networkPolicy.egress.%s.%s is not a known key (cidrs, ports)" $dest $k) }}
+{{- end }}
+{{- end }}
+{{- if or (not (kindIs "slice" $d.cidrs)) (eq (len $d.cidrs) 0) }}
+{{- fail (printf "networkPolicy.egress.%s.cidrs must be a non-empty list" $dest) }}
+{{- end }}
+{{- range $d.cidrs }}
+{{- if not (regexMatch $cidrRE (. | toString)) }}
+{{- fail (printf "networkPolicy.egress.%s.cidrs: %v is not a CIDR" $dest .) }}
+{{- end }}
+{{- if or (hasSuffix "/0" (. | toString)) }}
+{{- fail (printf "networkPolicy.egress.%s.cidrs: %v allows any destination" $dest .) }}
+{{- end }}
+{{- end }}
+{{- if or (not (kindIs "slice" $d.ports)) (eq (len $d.ports) 0) }}
+{{- fail (printf "networkPolicy.egress.%s.ports must be a non-empty list" $dest) }}
+{{- end }}
+{{- range $d.ports }}
+{{- if or (not (kindIs "map" .)) (not (or (kindIs "int" .port) (kindIs "int64" .port) (kindIs "float64" .port))) (lt (.port | int) 1) (gt (.port | int) 65535) (not (has (.protocol | default "TCP") (list "TCP" "UDP"))) }}
+{{- fail (printf "networkPolicy.egress.%s.ports entries need a port in 1..65535 and protocol TCP or UDP" $dest) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.spire.enabled }}
+{{- $addr := .Values.spire.serverAddress | toString }}
+{{- $v4 := regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" $addr }}
+{{- $v6raw := include "dataplane.ipv6Groups" (lower $addr) }}
+{{- $v6 := list }}{{ if $v6raw }}{{ $v6 = fromJsonArray $v6raw }}{{ end }}
+{{- if not (or $v4 $v6) }}
+{{- fail "spire.serverAddress must be an IPv4 or IPv6 literal inside networkPolicy.egress.control-plane.cidrs (a hostname cannot be checked at render time)" }}
+{{- end }}
+{{- $inside := false }}
+{{- if $v4 }}
+{{- $o := splitList "." $addr }}
+{{- $ip := add (mul (atoi (index $o 0)) 16777216) (mul (atoi (index $o 1)) 65536) (mul (atoi (index $o 2)) 256) (atoi (index $o 3)) }}
+{{- range (get $egress "control-plane").cidrs }}
+{{- $parts := splitList "/" (. | toString) }}
+{{- if and (not (contains ":" (index $parts 0))) (eq (len (splitList "." (index $parts 0))) 4) }}
+{{- $n := splitList "." (index $parts 0) }}
+{{- $net := add (mul (atoi (index $n 0)) 16777216) (mul (atoi (index $n 1)) 65536) (mul (atoi (index $n 2)) 256) (atoi (index $n 3)) }}
+{{- $block := 1 }}
+{{- range until (sub 32 (atoi (index $parts 1)) | int) }}{{ $block = mul $block 2 }}{{ end }}
+{{- if eq (div $ip $block) (div $net $block) }}{{ $inside = true }}{{ end }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- range (get $egress "control-plane").cidrs }}
+{{- $parts := splitList "/" (. | toString) }}
+{{- if contains ":" (index $parts 0) }}
+{{- $netraw := include "dataplane.ipv6Groups" (lower (index $parts 0)) }}
+{{- $net := list }}{{ if $netraw }}{{ $net = fromJsonArray $netraw }}{{ end }}
+{{- if not $net }}
+{{- fail (printf "networkPolicy.egress.control-plane.cidrs: %s is not an IPv6 CIDR the containment check can evaluate" .) }}
+{{- end }}
+{{- if eq (include "dataplane.ipv6Inside" (dict "a" $v6 "n" $net "p" (atoi (index $parts 1)))) "true" }}{{ $inside = true }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $inside }}
+{{- fail "spire.serverAddress must fall inside networkPolicy.egress.control-plane.cidrs: the SPIRE server is reached over the control-plane channel" }}
+{{- end }}
+{{- $portOK := false }}
+{{- range (get $egress "control-plane").ports }}{{ if eq (.port | int) (int $.Values.spire.serverPort) }}{{ $portOK = true }}{{ end }}{{ end }}
+{{- if not $portOK }}
+{{- fail "networkPolicy.egress.control-plane.ports must include spire.serverPort when spire.enabled is true" }}
+{{- end }}
+{{- end }}
+{{- $nsSelectors := .Values.networkPolicy.toolGwIngress.namespaceSelectors | default list }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hybrid-dp-default-deny
+  labels:
+    app.kubernetes.io/name: hybrid-dp-network-policy
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [tool-gw, context-fw, hybrid-workers, hybrid-temporal, hybrid-spire-agent]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector: {}
+    {{- range $dest := $destinations }}
+    {{- $d := get $egress $dest }}
+    # {{ $dest }} (matrix destination, hybrid-dp)
+    - to:
+        {{- range $d.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        {{- range $d.ports }}
+        - protocol: {{ .protocol | default "TCP" }}
+          port: {{ .port | int }}
+        {{- end }}
+    {{- end }}
+{{- if $nsSelectors }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hybrid-dp-tool-gw-ingress
+  labels:
+    app.kubernetes.io/name: hybrid-dp-network-policy
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app: tool-gw
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $nsSelectors }}
+        - namespaceSelector:
+{{ toYaml . | indent 12 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.toolGw.port | int }}
+{{- end }}
+{{- end }}

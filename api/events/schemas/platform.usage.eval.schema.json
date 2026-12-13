@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.usage.eval.json",
+  "title": "platform.usage.eval",
+  "description": "Usage was metered for the eval dimension.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.usage.eval"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/usage-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "tenant_id",
+        "dimension",
+        "count",
+        "window"
+      ],
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "description": "Tenant the usage belongs to (the outbox redacts this value on write; consumers use the tenantid attribute)."
+        },
+        "dimension": {
+          "type": "string",
+          "description": "The usage dimension.",
+          "enum": [
+            "ingest",
+            "eval",
+            "gateway"
+          ]
+        },
+        "count": {
+          "type": "string",
+          "description": "Usage count, as decimal text."
+        },
+        "window": {
+          "type": "string",
+          "description": "Usage window as start/end RFC 3339 times."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777725",
+      "source": "urn:pingalert:agentguard:metering",
+      "type": "platform.usage.eval",
+      "subject": "usage.eval",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/usage-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1/usage.eval",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "tenant_id": "018f7777-7777-7777-8777-777777777778",
+        "dimension": "eval",
+        "count": "1",
+        "window": "2026-11-30T08:00:00Z/2026-11-30T09:00:00Z"
+      }
+    }
+  ]
+}

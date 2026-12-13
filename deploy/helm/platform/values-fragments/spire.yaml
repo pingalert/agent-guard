@@ -1,0 +1,68 @@
+# Fragment owned by (SPIFFE workload identity). Composed and validated by
+# scripts/helm/compose_p4_values.py (--check-key agp.identity.spire.enabled) and loaded
+# verbatim by templates/p4-values-fragments.yaml; templates/spire-server.yaml and
+# templates/spire-agent.yaml read it with .Files.Get. values.schema.json is closed and admits
+# no agp.*, so none of this is a key of values.yaml.
+#
+# SPIRE 1.15.3 server/agent is the workload identity issuer in the hosted topologies listed
+# under `topologies` (staging plus the production paths prod-saas, dedicated,
+# hybrid-control and hybrid-dp). It renders there only when agp.identity is enabled
+# (values-fragments/agp-identity.yaml) and modules.governance.enabled is true: with the
+# pack off no SPIRE workload is desired. With agp.identity on, a topology in
+# staging/dedicated/hybrid-control/hybrid-dp that would run without SPIRE fails the render
+# (topology contract). local keeps FakeIssuer (internal/shared/wim, local-only, never a
+# hosted issuer); ci uses recorded SVID fixtures and runs neither.
+#
+# Images are exactly the deploy/images.lock / deploy/toolchain.toml pins (multi-arch
+# index digests verified 2026-09-19); the templates refuse any other reference.
+# SVID lifetimes stay under the 900s long-lived-credential cap enforced by the verifier:
+# X.509-SVID 10m (SPIRE backdates NotBefore by 10s), JWT-SVID 5m; the agent rotates at
+# half-life. JWT-SVIDs carry iss (jwtIssuer) because the gateway rejects a token without
+# an issuer.
+#
+# platformEntries: the two platform-service ClusterSPIFFEID objects
+# rendered by templates/spire-entries.yaml (tool-gw server SVID, worker-temporal identity
+# toward the control API) for the spire-controller-manager of. They render only
+# with SPIRE on and once the ClusterSPIFFEID CRD is served. TTLs are whole seconds within the
+# verifier's 900s cap. Schema'd by.
+#
+# controllerManager: the upstream spire-controller-manager
+# 0.7.0 sidecar of the SPIRE server (templates/spire-server.yaml) that turns every
+# ClusterSPIFFEID of class agent-guard (the platform entries above and the per-agent objects the
+# worker's writer derives from the agent registry) into SPIRE entries, prefixing entry IDs
+# agent-guard.<id> and ignoring every entry without that prefix. The image is the
+# deploy/images.lock pin; className and entryIDPrefix are fixed; entryIDPrefixCleanup and
+# watchClassless are refused by the template. reconcileInterval is the controller's gcInterval.
+# Schema'd by.
+agp:
+  identity:
+    spire:
+      enabled: true
+      version: "1.15.3"
+      serverImage: "ghcr.io/spiffe/spire-server:1.15.3@sha256:4082f30d3e0ddc4000a171392c4ea174345ee44d161ee917c70b97b2ecfba141"
+      agentImage: "ghcr.io/spiffe/spire-agent:1.15.3@sha256:41b0dcd8b258a69db9e2768292a060766fb76fd866e4bc925849981ea1b825ff"
+      trustDomain: "platform.local"
+      jwtIssuer: "https://spire.platform.local"
+      gatewayAudience: "tool-gw"
+      caTTL: "24h"
+      x509SvidTTL: "10m"
+      jwtSvidTTL: "5m"
+      topologies:
+        - staging
+        - prod-saas
+        - dedicated
+        - hybrid-control
+        - hybrid-dp
+      fakeIssuer:
+        topologies:
+          - local
+      platformEntries:
+        enabled: true
+        x509SvidTTL: "600s"
+        jwtSvidTTL: "300s"
+      controllerManager:
+        enabled: true
+        image: "ghcr.io/spiffe/spire-controller-manager:0.7.0@sha256:d7b9e710f5428ea25daa35a07083fe517ed70c23df902d21c54a0f444455a84b"
+        className: "agent-guard"
+        entryIDPrefix: "agent-guard"
+        reconcileInterval: "10s"

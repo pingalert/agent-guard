@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.audit.recorded.json",
+  "title": "platform.audit.recorded",
+  "description": "One audit row of the tenant's hash chain as an OCSF 1.3.0 API Activity record (format ocsf: no CloudEvent envelope). Each element of a stream body's records.",
+  "type": "object",
+  "required": [
+    "activity_id",
+    "activity_name",
+    "category_uid",
+    "category_name",
+    "class_uid",
+    "class_name",
+    "type_uid",
+    "type_name",
+    "severity_id",
+    "severity",
+    "status_id",
+    "status",
+    "status_detail",
+    "time",
+    "metadata",
+    "actor",
+    "api",
+    "resources",
+    "unmapped"
+  ],
+  "properties": {
+    "activity_id": {
+      "enum": [1, 2, 3, 4, 99],
+      "description": "1 Create, 2 Read, 3 Update, 4 Delete, 99 Other: the last word of the audit action."
+    },
+    "activity_name": {
+      "enum": ["Create", "Read", "Update", "Delete", "Other"]
+    },
+    "category_uid": {
+      "const": 6
+    },
+    "category_name": {
+      "const": "Application Activity"
+    },
+    "class_uid": {
+      "const": 6003
+    },
+    "class_name": {
+      "const": "API Activity"
+    },
+    "type_uid": {
+      "enum": [600301, 600302, 600303, 600304, 600399],
+      "description": "class_uid * 100 + activity_id."
+    },
+    "type_name": {
+      "type": "string",
+      "pattern": "^API Activity: (Create|Read|Update|Delete|Other)$"
+    },
+    "severity_id": {
+      "const": 1
+    },
+    "severity": {
+      "const": "Informational"
+    },
+    "status_id": {
+      "enum": [1, 2, 99],
+      "description": "1 Success, 2 Failure, 99 Other (status then holds the audit outcome)."
+    },
+    "status": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status_detail": {
+      "type": "string",
+      "description": "The audit outcome, verbatim."
+    },
+    "time": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The audit row's occurred_at, milliseconds since the Unix epoch."
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["version", "product", "uid", "log_name", "tenant_uid"],
+      "properties": {
+        "version": {
+          "const": "1.3.0"
+        },
+        "product": {
+          "type": "object",
+          "required": ["name", "vendor_name"],
+          "properties": {
+            "name": {"const": "agent-guard"},
+            "vendor_name": {"const": "agent-guard"}
+          }
+        },
+        "uid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "description": "The audit row's id: the receiver's dedupe key (delivery is at least once)."
+        },
+        "log_name": {
+          "const": "audit_events"
+        },
+        "tenant_uid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "correlation_uid": {
+          "type": "string",
+          "description": "The audit row's trace id, when it has one."
+        }
+      },
+      "additionalProperties": true
+    },
+    "actor": {
+      "type": "object",
+      "required": ["app_name"],
+      "properties": {
+        "app_name": {"const": "agent-guard"}
+      },
+      "description": "The platform that recorded the row; the audit actor is not exported."
+    },
+    "api": {
+      "type": "object",
+      "required": ["operation"],
+      "properties": {
+        "operation": {"type": "string", "minLength": 1, "description": "The audit action."},
+        "request": {
+          "type": "object",
+          "required": ["uid"],
+          "properties": {"uid": {"type": "string", "minLength": 1, "description": "The audit request id."}}
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {"type": {"type": "string", "description": "The audit resource."}}
+      }
+    },
+    "unmapped": {
+      "type": "object",
+      "required": ["chain", "payload_redacted"],
+      "properties": {
+        "chain": {
+          "type": "object",
+          "required": ["sequence", "previous_hash", "event_hash", "hash_verified"],
+          "properties": {
+            "sequence": {"type": "integer", "minimum": 1, "description": "The row's position in the audit table: increasing within the tenant, not contiguous."},
+            "previous_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "event_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "hash_verified": {"type": "boolean", "description": "The platform recomputed the row's hash and it matched."}
+          }
+        },
+        "payload_redacted": {
+          "type": "object",
+          "description": "The audit payload after the second redaction pass; {\"payload\":\"[REDACTED]\"} when it still fails the secret scan."
+        }
+      }
+    }
+  },
+  "additionalProperties": true,
+  "examples": [
+    {
+      "activity_id": 1,
+      "activity_name": "Create",
+      "category_uid": 6,
+      "category_name": "Application Activity",
+      "class_uid": 6003,
+      "class_name": "API Activity",
+      "type_uid": 600301,
+      "type_name": "API Activity: Create",
+      "severity_id": 1,
+      "severity": "Informational",
+      "status_id": 1,
+      "status": "Success",
+      "status_detail": "success",
+      "time": 1796029200123,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {"name": "agent-guard", "vendor_name": "agent-guard"},
+        "uid": "018f7777-7777-7777-8777-77777777776c",
+        "log_name": "audit_events",
+        "tenant_uid": "018f7777-7777-7777-8777-777777777778",
+        "correlation_uid": "0123456789abcdef0123456789abcdef"
+      },
+      "actor": {"app_name": "agent-guard"},
+      "api": {"operation": "agp.event_subscription.create", "request": {"uid": "018f7777-7777-7777-8777-777777777701"}},
+      "resources": [{"type": "event_subscription"}],
+      "unmapped": {
+        "chain": {
+          "sequence": 42,
+          "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "event_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "hash_verified": true
+        },
+        "payload_redacted": {"format": "ocsf", "event_types": "platform.audit.recorded"}
+      }
+    }
+  ]
+}

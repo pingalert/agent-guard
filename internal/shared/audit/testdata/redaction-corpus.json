@@ -1,0 +1,5 @@
+[
+  {"input":{"headers":{"Authorization":"Bearer sensitive-value-123456","Set-Cookie":"session=sensitive-cookie"},"labels":{"team":"quality","credential":"opaque-secret"}},"forbidden":["sensitive-value-123456","sensitive-cookie","opaque-secret"]},
+  {"input":{"objects":[{"nested":{"password":"hunter2","description":"token=uncertain123"}},{"api_key":"secret-456","note":"safe"}]},"forbidden":["hunter2","uncertain123","secret-456"]},
+  {"input":{"label":"ghp_abcdefghijklmnopqrstuvwxyz1234567890","customer":"01999999-0000-7000-8000-000000000001"},"forbidden":["ghp_abcdefghijklmnopqrstuvwxyz1234567890","01999999-0000-7000-8000-000000000001"]}
+]

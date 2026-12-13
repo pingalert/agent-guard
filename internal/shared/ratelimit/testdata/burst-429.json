@@ -1,0 +1,11 @@
+{
+  "status": 429,
+  "headers": {
+    "retry_after_seconds": 30
+  },
+  "body": {
+    "code": "ERROR_CODE_V1_RESOURCE_EXHAUSTED",
+    "message": "rate limit exceeded",
+    "details": []
+  }
+}

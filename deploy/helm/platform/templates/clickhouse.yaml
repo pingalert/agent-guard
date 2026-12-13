@@ -1,0 +1,180 @@
+{{- /*
+in-chart ClickHouse 26.8.18.2 for local/ci only, rendered when the
+obs.clickhouse pack is on with server.enabled in the chart fragment values-fragments/clickhouse.yaml
+(read with .Files.Get, never the values object). Other topologies must use obs.clickhouse.external
+(an operated ClickHouse), the Temporal pattern. Its only admitted client is the platform collector
+(NetworkPolicy), storage is emptyDir (disposable analytics), the root filesystem is read-only and
+the container runs as the image's clickhouse user (101). Nothing reads from ClickHouse; Postgres
+remains the source of truth.
+The one user always has a password. It comes only from the
+existing Secret named by obs.clickhouse.passwordSecretName (key `password`; no literal, no
+default, never created here); the start command exits 64 naming that setting when it is empty.
+*/ -}}
+{{- $chEnabled := false -}}
+{{- $chServer := false -}}
+{{- $chImage := "" -}}
+{{- $chUser := "otel" -}}
+{{- $chSecret := "" -}}
+{{- $chRaw := .Files.Get "values-fragments/clickhouse.yaml" -}}
+{{- if $chRaw }}
+{{- $chFragment := fromYaml $chRaw -}}
+{{- if hasKey $chFragment "Error" }}
+{{- fail "values-fragments/clickhouse.yaml is not valid YAML" }}
+{{- end }}
+{{- $chObs := get $chFragment "obs" | default dict -}}
+{{- $ch := get $chObs "clickhouse" | default dict -}}
+{{- $chFlag := get $ch "enabled" -}}
+{{- if not (kindIs "bool" $chFlag) }}
+{{- fail "values-fragments/clickhouse.yaml: obs.clickhouse.enabled must be a boolean" }}
+{{- end }}
+{{- $chServerBlock := get $ch "server" | default dict -}}
+{{- $chServerFlag := get $chServerBlock "enabled" -}}
+{{- if not (kindIs "bool" $chServerFlag) }}
+{{- fail "values-fragments/clickhouse.yaml: obs.clickhouse.server.enabled must be a boolean" }}
+{{- end }}
+{{- $chEnabled = $chFlag -}}
+{{- $chServer = $chServerFlag -}}
+{{- $chImage = get $chServerBlock "image" | default "" -}}
+{{- $chUser = get $ch "username" | default "otel" -}}
+{{- if not (and (kindIs "string" $chUser) (regexMatch `^[a-z][a-z0-9_]{0,63}$` $chUser)) }}
+{{- fail "values-fragments/clickhouse.yaml: obs.clickhouse.username must match ^[a-z][a-z0-9_]{0,63}$" }}
+{{- end }}
+{{- $chSecret = get $ch "passwordSecretName" | default "" -}}
+{{- if not (kindIs "string" $chSecret) }}
+{{- fail "values-fragments/clickhouse.yaml: obs.clickhouse.passwordSecretName must be a string" }}
+{{- end }}
+{{- end }}
+{{- if and $chEnabled $chServer }}
+{{- if not (has .Values.topology (list "local" "ci")) }}
+{{- fail "obs.clickhouse.server is local/ci only; other topologies use obs.clickhouse.external" }}
+{{- end }}
+{{- if not (and (kindIs "string" $chImage) (regexMatch `^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$` $chImage)) }}
+{{- fail "obs.clickhouse.server.image must be digest-pinned (<ref>@sha256:<64 hex>)" }}
+{{- end }}
+{{- if or (gt (len $chSecret) 253) (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` $chSecret)) }}
+{{- fail "obs.clickhouse.passwordSecretName must name an existing Secret (key password) when obs.clickhouse.enabled; there is no default" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+  labels:
+    app.kubernetes.io/name: clickhouse
+    app.kubernetes.io/component: analytics-sink
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: clickhouse
+  template:
+    metadata:
+      labels:
+        app: clickhouse
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: clickhouse
+          image: {{ $chImage | quote }}
+          imagePullPolicy: IfNotPresent
+          # The image entrypoint creates this single network-reachable user with the Secret's
+          # password in users.d, so that directory is writable while the root filesystem stays
+          # read-only. The wrapper refuses an empty password before the entrypoint runs.
+          env:
+            - name: CLICKHOUSE_USER
+              value: {{ $chUser | quote }}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $chSecret | quote }}
+                  key: password
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -z "${CLICKHOUSE_PASSWORD:-}" ]; then
+                echo "clickhouse: CLICKHOUSE_PASSWORD is empty; set key password of the Secret named by obs.clickhouse.passwordSecretName" >&2
+                exit 64
+              fi
+              exec /entrypoint.sh
+          ports:
+            - name: native
+              containerPort: 9000
+            - name: http
+              containerPort: 8123
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 8123
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+            - name: logs
+              mountPath: /var/log/clickhouse-server
+            - name: tmp
+              mountPath: /tmp
+            - name: users
+              mountPath: /etc/clickhouse-server/users.d
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: users
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  labels:
+    app: clickhouse
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: clickhouse
+  ports:
+    - name: native
+      port: 9000
+    - name: http
+      port: 8123
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: clickhouse
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: clickhouse
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 9000
+          protocol: TCP
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+{{- end }}

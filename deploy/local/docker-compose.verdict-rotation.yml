@@ -1,0 +1,16 @@
+# Verdict key rotation overlay for the local demo. It is read only when the stack is
+# started with LOCAL_VERDICT_ROTATION=1 (scripts/local_compose.py adds it as a second -f file):
+# tool-gw signs with a new key, and control-api verifies against a two-key verdict public keyring,
+# the new key active and the demo's base verdict key retired with a not_after in the past. A
+# decision row the base key signed before the overlay was started therefore verifies as
+# retired_key; a row signed after verifies as verified.
+#
+# The two files are generated on the first start with the overlay (`go run
+# ./scripts/local/demokeys verdict-rotation`), mode 0600, ignored by git (".env.*"); the
+# private seed never leaves this directory. Nothing else of the stack changes: the base files
+# stay, and starting without the variable puts the one-key keyring back.
+secrets:
+  verdict-signing-key:
+    file: ./.env.verdict-rotation-seed
+  verdict-public-keyring:
+    file: ./.env.verdict-rotation-keyring.json

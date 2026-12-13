@@ -1,0 +1,188 @@
+{{- /*
+the agent ClusterSPIFFEID writer's access.
+
+platform.spire.agentEntries renders "true" when the spire-controller-manager renders
+(platform.spire.controllerManager: SPIRE on, agp.identity on) and the Temporal worker that hosts the
+writer renders (temporal.enabled). Then:
+
+  - ClusterRole <release>-agent-spire-entries: exactly spire.spiffe.io/clusterspiffeids with
+    get, list, watch, create, update, delete and nothing else, bound by a ClusterRoleBinding to the
+    worker-temporal ServiceAccount (created by). ClusterSPIFFEID is
+    cluster-scoped, so a namespaced Role cannot grant it, and RBAC cannot scope create or list by
+    name.
+  - ValidatingAdmissionPolicy <release>-agent-spire-entries-writer and its binding (
+    built-in admissionregistration.k8s.io/v1 CEL, no new dependency). For requests by that
+    ServiceAccount only, every CREATE, UPDATE and DELETE of a ClusterSPIFFEID is denied unless the
+    object (for DELETE the stored object; for UPDATE both the stored and the new object) is named
+    agent-guard-agent-<UUIDv7> and carries agentguard.pingalert.io/managed-by=agent-spire-entries. So
+    agent-guard-platform-* objects, and any hand-made object, stay unwritable by
+    the writer even if the worker is compromised. New and updated objects must also have the §2
+    agent shape: class agent-guard, an agent SPIFFE ID whose tenant and agent IDs equal the
+    tenant-id label and the name, only the agent's own ServiceAccount and pod label, a namespace
+    selector naming exactly one namespace that is not kube-system, kube-public or the release
+    namespace, no admin, downstream, federation or DNS names, and ttl and jwtTtl within (0s, 900s]
+    Mapping a namespace to its
+    tenant stays the writer's check (Validate): the policy cannot see the operator's map.
+*/ -}}
+{{- define "platform.spire.agentEntries" -}}
+{{- if and (eq (include "platform.spire.controllerManager" .) "true") .Values.temporal.enabled -}}true{{- end -}}
+{{- end }}
+{{- /*
+platform.spire.agentEntriesAPICIDRs validates temporal.worker.spireEntries (only the
+key apiServerCIDRs) and returns the list as JSON: each entry must be a CIDR with a
+non-zero prefix length (a /0 would open the API server rule to any address). When the writer renders the list is required: the worker gets egress only to these CIDRs
+on TCP 443/6443, and the SPIRE server admits the controller's admission webhook (9443) only from
+them. With the controller but no writer, the webhook ingress uses the list when it is set; without
+it no 9443 ingress renders, so ClusterSPIFFEID writes fail closed (failurePolicy Fail) where
+NetworkPolicies are enforced.
+*/ -}}
+{{- define "platform.spire.agentEntriesAPICIDRs" -}}
+{{- $se := get .Values.temporal.worker "spireEntries" | default dict -}}
+{{- if not (kindIs "map" $se) }}{{ fail "temporal.worker.spireEntries must be a map" }}{{ end -}}
+{{- range $key, $_ := $se }}
+{{- if ne $key "apiServerCIDRs" }}{{ fail (printf "temporal.worker.spireEntries.%s is not an agent SPIRE entries writer setting" $key) }}{{ end -}}
+{{- end }}
+{{- $cidrs := get $se "apiServerCIDRs" | default list -}}
+{{- if not (kindIs "slice" $cidrs) }}{{ fail "temporal.worker.spireEntries.apiServerCIDRs must be a list of CIDRs" }}{{ end -}}
+{{- range $cidrs }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[0-9a-fA-F:.]+/[0-9]{1,3}$" .)) }}{{ fail "temporal.worker.spireEntries.apiServerCIDRs entries must be CIDRs" }}{{ end -}}
+{{- if not (regexMatch "/[1-9][0-9]{0,2}$" .) }}{{ fail "temporal.worker.spireEntries.apiServerCIDRs entries must have a non-zero prefix length (a /0 would open API egress to any destination)" }}{{ end -}}
+{{- end }}
+{{- if and (eq (include "platform.spire.agentEntries" .) "true") (eq (len $cidrs) 0) }}{{ fail "temporal.worker.spireEntries.apiServerCIDRs must list the Kubernetes API server CIDRs when the agent SPIRE entries writer renders" }}{{ end -}}
+{{- toJson $cidrs -}}
+{{- end }}
+{{- $_ := include "platform.spire.agentEntriesAPICIDRs" . }}
+{{- if eq (include "platform.spire.agentEntries" .) "true" }}
+{{- $writer := printf "system:serviceaccount:%s:worker-temporal" .Release.Namespace }}
+{{- $uuid7 := "[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-agent-spire-entries" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: agent-spire-entries
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["spire.spiffe.io"]
+    resources: ["clusterspiffeids"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-agent-spire-entries" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: agent-spire-entries
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s-agent-spire-entries" .Release.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: worker-temporal
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ printf "%s-agent-spire-entries-writer" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: agent-spire-entries
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["spire.spiffe.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["clusterspiffeids"]
+  matchConditions:
+    - name: agent-spire-entries-writer
+      expression: {{ printf "request.userInfo.username == '%s'" $writer | quote }}
+  variables:
+    - name: target
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: managedName
+      expression: {{ printf "'^agent-guard-agent-%s$'" $uuid7 | quote }}
+    - name: write
+      expression: "request.operation != 'DELETE'"
+  validations:
+    - expression: >-
+        variables.target.metadata.name.matches(variables.managedName) &&
+        has(variables.target.metadata.labels) &&
+        'agentguard.pingalert.io/managed-by' in variables.target.metadata.labels &&
+        variables.target.metadata.labels['agentguard.pingalert.io/managed-by'] == 'agent-spire-entries'
+      message: "the agent SPIRE entries writer may write only agent-guard-agent-<id> ClusterSPIFFEIDs labelled agentguard.pingalert.io/managed-by=agent-spire-entries"
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' || (
+        oldObject.metadata.name.matches(variables.managedName) &&
+        has(oldObject.metadata.labels) &&
+        'agentguard.pingalert.io/managed-by' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['agentguard.pingalert.io/managed-by'] == 'agent-spire-entries')
+      message: "the agent SPIRE entries writer may not take over a ClusterSPIFFEID it does not manage"
+      reason: Forbidden
+    - expression: >-
+        !variables.write || (
+        has(object.metadata.labels) && 'agentguard.pingalert.io/tenant-id' in object.metadata.labels &&
+        object.metadata.labels['agentguard.pingalert.io/tenant-id'].matches({{ printf "'^%s$'" $uuid7 }}) &&
+        has(object.spec.className) && object.spec.className == 'agent-guard' &&
+        object.spec.spiffeIDTemplate == 'spiffe://{' + '{ .TrustDomain }}/tenant/' +
+          object.metadata.labels['agentguard.pingalert.io/tenant-id'] + '/agent/' + object.metadata.name.substring(18))
+      message: "an agent ClusterSPIFFEID must be class agent-guard with the SPIFFE ID of the tenant and agent it names"
+      reason: Forbidden
+    - expression: >-
+        !variables.write || (
+        has(object.spec.workloadSelectorTemplates) &&
+        object.spec.workloadSelectorTemplates == ['k8s:sa:agent-' + object.metadata.name.substring(18)] &&
+        has(object.spec.podSelector) && has(object.spec.podSelector.matchLabels) &&
+        !has(object.spec.podSelector.matchExpressions) &&
+        object.spec.podSelector.matchLabels == {'agentguard.pingalert.io/agent-id': object.metadata.name.substring(18)})
+      message: "an agent ClusterSPIFFEID must select only the agent's own ServiceAccount and pod label"
+      reason: Forbidden
+    - expression: >-
+        !variables.write || (
+        has(object.spec.namespaceSelector) && has(object.spec.namespaceSelector.matchLabels) &&
+        !has(object.spec.namespaceSelector.matchExpressions) &&
+        size(object.spec.namespaceSelector.matchLabels) == 1 &&
+        'kubernetes.io/metadata.name' in object.spec.namespaceSelector.matchLabels &&
+        !(object.spec.namespaceSelector.matchLabels['kubernetes.io/metadata.name'] in
+          ['kube-system', 'kube-public', {{ .Release.Namespace | squote }}]))
+      message: "an agent ClusterSPIFFEID must select exactly one tenant runtime namespace"
+      reason: Forbidden
+    - expression: >-
+        !variables.write || (
+        (!has(object.spec.admin) || !object.spec.admin) &&
+        (!has(object.spec.downstream) || !object.spec.downstream) &&
+        (!has(object.spec.federatesWith) || size(object.spec.federatesWith) == 0) &&
+        (!has(object.spec.dnsNameTemplates) || size(object.spec.dnsNameTemplates) == 0) &&
+        (!has(object.spec.autoPopulateDNSNames) || !object.spec.autoPopulateDNSNames) &&
+        (!has(object.spec.fallback) || !object.spec.fallback))
+      message: "an agent ClusterSPIFFEID may not be admin, downstream, federated, fallback or carry DNS names"
+      reason: Forbidden
+    # SVID lifetimes stay inside the verifier's 900s cap (defence in depth; tool-gw
+    # already rejects longer SVIDs). An unparseable duration is an evaluation error: denied.
+    - expression: >-
+        !variables.write || (
+        has(object.spec.ttl) && duration(object.spec.ttl) > duration('0s') && duration(object.spec.ttl) <= duration('900s') &&
+        has(object.spec.jwtTtl) && duration(object.spec.jwtTtl) > duration('0s') && duration(object.spec.jwtTtl) <= duration('900s'))
+      message: "an agent ClusterSPIFFEID must set ttl and jwtTtl within (0s, 900s]"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ printf "%s-agent-spire-entries-writer" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: agent-spire-entries
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  policyName: {{ printf "%s-agent-spire-entries-writer" .Release.Name }}
+  validationActions: ["Deny"]
+{{- end }}

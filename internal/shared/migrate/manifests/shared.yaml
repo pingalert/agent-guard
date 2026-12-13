@@ -1,0 +1,92 @@
+module: shared
+migrations:
+  - version: 1
+    name: tenancy
+    phase: expand
+  - version: 2
+    name: roles_entitlements
+    phase: expand
+  - version: 3
+    name: audit_events
+    phase: expand
+  - version: 4
+    name: outbox
+    phase: expand
+  - version: 5
+    name: entitlement_revision
+    phase: expand
+  - version: 6
+    name: tenant_lifecycle
+    phase: expand
+  - version: 7
+    name: audit_archive
+    phase: expand
+  - version: 8
+    name: kill_records
+    phase: expand
+  - version: 9
+    name: outbox_quarantine
+    phase: expand
+  - version: 10
+    name: kill_recovery
+    phase: expand
+  - version: 11
+    name: audit_trace_index
+    phase: expand
+  - version: 12
+    name: audit_secret_detector
+    phase: expand
+  - version: 13
+    name: outbox_backlog_count
+    phase: expand
+  - version: 14
+    name: sandbox_audit_writer
+    phase: expand
+  - version: 15
+    name: outbox_sink_deliveries
+    phase: expand
+  - version: 16
+    name: principals
+    phase: expand
+  - version: 17
+    name: agent_trail_run_link
+    phase: expand
+  - version: 18
+    name: policy_decisions
+    phase: expand
+  - version: 19
+    name: policy_decision_taint
+    phase: expand
+  - version: 20
+    name: role_change_approver
+    phase: expand
+  - version: 21
+    name: kill_record_agent
+    phase: expand
+  - version: 22
+    name: model_spend_ledger
+    phase: expand
+  - version: 23
+    name: audit_siem_exports
+    phase: expand
+  - version: 24
+    name: audit_archive_role
+    phase: expand
+  - version: 25
+    name: policy_decision_chain_diagnostics
+    phase: expand
+  - version: 26
+    name: role_bindings
+    phase: expand
+  - version: 27
+    name: policy_decision_classifier
+    phase: expand
+  - version: 28
+    name: policy_decision_segments_source
+    phase: expand
+  - version: 29
+    name: policy_decision_credential_mode
+    phase: expand
+  - version: 30
+    name: audit_stream_cursors
+    phase: expand

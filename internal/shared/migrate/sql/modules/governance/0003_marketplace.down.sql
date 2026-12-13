@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS marketplace_clones;
+DROP TABLE IF EXISTS marketplace_listing_components;
+DROP TABLE IF EXISTS marketplace_listings;
+DROP FUNCTION IF EXISTS marketplace_clone_guard();
+DROP FUNCTION IF EXISTS marketplace_component_guard();
+DROP FUNCTION IF EXISTS marketplace_listing_guard();
+DROP TYPE IF EXISTS agp_clone_state;
+DROP TYPE IF EXISTS agp_listing_kind;
+DROP TYPE IF EXISTS agp_listing_state;

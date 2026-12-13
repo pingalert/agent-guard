@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.event-subscription.deleted.json",
+  "title": "agp.event-subscription.deleted",
+  "description": "An event subscription was deleted.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.event-subscription.deleted"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/event-subscription-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "event_types",
+        "format",
+        "endpoint_sha256",
+        "request_sha256",
+        "envelope_sha256",
+        "state"
+      ],
+      "properties": {
+        "event_types": {
+          "type": "string",
+          "description": "Subscribed event types, comma separated."
+        },
+        "format": {
+          "type": "string",
+          "description": "Delivery format."
+        },
+        "endpoint_sha256": {
+          "type": "string",
+          "description": "Digest of the endpoint URL."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777776a",
+      "source": "urn:pingalert:agentguard:agp:event-subscriptions",
+      "type": "agp.event-subscription.deleted",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/event-subscription-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "event_types": "agp.agent.created",
+        "format": "cloudevents",
+        "endpoint_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "state": "deleted"
+      }
+    }
+  ]
+}

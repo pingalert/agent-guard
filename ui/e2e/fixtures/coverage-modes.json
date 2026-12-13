@@ -1,0 +1,38 @@
+[
+  {
+    "name": "hosted-enforce",
+    "attachment_mode": "hosted",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "expected_percent": 100,
+    "expected_status": "covered",
+    "expected_mode_label": "enforce"
+  },
+  {
+    "name": "attached-required-traces",
+    "attachment_mode": "attached",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "expected_percent": 80,
+    "expected_status": "covered",
+    "expected_mode_label": "enforce"
+  },
+  {
+    "name": "external-vendor-saas",
+    "attachment_mode": "external",
+    "control_mode": "observe",
+    "observation_traces": "off",
+    "expected_percent": 20,
+    "expected_status": "output_only",
+    "expected_mode_label": "observe"
+  },
+  {
+    "name": "discovered-unmediated",
+    "attachment_mode": "discovered",
+    "control_mode": "observe",
+    "observation_traces": "off",
+    "expected_percent": 0,
+    "expected_status": "not_covered",
+    "expected_mode_label": "observe"
+  }
+]

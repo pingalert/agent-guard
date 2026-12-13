@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.audit.trail-export.json",
+  "title": "platform.audit.trail-export",
+  "description": "The result of delivering a trail export to its destination.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.audit.trail-export"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "export_id",
+        "destination_kind",
+        "body_digest",
+        "result",
+        "retry_count",
+        "http_status"
+      ],
+      "properties": {
+        "export_id": {
+          "type": "string",
+          "description": "Export identifier."
+        },
+        "destination_kind": {
+          "type": "string",
+          "description": "Kind of destination."
+        },
+        "body_digest": {
+          "type": "string",
+          "description": "Digest of the delivered body."
+        },
+        "result": {
+          "type": "string",
+          "description": "Delivery result."
+        },
+        "retry_count": {
+          "type": "string",
+          "description": "Retry count."
+        },
+        "http_status": {
+          "type": "string",
+          "description": "HTTP status."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777720",
+      "source": "urn:pingalert:agentguard:audit:archive",
+      "type": "platform.audit.trail-export",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "018f7777-7777-7777-8777-777777777700",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "export_id": "018f7777-7777-7777-8777-777777777700",
+        "destination_kind": "webhook",
+        "body_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "result": "delivered",
+        "retry_count": "0",
+        "http_status": "200"
+      }
+    }
+  ]
+}

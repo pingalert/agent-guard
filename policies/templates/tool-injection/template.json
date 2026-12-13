@@ -1,0 +1,20 @@
+{
+  "id": "tool-injection",
+  "title": "Tool access with injection checks",
+  "description": "Tool access plus instruction checks: deny or hold a call made with untrusted text (tool output, web or file content) that looks like a prompt injection, a call whose tool or arguments differ from what the trusted instruction asked for, and a call of a tool that is not part of the run's task. Each check is off until switched on; everything else is as in Tool access.",
+  "version": 1,
+  "entrypoint": "data.templates.tool_injection.decision",
+  "list_keys": {
+    "capabilities": [
+      "capability"
+    ],
+    "deny_agent_capabilities": [
+      "agent_id",
+      "capability"
+    ],
+    "pre_approvals": [
+      "agent_id",
+      "capability"
+    ]
+  }
+}

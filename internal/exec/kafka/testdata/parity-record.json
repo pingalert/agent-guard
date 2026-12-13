@@ -1,0 +1,14 @@
+{
+  "topic": "platform.events.01999999-0000-7000-8000-000000000001",
+  "key": "01999999-0000-7000-8000-000000000001/dataset/01999999-0000-7000-8000-0000000000d1",
+  "value": "{\"data\":{\"count\":\"3\",\"name\":\"a<b&c\",\"nested\":{\"a\":\"2\",\"z\":\"1\"}},\"datacontenttype\":\"application/json\",\"dataschema\":\"https://schemas.agentguard.pingalert.io/v1/event.json\",\"id\":\"01999999-0000-7000-8000-0000000000a1\",\"idempotencykey\":\"parity-key-1\",\"source\":\"urn:pingalert:agentguard:test\",\"specversion\":\"1.0\",\"subject\":\"dataset/01999999-0000-7000-8000-0000000000d1\",\"tenantid\":\"01999999-0000-7000-8000-000000000001\",\"time\":\"2026-09-27T00:00:00Z\",\"traceparent\":\"00-11111111111111111111111111111111-2222222222222222-01\",\"type\":\"platform.event.created\"}",
+  "headers": [
+    ["content-type", "application/cloudevents+json"],
+    ["ce_id", "01999999-0000-7000-8000-0000000000a1"],
+    ["ce_type", "platform.event.created"],
+    ["ce_tenantid", "01999999-0000-7000-8000-000000000001"],
+    ["ce_idempotencykey", "parity-key-1"],
+    ["ce_traceparent", "00-11111111111111111111111111111111-2222222222222222-01"],
+    ["idempotency-key", "outbox:01999999-0000-7000-8000-0000000000a1"]
+  ]
+}

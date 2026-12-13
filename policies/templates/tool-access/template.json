@@ -1,0 +1,12 @@
+{
+  "id": "tool-access",
+  "title": "Tool access",
+  "description": "Which capabilities the Tool Gateway allows: per capability the principal types, the highest risk level and the environments; explicit denies by capability and by agent; capped pre-approvals for the risk gate. Everything not listed is denied.",
+  "version": 1,
+  "entrypoint": "data.templates.tool_access.decision",
+  "list_keys": {
+    "capabilities": ["capability"],
+    "deny_agent_capabilities": ["agent_id", "capability"],
+    "pre_approvals": ["agent_id", "capability"]
+  }
+}

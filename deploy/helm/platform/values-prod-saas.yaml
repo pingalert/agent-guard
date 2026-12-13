@@ -1,0 +1,57 @@
+# `topology: prod-saas` below is what gates
+# templates/prometheusrules.yaml and templates/alertmanager-config.yaml on.
+# values.schema.json is closed (root `additionalProperties: false`) and is
+# outside this change's scope, so no new `paging:` values key was added;
+# both templates key off the existing, already-required `topology` field
+# instead. The operator provisions a `paging-receiver-webhook` Secret (key
+# `url`) in this namespace, same convention as `objectStore.secretName` and
+# `idp.secretName` above: the chart never creates or owns it. Runbook link
+# for every routed alert: docs/runbooks/paging.md.
+topology: prod-saas
+idp:
+  protocol: oidc
+  issuerName: prod-saas
+  issuer: https://idp.prod-saas.example.invalid/local
+  clientID: agent-guard-prod-saas
+  audience: agent-guard-prod-saas
+  secretName: oidc-client-secret
+secretProvider:
+  backend: excluded
+  note: production secret backend is excluded; not chart conformance
+session:
+  cookie:
+    name: ag_session
+    httpOnly: true
+    secure: true
+    sameSite: Lax
+  idleTTL: 15m
+  absoluteTTL: 8h
+valkey:
+  sessionPrefix: session:t/
+  # an external managed Valkey over TLS is required here (values.schema.json refuses the in-chart
+  # Valkey and TLS off). The operator provides Secret valkey-tls-ca (key ca.crt: the provider's root CA) in the namespace.
+  # A managed host that serves TLS on 6380 (Azure Cache) also sets valkey.externalPort=6380.
+  tls:
+    enabled: true
+    caSecretName: valkey-tls-ca
+scim:
+  entitlement: off
+  ingress:
+    enabled: false
+    host: scim.prod-saas.example.invalid
+    path: /scim/v2
+  tokenSecretName: scim-bearer-token
+  note: entitlement-gated config; route disabled unless entitlement is enabled; rollback disables ingress and does not re-enable principals; not chart conformance
+controlApi:
+  # at least 2 replicas (values.schema.json refuses fewer), spread across zones with a
+  # PodDisruptionBudget, and scaled 2..6 on CPU by an HPA (the Deployment then omits spec.replicas).
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+# this environment's audit archive bucket must be an S3 Object Lock bucket (COMPLIANCE mode, default
+# retention at least 365 days); with opsJobs enabled, export and segment-sweep refuse any other. Stated per environment.
+opsJobs:
+  objectLockRequired: true

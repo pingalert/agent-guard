@@ -1,0 +1,48 @@
+{{- /*
+ owns the P6 values-fragment load. The six P6 fragments are chart files,
+each owned by its task: a2a.yaml, marketplace.yaml, shadow.yaml,
+kafka.yaml, object-store-replication.yaml and saas-inventory.yaml. They are loaded at render time and are never
+a closed merge: a missing file renders nothing (skip-if-absent) and a present one is
+carried verbatim, so Wave A fragments land without changing this template.
+scripts/helm/compose_p6_values.py validates the same six files (a present one must parse).
+*/ -}}
+{{- $a2a := .Files.Get "values-fragments/a2a.yaml" -}}
+{{- $marketplace := .Files.Get "values-fragments/marketplace.yaml" -}}
+{{- $shadow := .Files.Get "values-fragments/shadow.yaml" -}}
+{{- $kafka := .Files.Get "values-fragments/kafka.yaml" -}}
+{{- $replication := .Files.Get "values-fragments/object-store-replication.yaml" -}}
+{{- $saasInventory := .Files.Get "values-fragments/saas-inventory.yaml" -}}
+{{- if or $a2a $marketplace $shadow $kafka $replication $saasInventory }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-p6-values
+  labels:
+    app.kubernetes.io/name: platform-p6-values
+    app.kubernetes.io/component: p6-config
+data:
+{{- if $a2a }}
+  a2a.yaml: |
+{{ $a2a | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $marketplace }}
+  marketplace.yaml: |
+{{ $marketplace | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $shadow }}
+  shadow.yaml: |
+{{ $shadow | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $kafka }}
+  kafka.yaml: |
+{{ $kafka | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $replication }}
+  object-store-replication.yaml: |
+{{ $replication | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $saasInventory }}
+  saas-inventory.yaml: |
+{{ $saasInventory | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}

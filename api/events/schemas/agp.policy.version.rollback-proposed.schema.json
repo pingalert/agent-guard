@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.policy.version.rollback-proposed.json",
+  "title": "agp.policy.version.rollback-proposed",
+  "description": "A rollback to an earlier policy version was proposed.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.policy.version.rollback-proposed"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "template_id",
+        "template_digest",
+        "content_digest",
+        "cases_digest",
+        "state",
+        "revision",
+        "base_version",
+        "draft_sha256",
+        "request_sha256",
+        "action",
+        "source_version"
+      ],
+      "properties": {
+        "template_id": {
+          "type": "string",
+          "description": "Policy template identifier."
+        },
+        "template_digest": {
+          "type": "string",
+          "description": "Digest of the template."
+        },
+        "content_digest": {
+          "type": "string",
+          "description": "Digest of the draft content."
+        },
+        "cases_digest": {
+          "type": "string",
+          "description": "Digest of the test cases."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        },
+        "base_version": {
+          "type": "string",
+          "description": "Published version the draft is based on."
+        },
+        "draft_sha256": {
+          "type": "string",
+          "description": "Digest of the draft identifier."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "action": {
+          "type": "string",
+          "description": "Action taken."
+        },
+        "source_version": {
+          "type": "string",
+          "description": "Version a rollback restores."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777774e",
+      "source": "urn:pingalert:agentguard:agp:policy-studio",
+      "type": "agp.policy.version.rollback-proposed",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "template_id": "template-1",
+        "template_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "content_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "cases_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "state": "proposed",
+        "revision": "1",
+        "base_version": "0",
+        "draft_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "request_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "action": "overlay_rollback",
+        "source_version": "1"
+      }
+    }
+  ]
+}

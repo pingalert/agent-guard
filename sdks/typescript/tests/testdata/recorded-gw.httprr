@@ -1,0 +1,38 @@
+httprr trace v1
+1134 349
+POST /v1/tool-gateway/invoke HTTP/1.1
+Host: gw.recorded.invalid
+Accept: application/json
+Content-Type: application/json
+Content-Length: 993
+
+{"envelope":{"version":"1","action_id":"01999999-0000-7000-8000-0000000000c1","tenant_id":"01999999-0000-7000-8000-000000000001","principal":{"id":"01999999-0000-7000-8000-0000000000aa","type":"PRINCIPAL_TYPE_V1_AGENT"},"delegation_chain":[],"purpose":"support.triage","capability":"dataset.read","resource":{"type":"dataset","id":"01999999-0000-7000-8000-0000000000d1"},"environment":"staging","classification":["INTERNAL"],"labels":{"agent_run_id":"01999999-0000-7000-8000-0000000000b3","agent_version_id":"01999999-0000-7000-8000-0000000000b2"},"risk":{"level":"RISK_LEVEL_V1_LOW","score":0},"policy":{"bundle_id":"platform-authz","version":"platform-authz-v1","digest":"sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6"},"trace":{"trace_id":"0123456789abcdef0123456789abcdef","span_id":"0123456789abcdef"},"occurred_at":"2026-09-29T12:00:00Z","idempotency_key":"attach-sdk-test-1"},"tool_version":1,"arguments":{"dataset":"support-tickets","limit":3},"dry_run":true}HTTP/1.1 200 OK
+Cache-Control: no-store
+Content-Type: application/json
+Content-Length: 257
+
+{"request_id":"01999999-0000-7000-8000-0000000000c1","action_id":"01999999-0000-7000-8000-0000000000c1","capability":"dataset.read","tool_version":1,"dry_run":true,"decision":"allow","output":{"echo":{"dataset":"support-tickets","limit":3}},"redactions":[]}1102 212
+POST /v1/tool-gateway/invoke HTTP/1.1
+Host: gw.recorded.invalid
+Accept: application/json
+Content-Type: application/json
+Content-Length: 961
+
+{"envelope":{"version":"1","action_id":"01999999-0000-7000-8000-0000000000c1","tenant_id":"01999999-0000-7000-8000-000000000001","principal":{"id":"01999999-0000-7000-8000-0000000000aa","type":"PRINCIPAL_TYPE_V1_AGENT"},"delegation_chain":[],"purpose":"support.triage","capability":"denied.capability","resource":{"type":"dataset","id":"01999999-0000-7000-8000-0000000000d1"},"environment":"staging","classification":["INTERNAL"],"labels":{"agent_run_id":"01999999-0000-7000-8000-0000000000b3","agent_version_id":"01999999-0000-7000-8000-0000000000b2"},"risk":{"level":"RISK_LEVEL_V1_LOW","score":0},"policy":{"bundle_id":"platform-authz","version":"platform-authz-v1","digest":"sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6"},"trace":{"trace_id":"0123456789abcdef0123456789abcdef","span_id":"0123456789abcdef"},"occurred_at":"2026-09-29T12:00:00Z","idempotency_key":"attach-sdk-test-2"},"tool_version":1,"arguments":{},"dry_run":true}HTTP/1.1 403 Forbidden
+Cache-Control: no-store
+Content-Type: application/json
+Content-Length: 113
+
+{"code":"ERROR_CODE_V1_PERMISSION_DENIED","message":"denied","request_id":"01999999-0000-7000-8000-0000000000c1"}444 248
+POST /api/v1/model-gateway/completions HTTP/1.1
+Host: gw.recorded.invalid
+Accept: application/json
+Content-Type: application/json
+Content-Length: 293
+
+{"purpose":"eval.llm_judge","classification":[],"model":"fake-judge-small","prompt_ref":"prompts/p1.txt","idempotency_key":"attach-sdk-test-3","agent_id":"01999999-0000-7000-8000-0000000000b1","agent_run_id":"01999999-0000-7000-8000-0000000000b3","trace_id":"0123456789abcdef0123456789abcdef"}HTTP/1.1 200 OK
+Cache-Control: no-store
+Content-Type: application/json
+Content-Length: 156
+
+{"model":"fake-judge-small","output":"{\"score\":95}","usage":{"input_tokens":10,"output_tokens":3},"cost_micros":130,"idempotency_key":"attach-sdk-test-3"}

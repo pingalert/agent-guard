@@ -1,0 +1,13 @@
+{
+  "id": "tool-history",
+  "title": "Tool access with run history",
+  "description": "Tool access plus one rule over the run's history: an egress tool is denied once the run has called a sensitive-read tool (for example a secret read) within its recent history, whatever that call's outcome. Everything else is as in Tool access.",
+  "version": 1,
+  "entrypoint": "data.templates.tool_history.decision",
+  "libraries": ["history"],
+  "list_keys": {
+    "capabilities": ["capability"],
+    "deny_agent_capabilities": ["agent_id", "capability"],
+    "pre_approvals": ["agent_id", "capability"]
+  }
+}

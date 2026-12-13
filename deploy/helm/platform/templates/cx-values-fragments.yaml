@@ -1,0 +1,26 @@
+{{- /*
+ is the sole CX Helm compose owner. Wave A CX fragments are chart files,
+not .Values (values.schema.json forbids unknown top-level keys and values.yaml is never
+rewritten). Each fragment is skip-if-absent: a missing file renders nothing, a present one
+is carried verbatim. scripts/helm/compose_cx_values.py validates the same two files.
+*/ -}}
+{{- $limits := .Files.Get "values-fragments/limits.yaml" -}}
+{{- $auditArchive := .Files.Get "values-fragments/audit-archive.yaml" -}}
+{{- if or $limits $auditArchive }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-cx-values
+  labels:
+    app.kubernetes.io/name: platform-cx-values
+    app.kubernetes.io/component: cx-config
+data:
+{{- if $limits }}
+  limits.yaml: |
+{{ $limits | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $auditArchive }}
+  audit-archive.yaml: |
+{{ $auditArchive | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}

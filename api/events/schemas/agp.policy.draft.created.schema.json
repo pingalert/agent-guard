@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.policy.draft.created.json",
+  "title": "agp.policy.draft.created",
+  "description": "A policy draft was created (from a template or a document).",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.policy.draft.created"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "template_id",
+        "template_digest",
+        "content_digest",
+        "cases_digest",
+        "state",
+        "revision",
+        "base_version",
+        "draft_sha256",
+        "request_sha256"
+      ],
+      "properties": {
+        "template_id": {
+          "type": "string",
+          "description": "Policy template identifier."
+        },
+        "template_digest": {
+          "type": "string",
+          "description": "Digest of the template."
+        },
+        "content_digest": {
+          "type": "string",
+          "description": "Digest of the draft content."
+        },
+        "cases_digest": {
+          "type": "string",
+          "description": "Digest of the test cases."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        },
+        "base_version": {
+          "type": "string",
+          "description": "Published version the draft is based on."
+        },
+        "draft_sha256": {
+          "type": "string",
+          "description": "Digest of the draft identifier."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "origin": {
+          "type": "string",
+          "description": "Origin of the agent."
+        },
+        "origin_key_sha256": {
+          "type": "string",
+          "description": "Digest of the amendment key."
+        },
+        "method": {
+          "type": "string",
+          "description": "Drafting method."
+        },
+        "status": {
+          "type": "string",
+          "description": "Document status."
+        },
+        "prompt_version": {
+          "type": "string",
+          "description": "Prompt version."
+        },
+        "prompt_sha256": {
+          "type": "string",
+          "description": "Digest of the prompt."
+        },
+        "response_sha256": {
+          "type": "string",
+          "description": "Digest of the response."
+        },
+        "errors": {
+          "type": "string",
+          "description": "Number of document errors."
+        },
+        "overlay_from": {
+          "type": "string",
+          "description": "Overlay source."
+        },
+        "test_run_passed": {
+          "type": "string",
+          "description": "Whether the initial test run passed.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "model_id": {
+          "type": "string",
+          "description": "Model identifier."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777748",
+      "source": "urn:pingalert:agentguard:agp:policy-studio",
+      "type": "agp.policy.draft.created",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "template_id": "template-1",
+        "template_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "content_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "cases_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "state": "draft",
+        "revision": "1",
+        "base_version": "0",
+        "draft_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "request_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "origin": "example",
+        "origin_key_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "method": "example",
+        "status": "example",
+        "prompt_version": "example",
+        "prompt_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "response_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "errors": "example",
+        "overlay_from": "example",
+        "test_run_passed": "false",
+        "model_id": "example"
+      }
+    }
+  ]
+}

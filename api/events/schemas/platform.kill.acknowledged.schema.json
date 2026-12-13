@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.kill.acknowledged.json",
+  "title": "platform.kill.acknowledged",
+  "description": "A kill was acknowledged by an operator.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.kill.acknowledged"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/kill-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "kill_id",
+        "scope"
+      ],
+      "properties": {
+        "kill_id": {
+          "type": "string",
+          "description": "Identifier of the kill record."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Kill scope."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777771a",
+      "source": "urn:pingalert:agentguard:platform:kill",
+      "type": "platform.kill.acknowledged",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/kill-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1:platform.kill.acknowledged",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "kill_id": "018f7777-7777-7777-8777-777777777700",
+        "scope": "agent"
+      }
+    }
+  ]
+}

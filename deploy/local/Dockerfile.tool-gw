@@ -1,0 +1,53 @@
+# COPY drift check for all local images: python3 scripts/deploy/check_dockerfile_copies.py (go list -deps).
+# the Tool Gateway for the local stack (Compose service tool-gw under the demo profile).
+# Build inputs are the agent-guard import closure of ./cmd/tool-gw (scripts/local_compose.py
+# COPY_DIRS["toolgw"]; scripts/test_local_compose.py checks both against go list -deps). The
+# policy files it reads at boot are mounted by Compose, not copied. Local demo only: the chart
+# renders no gateway for the local environment, and no production image is built from this file.
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/tool-gw ./cmd/tool-gw
+COPY gen/go/platform/v1 ./gen/go/platform/v1
+COPY internal/adapters/idp/oidc/jwks ./internal/adapters/idp/oidc/jwks
+COPY internal/adapters/secrets ./internal/adapters/secrets
+COPY internal/exec/hybrid ./internal/exec/hybrid
+COPY internal/exec/toolgw ./internal/exec/toolgw
+COPY internal/modules/governance/autonomy ./internal/modules/governance/autonomy
+COPY internal/modules/governance/hitl ./internal/modules/governance/hitl
+COPY internal/modules/governance/risk ./internal/modules/governance/risk
+COPY internal/modules/governance/riskcontext ./internal/modules/governance/riskcontext
+COPY internal/modules/governance/sod ./internal/modules/governance/sod
+COPY internal/modules/governance/tool ./internal/modules/governance/tool
+COPY internal/shared/audit ./internal/shared/audit
+COPY internal/shared/bundle ./internal/shared/bundle
+COPY internal/shared/contracts ./internal/shared/contracts
+COPY internal/shared/delegation ./internal/shared/delegation
+COPY internal/shared/edition ./internal/shared/edition
+COPY internal/shared/events ./internal/shared/events
+COPY internal/shared/guardrail ./internal/shared/guardrail
+COPY internal/shared/kernel ./internal/shared/kernel
+COPY internal/shared/kill ./internal/shared/kill
+COPY internal/shared/mcpdef ./internal/shared/mcpdef
+COPY internal/shared/netutil ./internal/shared/netutil
+COPY internal/shared/policy ./internal/shared/policy
+COPY internal/shared/ratelimit ./internal/shared/ratelimit
+COPY internal/shared/rbac ./internal/shared/rbac
+COPY internal/shared/runtoken ./internal/shared/runtoken
+COPY internal/shared/secretscan ./internal/shared/secretscan
+COPY internal/shared/storage/object ./internal/shared/storage/object
+COPY internal/shared/svidauth ./internal/shared/svidauth
+COPY internal/shared/taint ./internal/shared/taint
+COPY internal/shared/telemetry ./internal/shared/telemetry
+COPY internal/shared/tenancy ./internal/shared/tenancy
+COPY internal/shared/types ./internal/shared/types
+COPY internal/shared/valkey ./internal/shared/valkey
+COPY internal/shared/wim ./internal/shared/wim
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tool-gw ./cmd/tool-gw
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /tool-gw /tool-gw
+USER 65532:65532
+EXPOSE 8443
+ENTRYPOINT ["/tool-gw"]

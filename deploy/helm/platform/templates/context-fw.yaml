@@ -1,0 +1,136 @@
+{{- /*
+ context-fw workload: the cmd/control-api binary with --mode=context-fw (the
+retrieval proxy of internal/exec/contextfw), not a fourth extractable process. The switch
+is agp.context.enabled in the chart file values-fragments/context-fw.yaml (not .Values:
+values.schema.json is closed and admits no agp.*). Default false: nothing renders, so no
+workload is desired. An unreadable fragment, or agp.context enabled without
+modules.governance.enabled, fails the render (fail closed). Egress is DNS, the control API
+(ACL authorization) and the telemetry collector only; retrieval-source and model egress are
+added by the tasks that own those destinations.
+*/ -}}
+{{- $raw := .Files.Get "values-fragments/context-fw.yaml" -}}
+{{- $enabled := false -}}
+{{- if $raw }}
+{{- $fragment := fromYaml $raw -}}
+{{- if hasKey $fragment "Error" }}
+{{- fail "values-fragments/context-fw.yaml is not valid YAML" }}
+{{- end }}
+{{- $agp := get $fragment "agp" | default dict -}}
+{{- $context := get $agp "context" | default dict -}}
+{{- $flag := get $context "enabled" -}}
+{{- if not (kindIs "bool" $flag) }}
+{{- fail "values-fragments/context-fw.yaml: agp.context.enabled must be a boolean" }}
+{{- end }}
+{{- $enabled = $flag -}}
+{{- end }}
+{{- if and $enabled (not .Values.modules.governance.enabled) }}
+{{- fail "agp.context.enabled requires modules.governance.enabled" }}
+{{- end }}
+{{- if and $enabled (ne .Values.topology "airgap") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: context-fw
+  labels:
+    app.kubernetes.io/name: context-fw
+    app.kubernetes.io/component: context-firewall
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: context-fw
+  template:
+    metadata:
+      labels:
+        app: context-fw
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: context-fw
+          image: {{ .Values.controlApi.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--mode=context-fw"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          env:
+            - name: AGP_CONTEXT_ENABLED
+              value: "true"
+            - name: CONTROL_API_URL
+              value: "http://control-api:8080"
+          resources:
+{{ toYaml .Values.controlApi.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: context-fw
+  labels:
+    app: context-fw
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: context-fw
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: context-fw
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: context-fw
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- if .Values.telemetry.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+    {{- end }}
+{{- end }}

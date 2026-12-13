@@ -1,0 +1,26 @@
+{
+  "description": "Recorded cloud agent services inventory feed (observe-only). Every discovered external_id must become one origin=discovered item; poison items are quarantined with a sanitized reason.",
+  "connector": {"id": "01999999-0000-7000-8000-00000000c001", "kind": "cloud_agent", "endpoint": "https://inventory.example.invalid/v1/inventory/cloud-agent", "auth_ref": "shadow/cloud-agent-feed", "observe_only": true},
+  "feed": {
+    "feed_version": "1",
+    "kind": "cloud_agent",
+    "source_feed": "cloud-agent-services",
+    "items": [
+      {"resource_id": "arn:aws:bedrock:us-east-1:111122223333:agent/INVOICE01", "display_name": "invoice-triage-agent", "service": "bedrock-agents", "region": "us-east-1"},
+      {"resource_id": "projects/acme-prod/locations/us-central1/agents/claims-helper", "display_name": "claims-helper", "service": "vertex-agent-builder", "region": "us-central1", "vendor_extra": {"ignored": "unknown fields are dropped, never stored"}},
+      {"resource_id": "/subscriptions/0000/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/ai-hub/agents/hr-faq", "display_name": "hr-faq-assistant", "service": "azure-ai-agent-service"},
+      {"resource_id": "arn:aws:bedrock:us-east-1:111122223333:agent/NONAME04", "service": "bedrock-agents"},
+      {"resource_id": "arn:aws:bedrock:us-east-1:111122223333:agent/LEAKY005", "display_name": "ops-bot password=hunter2", "service": "bedrock-agents"},
+      {"resource_id": "arn:aws:bedrock:us-east-1:111122223333:agent/INVOICE01", "display_name": "invoice-triage-agent", "service": "bedrock-agents", "region": "us-east-1"}
+    ]
+  },
+  "expect": {
+    "discovered": [
+      "arn:aws:bedrock:us-east-1:111122223333:agent/INVOICE01",
+      "projects/acme-prod/locations/us-central1/agents/claims-helper",
+      "/subscriptions/0000/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/ai-hub/agents/hr-faq"
+    ],
+    "names": ["invoice-triage-agent", "claims-helper", "hr-faq-assistant"],
+    "quarantined": {"missing_field": 1, "credential_like_content": 1, "duplicate_item": 1}
+  }
+}

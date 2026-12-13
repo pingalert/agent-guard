@@ -1,0 +1,43 @@
+# LOCAL TEST ONLY Alertmanager config for the synthetic-alert
+# integration test (scripts/test_alerts.sh, plan command 2).
+#
+# This is a complete, literal Alertmanager configuration file
+# (github.com/prometheus/alertmanager `alertmanager.yml` schema), mounted
+# verbatim into a local, throwaway Alertmanager container. It routes the
+# P0GoldenSignalBreach alert to a plaintext `webhook_configs.url` pointing
+# at a local receiver process started by the same script, so the synthetic
+# test can assert delivery without any real pager, staging environment, or
+# secret material.
+#
+# It is intentionally NOT the production path: the production Alertmanager
+# config (deploy/helm/platform/templates/alertmanager-config.yaml) never
+# embeds a literal receiver URL — it uses Alertmanager's `url_file` support
+# to read the webhook/PagerDuty URL from an externally provisioned Secret
+# (`paging-receiver-webhook`), matching this chart's existing pattern of
+# never owning or rendering secret material (see
+# deploy/helm/platform/templates/objectstore-secret.yaml). Committing a
+# literal URL here is safe only because it targets 127.0.0.1/
+# host.docker.internal and carries no credential.
+#
+# scripts/monitoring/validate_alerts.py enforces the "LOCAL TEST ONLY"
+# marker comment above and rejects any `pagerduty_configs` block or any
+# `webhook_configs[].url` that is not loopback/host.docker.internal, so a
+# real secret can never be committed under this path by mistake.
+route:
+  receiver: default-null
+  group_by: ["alertname", "signal"]
+  group_wait: 1s
+  group_interval: 5s
+  repeat_interval: 1h
+  routes:
+    - match:
+        alertname: P0GoldenSignalBreach
+      receiver: p0-paging-test
+      continue: false
+
+receivers:
+  - name: default-null
+  - name: p0-paging-test
+    webhook_configs:
+      - url: "http://host.docker.internal:9095/webhook"
+        send_resolved: true

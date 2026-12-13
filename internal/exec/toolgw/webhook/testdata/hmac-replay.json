@@ -1,0 +1,30 @@
+{
+  "schema": "ent-harness/toolgw/webhook/hmac-replay/v1",
+  "note": "Captured-request replay cases. No key material or signature is stored here: the test generates an obviously fake signing key at run time (FAKE-TEST-ONLY- prefix), signs 'captured' once, delivers it (accepted, one side effect), then presents every case. Every case must be rejected with 401 before the side-effect handler runs.",
+  "replay_window_seconds": 300,
+  "captured": {
+    "timestamp_unix": 1790000000,
+    "nonce": "5f0c2a9e1b7d4c3a8e6f1a2b3c4d5e6f",
+    "idempotency_key": "webhook-replay-fixture-1",
+    "body": {
+      "version": "1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "action_id": "01999999-0000-7000-8000-0000000000c1",
+      "idempotency_key": "webhook-replay-fixture-1",
+      "capability": "dataset.read",
+      "tool_version": 1,
+      "environment": "staging",
+      "arguments": {"dataset": "support-tickets", "limit": 3}
+    }
+  },
+  "cases": [
+    {"name": "exact_replay_within_window", "present_after_seconds": 30, "mutate": "none", "want_error": "replayed"},
+    {"name": "exact_replay_after_window", "present_after_seconds": 301, "mutate": "none", "want_error": "stale_timestamp"},
+    {"name": "replay_with_fresh_timestamp", "present_after_seconds": 30, "mutate": "timestamp_now", "want_error": "bad_signature"},
+    {"name": "replay_with_fresh_nonce", "present_after_seconds": 30, "mutate": "nonce_fresh", "want_error": "bad_signature"},
+    {"name": "replay_with_tampered_body", "present_after_seconds": 30, "mutate": "body_tampered", "want_error": "bad_signature"},
+    {"name": "replay_with_signature_stripped", "present_after_seconds": 30, "mutate": "drop_signature", "want_error": "missing_signature"},
+    {"name": "replay_with_forged_signature", "present_after_seconds": 30, "mutate": "signature_forged", "want_error": "bad_signature"},
+    {"name": "replay_before_capture_time", "present_after_seconds": -301, "mutate": "none", "want_error": "stale_timestamp"}
+  ]
+}

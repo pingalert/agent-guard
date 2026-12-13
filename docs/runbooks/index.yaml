@@ -1,0 +1,11 @@
+# Runbook catalog.
+#
+# Restricted-YAML format (see scripts/runbooks/validate.py:parse_index) so this repository does not need
+# a third-party YAML library in CI. Only `schema:` and a flat `runbooks:` list of `{id, path}` pairs are
+# supported.
+schema: RunbookIndexV1
+runbooks:
+  - id: paging
+    path: docs/runbooks/paging.md
+  - id: failed-migration
+    path: docs/runbooks/failed-migration.md

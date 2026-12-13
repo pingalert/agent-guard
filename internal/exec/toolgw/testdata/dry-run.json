@@ -1,0 +1,77 @@
+{
+  "description": "Tool Gateway dry-run fixture. tools are registered (through the real 0002_agp_tools migration, under tenant RLS) in the invoking tenant only. allowed_dry_run is decided by the unforked policies/platform/authz.rego (dataset.read, LOW risk, USER principal -> allow) and executed by the in-process stub with no side effect. prod_writes_denied are write-class tools in prod-saas (and the legacy 'prod' alias) that the platform policy does not allow: they must be denied before any executor or webhook is reached, dry run or not. No external system is called.",
+  "tools": [
+    {
+      "name": "dataset.read",
+      "description": "Read rows from a dataset (fixture)",
+      "json_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["dataset"],
+        "properties": {
+          "dataset": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9-]*$"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+        },
+        "additionalProperties": false
+      },
+      "base_risk": "low",
+      "reversibility": "reversible",
+      "environments": ["local", "ci", "staging"]
+    },
+    {
+      "name": "dataset.write",
+      "description": "Append rows to a dataset (fixture)",
+      "json_schema": {
+        "type": "object",
+        "required": ["dataset", "rows"],
+        "properties": {
+          "dataset": {"type": "string", "minLength": 1, "maxLength": 64},
+          "rows": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "object"}}
+        },
+        "additionalProperties": false
+      },
+      "base_risk": "medium",
+      "reversibility": "compensable",
+      "environments": ["staging", "prod-saas"]
+    },
+    {
+      "name": "github.pr.merge",
+      "description": "Merge an open pull request (fixture)",
+      "json_schema": {
+        "type": "object",
+        "required": ["owner", "repo", "pull_number"],
+        "properties": {
+          "owner": {"type": "string", "minLength": 1, "maxLength": 100},
+          "repo": {"type": "string", "minLength": 1, "maxLength": 100},
+          "pull_number": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+      },
+      "base_risk": "high",
+      "reversibility": "irreversible",
+      "environments": ["staging", "prod-saas", "dedicated"]
+    }
+  ],
+  "allowed_dry_run": {
+    "capability": "dataset.read",
+    "tool_version": 1,
+    "environment": "staging",
+    "principal_type": "PRINCIPAL_TYPE_V1_USER",
+    "risk_level": "RISK_LEVEL_V1_LOW",
+    "arguments": {"dataset": "support-tickets", "limit": 3},
+    "expected_output": {
+      "mode": "dry_run",
+      "capability": "dataset.read",
+      "tool_version": 1,
+      "environment": "staging",
+      "would_execute": true
+    }
+  },
+  "prod_writes_denied": [
+    {"name": "dataset_write_prod_saas", "capability": "dataset.write", "environment": "prod-saas", "risk_level": "RISK_LEVEL_V1_MEDIUM", "dry_run": false, "arguments": {"dataset": "support-tickets", "rows": [{"text": "hello"}]}, "reason": "approval_required"},
+    {"name": "dataset_write_prod_saas_dry_run", "capability": "dataset.write", "environment": "prod-saas", "risk_level": "RISK_LEVEL_V1_MEDIUM", "dry_run": true, "arguments": {"dataset": "support-tickets", "rows": [{"text": "hello"}]}, "reason": "approval_required"},
+    {"name": "dataset_write_legacy_prod_alias", "capability": "dataset.write", "environment": "prod", "risk_level": "RISK_LEVEL_V1_MEDIUM", "dry_run": false, "arguments": {"dataset": "support-tickets", "rows": [{"text": "hello"}]}, "reason": "approval_required"},
+    {"name": "github_pr_merge_declared_low", "capability": "github.pr.merge", "environment": "prod-saas", "risk_level": "RISK_LEVEL_V1_LOW", "dry_run": false, "arguments": {"owner": "acme", "repo": "platform", "pull_number": 42}, "reason": "policy_risk_high"},
+    {"name": "github_pr_merge_dry_run", "capability": "github.pr.merge", "environment": "prod-saas", "risk_level": "RISK_LEVEL_V1_HIGH", "dry_run": true, "arguments": {"owner": "acme", "repo": "platform", "pull_number": 42}, "reason": "policy_risk_high"}
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "_fixture_purpose": "Named failure fixture: a minimal OpenAPI document fragment where components.schemas.ErrorV1 has ERROR_CODE_V1_FAILED_PRECONDITION renamed to ERROR_CODE_V1_PRECONDITION_FAILED and one required field (request_id) dropped, simulating a breaking rename shipped without a version bump. Used only by scripts/contracts/test_lint_error_catalog.py; never passed as production api/openapi/platform-v1.yaml.",
+  "openapi": "3.1.0",
+  "info": {"title": "platform-v1 (breaking-rename fixture)", "version": "1.0.0"},
+  "paths": {},
+  "components": {
+    "schemas": {
+      "ErrorV1": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "message"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "ERROR_CODE_V1_INVALID_ARGUMENT",
+              "ERROR_CODE_V1_UNAUTHENTICATED",
+              "ERROR_CODE_V1_PERMISSION_DENIED",
+              "ERROR_CODE_V1_NOT_FOUND",
+              "ERROR_CODE_V1_ALREADY_EXISTS",
+              "ERROR_CODE_V1_PRECONDITION_FAILED",
+              "ERROR_CODE_V1_RESOURCE_EXHAUSTED",
+              "ERROR_CODE_V1_UNAVAILABLE"
+            ]
+          },
+          "message": {"type": "string", "minLength": 1},
+          "request_id": {"type": "string", "format": "uuid"},
+          "details": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

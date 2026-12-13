@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/risk.threshold-exceeded.json",
+  "title": "risk.threshold-exceeded",
+  "description": "A tool call exceeded the risk threshold and was denied.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "risk.threshold-exceeded"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/risk.threshold-exceeded.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "capability",
+        "tool_version",
+        "environment",
+        "score",
+        "decision",
+        "threshold",
+        "reason"
+      ],
+      "properties": {
+        "capability": {
+          "type": "string",
+          "description": "Tool capability name."
+        },
+        "tool_version": {
+          "type": "string",
+          "description": "Tool version, as decimal text."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "score": {
+          "type": "string",
+          "description": "Risk score."
+        },
+        "decision": {
+          "type": "string",
+          "description": "Decision taken."
+        },
+        "threshold": {
+          "type": "string",
+          "description": "Configured threshold."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777729",
+      "source": "urn:pingalert:agentguard:agp:tool-gateway",
+      "type": "risk.threshold-exceeded",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/risk.threshold-exceeded.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "toolgw.risk:0123456789abcdef",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "capability": "tool.example.read",
+        "tool_version": "1",
+        "environment": "local",
+        "score": "90",
+        "decision": "deny",
+        "threshold": "80",
+        "reason": "risk_threshold"
+      }
+    }
+  ]
+}

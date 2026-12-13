@@ -1,0 +1,145 @@
+{{- /*
+Control chart control-api workload: the same control-api binary as
+deploy/helm/platform, terminating the mutual-TLS work-pull and heartbeat routes a hybrid
+data plane calls (internal/exec/hybrid). Mutual TLS is mandatory: mtls.enabled false fails
+the render (fail closed -- there is no plaintext fallback for the control<->data-plane
+channel), and an unpinned image fails the render the same way tool-gw's chart does. This
+chart never rewrites deploy/helm/platform/Chart.yaml or its control-api.yaml.
+*/ -}}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.controlApi.image | toString)) }}
+{{- fail "controlApi.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- if not .Values.mtls.enabled }}
+{{- fail "mtls.enabled must stay true: there is no plaintext fallback for the control<->data-plane channel" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-api
+  labels:
+    app: control-api
+    app.kubernetes.io/name: control-api
+    app.kubernetes.io/component: control-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  # hybrid-control runs at least 2 replicas; this chart fixes 2 (no HPA here).
+  replicas: 2
+  selector:
+    matchLabels:
+      app: control-api
+  template:
+    metadata:
+      labels:
+        app: control-api
+        app.kubernetes.io/name: control-api
+        app.kubernetes.io/component: control-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # spread across zones; ScheduleAnyway so a single-zone cluster still schedules.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: control-api
+      containers:
+        - name: control-api
+          image: {{ .Values.controlApi.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--mode=hybrid-control"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: hybrid-mtls
+              containerPort: 8443
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          env:
+            - name: OBJECT_STORE_ENDPOINT
+              value: {{ .Values.objectStore.endpoint | quote }}
+            - name: OBJECT_STORE_SECRET_NAME
+              value: {{ .Values.objectStore.secretName | quote }}
+            - name: HYBRID_MTLS_CA_FILE
+              value: /etc/agent-guard/mtls/ca.crt
+            - name: HYBRID_MTLS_CERT_FILE
+              value: /etc/agent-guard/mtls/tls.crt
+            - name: HYBRID_MTLS_KEY_FILE
+              value: /etc/agent-guard/mtls/tls.key
+          resources:
+{{ toYaml .Values.controlApi.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: mtls
+              mountPath: /etc/agent-guard/mtls
+              readOnly: true
+      volumes:
+        - name: mtls
+          projected:
+            sources:
+              - secret:
+                  name: {{ required "mtls.caSecretName required" .Values.mtls.caSecretName | quote }}
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - secret:
+                  name: {{ required "mtls.serverCertSecretName required" .Values.mtls.serverCertSecretName | quote }}
+                  items:
+                    - key: tls.crt
+                      path: tls.crt
+                    - key: tls.key
+                      path: tls.key
+---
+# one control-api pod may be disrupted at a time (a drain proceeds pod by pod).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: control-api
+  labels:
+    app: control-api
+    app.kubernetes.io/name: control-api
+    app.kubernetes.io/component: control-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: control-api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-api
+  labels:
+    app: control-api
+    app.kubernetes.io/name: control-api
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: control-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: hybrid-mtls
+      port: 8443
+      targetPort: hybrid-mtls

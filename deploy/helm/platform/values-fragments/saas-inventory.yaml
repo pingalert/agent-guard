@@ -1,0 +1,32 @@
+# Fragment owned by (agp.shadow.saas_inventory). Loaded since DEPLOY-1:
+# templates/p6-values-fragments.yaml and scripts/helm/compose_p6_values.py accept it as a named P6
+# fragment and the platform-p6-values ConfigMap carries it; no service reads that ConfigMap key yet
+# (the task evidence blocked_by still names the consumer wiring).
+#
+# agp.shadow.saas_inventory gates the observe-only generic authenticated HTTPS SaaS-agent
+# inventory adapter (internal/modules/governance/shadow/saas_adapter.go). It requires
+# agp.shadow. Adapters pull an InventoryFeedV1 with GET only and create origin=discovered
+# rows (0 percent coverage) that can never QUALIFY; there is no execute, invoke or vendor
+# webhook path and no Copilot/Agentforce control. Disabled (the default) means no SaaS
+# adapter is resolved and every SaaS inventory path is an indistinguishable 404.
+#
+# egress_allowed_hosts is the netutil SSRF allow-list: exact lowercase "host:port"
+# entries; empty denies every adapter endpoint. Only https to public addresses is ever
+# dialed, redirects are never followed, and credentials come from the SecretProvider by
+# auth_ref (never from values). Timeouts and response size are bounded (timeout at most
+# 60s, max_response_bytes at most 4194304, max_attempts at most 5).
+#
+# auth_secret_name names the Secret holding the shadow connectors' credentials: its key
+# <tenant-id>.<name> is the credential the reference tenants/<tenant-id>/shadow-connectors/<name> names.
+# With agp.shadow and this pack on, control-api mounts it (CONTROL_API_SHADOW_AUTH_DIR) and gets the
+# allow-list (CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS) and https egress to port 443; the shadow-sync job
+# mounts the same Secret. Every allow-list entry must then name port 443. docs/operator/shadow-inventory.md.
+agp:
+  shadow:
+    saas_inventory:
+      enabled: false
+      egress_allowed_hosts: []
+      timeout_seconds: 15
+      max_response_bytes: 1048576
+      max_attempts: 3
+      auth_secret_name: ""

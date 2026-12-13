@@ -1,0 +1,148 @@
+{
+  "description": "Golden HTTP bodies for the agp.core agent registry. Deterministic clock starts at 2026-09-29T00:00:00Z and advances one second per mutation.",
+  "create": {
+    "status": 201,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000a1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "name": "support-triage",
+      "origin": "hosted",
+      "attachment_mode": "hosted",
+      "control_mode": "observe",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "state": "active",
+      "version": 1,
+      "created_at": "2026-09-29T00:00:00Z",
+      "updated_at": "2026-09-29T00:00:00Z"
+    }
+  },
+  "get": {
+    "status": 200,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000a1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "name": "support-triage",
+      "origin": "hosted",
+      "attachment_mode": "hosted",
+      "control_mode": "observe",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "state": "active",
+      "version": 1,
+      "created_at": "2026-09-29T00:00:00Z",
+      "updated_at": "2026-09-29T00:00:00Z"
+    }
+  },
+  "update": {
+    "status": 200,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000a1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "name": "support-triage-v2",
+      "origin": "hosted",
+      "attachment_mode": "hosted",
+      "control_mode": "enforce",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "state": "active",
+      "version": 2,
+      "created_at": "2026-09-29T00:00:00Z",
+      "updated_at": "2026-09-29T00:00:01Z"
+    }
+  },
+  "version_create": {
+    "status": 201,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000c1",
+      "agent_id": "01999999-0000-7000-8000-0000000000a1",
+      "ordinal": 1,
+      "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "config_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "created_at": "2026-09-29T00:00:02Z"
+    }
+  },
+  "version_get": {
+    "status": 200,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000c1",
+      "agent_id": "01999999-0000-7000-8000-0000000000a1",
+      "ordinal": 1,
+      "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "config_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "created_at": "2026-09-29T00:00:02Z"
+    }
+  },
+  "version_list": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "01999999-0000-7000-8000-0000000000c1",
+          "agent_id": "01999999-0000-7000-8000-0000000000a1",
+          "ordinal": 1,
+          "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "config_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "created_at": "2026-09-29T00:00:02Z"
+        }
+      ]
+    }
+  },
+  "run_start": {
+    "status": 201,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000e1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "agent_version_id": "01999999-0000-7000-8000-0000000000c1",
+      "purpose": "evaluate",
+      "environment": "local",
+      "state": "running",
+      "started_at": "2026-09-29T00:00:03Z",
+      "ended_at": null
+    }
+  },
+  "run_get": {
+    "status": 200,
+    "body": {
+      "id": "01999999-0000-7000-8000-0000000000e1",
+      "tenant_id": "01999999-0000-7000-8000-000000000001",
+      "agent_version_id": "01999999-0000-7000-8000-0000000000c1",
+      "purpose": "evaluate",
+      "environment": "local",
+      "state": "running",
+      "started_at": "2026-09-29T00:00:03Z",
+      "ended_at": null
+    }
+  },
+  "list": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "01999999-0000-7000-8000-0000000000a1",
+          "tenant_id": "01999999-0000-7000-8000-000000000001",
+          "name": "support-triage-v2",
+          "origin": "hosted",
+          "attachment_mode": "hosted",
+          "control_mode": "enforce",
+          "observation_traces": "required",
+          "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+          "qualify_eligible": true,
+          "state": "active",
+          "version": 2,
+          "created_at": "2026-09-29T00:00:00Z",
+          "updated_at": "2026-09-29T00:00:01Z"
+        }
+      ]
+    }
+  },
+  "list_after_delete": {
+    "status": 200,
+    "body": {
+      "items": []
+    }
+  }
+}

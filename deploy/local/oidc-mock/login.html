@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- Local demo login page for the OIDC mock (deploy/local/oidc-mock/config.yaml loginPagePath).
+     The mock serves this file verbatim on GET /local/authorize when interactiveLogin is true; each form
+     posts back to that same URL (no action attribute keeps the query string) with the two fields the
+     mock reads: username (the ID token "sub", here the user's seeded principal id) and claims (a JSON
+     object merged into the token claims). One button per deploy/local/demo/seed/story.json user,
+     each with exactly one group; deploy/local/demo/seed/test_seed.py checks this page against
+     story.json. Demo only, no secrets. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in to the local demo</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5b6475; --line: #d9dde5; --accent: #2f5bd3; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #14171d; --card: #1d222b; --text: #e7eaf0; --muted: #9aa3b5; --line: #323a47; --accent: #7d9cf0; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1rem; }
+    h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+    p { color: var(--muted); margin: 0 0 1.5rem; }
+    form { margin: 0 0 .6rem; }
+    button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: .1rem .75rem; text-align: left; padding: .8rem 1rem;
+             background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: .6rem; font: inherit; cursor: pointer; }
+    button:hover, button:focus-visible { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+    .name { font-weight: 600; }
+    .title { grid-column: 1; color: var(--muted); font-size: .9rem; }
+    .role { grid-column: 2; grid-row: 1 / span 2; align-self: center; font: .8rem ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Sign in to the local demo</h1>
+    <p>Acme Research. Pick a seeded person; the control API resolves the role from the group this login carries.</p>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-9e0f1a2b3c4e">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;admin&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Avery Stone&quot;,&quot;name&quot;:&quot;Avery Stone&quot;}">
+        <button type="submit"><span class="name">Avery Stone</span><span class="title">Platform admin</span><span class="role">admin</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0a7">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;admin&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Priya Nair&quot;,&quot;name&quot;:&quot;Priya Nair&quot;}">
+        <button type="submit"><span class="name">Priya Nair</span><span class="title">Platform admin (second approver)</span><span class="role">admin</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0a2">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;operator&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Olivia Park&quot;,&quot;name&quot;:&quot;Olivia Park&quot;}">
+        <button type="submit"><span class="name">Olivia Park</span><span class="title">Tenant admin (operations)</span><span class="role">operator</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0a4">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;security-lead&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Sam Okafor&quot;,&quot;name&quot;:&quot;Sam Okafor&quot;}">
+        <button type="submit"><span class="name">Sam Okafor</span><span class="title">Security lead</span><span class="role">security-lead</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0a6">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;auditor&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Jordan Vale&quot;,&quot;name&quot;:&quot;Jordan Vale&quot;}">
+        <button type="submit"><span class="name">Jordan Vale</span><span class="title">Auditor (read-only viewer)</span><span class="role">auditor</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0aa">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;change-approver&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Morgan Ellis&quot;,&quot;name&quot;:&quot;Morgan Ellis&quot;}">
+        <button type="submit"><span class="name">Morgan Ellis</span><span class="title">Change approver</span><span class="role">change-approver</span></button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="username" value="018f6b2a-7c3e-7a11-9b4d-00000000d0a5">
+        <input type="hidden" name="claims" value="{&quot;groups&quot;:[&quot;agent-owner&quot;],&quot;tenant_id&quot;:&quot;018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d&quot;,&quot;preferred_username&quot;:&quot;Taylor Reed&quot;,&quot;name&quot;:&quot;Taylor Reed&quot;}">
+        <button type="submit"><span class="name">Taylor Reed</span><span class="title">Agent owner</span><span class="role">agent-owner</span></button>
+      </form>
+  </main>
+</body>
+</html>

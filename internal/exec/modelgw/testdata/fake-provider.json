@@ -1,0 +1,52 @@
+{
+  "schema": "ent-harness/modelgw/fake-provider/v1",
+  "note": "Recorded fixture for the in-process fake provider used by default CI. It has no network endpoint and carries no credential: the provider key is supplied only through the SecretProvider test double. All personal data below is synthetic (SSN 000- prefix is never issued; example.invalid is a reserved TLD).",
+  "provider": "fake",
+  "models": {
+    "fake-judge-small": {
+      "provider": "fake",
+      "secret_name": "modelgw/providers/fake/api-key",
+      "reserve_micros": 5000,
+      "input_micros_per_token": 10,
+      "output_micros_per_token": 30
+    }
+  },
+  "prompts": {
+    "public": {
+      "prompt_ref": "prompts/judge-public.txt",
+      "classification": ["internal"],
+      "text": "Rate the following answer for factual accuracy: The capital of France is Paris."
+    },
+    "pii": {
+      "prompt_ref": "prompts/judge-pii.txt",
+      "classification": ["pii"],
+      "text": "Summarize the refund ticket from Jane Example (SSN 000-12-3456, jane.example@example.invalid)."
+    },
+    "pii_echo_failure": {
+      "prompt_ref": "prompts/echo-failure.txt",
+      "classification": ["pii", "confidential"],
+      "text": "Echo-failure probe for Jane Example (SSN 000-65-4321, card 4000 0000 0000 0002)."
+    }
+  },
+  "responses": [
+    {
+      "model": "fake-judge-small",
+      "prompt_sha256": "903aae36ec81fee47c045083dbd80e9d76596d0acfcb1d286fe38a4b445dcea7",
+      "output": "score=1.0 rationale=correct",
+      "input_tokens": 20,
+      "output_tokens": 12
+    },
+    {
+      "model": "fake-judge-small",
+      "prompt_sha256": "5197b3aa1b5b011599f85be3a528de846a7ae6c635af6066ea9dbae3b398d7f8",
+      "output": "summary=refund requested",
+      "input_tokens": 20,
+      "output_tokens": 12
+    },
+    {
+      "model": "fake-judge-small",
+      "prompt_sha256": "bf9ae53bb7921a4ba68e9ff3e5bf101f26dc2d592af344ab2c23a0cbd8e25ae3",
+      "fail_echo": true
+    }
+  ]
+}

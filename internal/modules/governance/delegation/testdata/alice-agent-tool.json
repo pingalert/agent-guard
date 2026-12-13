@@ -1,0 +1,25 @@
+{
+  "description": "Alice (human, depth 0) delegates github.pr.merge in staging to her support agent (depth 1); the agent's tool call Alice->agent->tool is depth 2 and must execute.",
+  "alice_principal_id": "01999999-0000-7000-8000-0000000000a0",
+  "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5",
+  "agent_id": "01999999-0000-7000-8000-0000000000e7",
+  "agent": {
+    "name": "support-merge-bot",
+    "origin": "hosted",
+    "attachment_mode": "hosted",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "delegation": {
+    "grantor_principal_id": "01999999-0000-7000-8000-0000000000a0",
+    "grantee_principal_id": "01999999-0000-7000-8000-0000000000e7",
+    "capabilities": ["github.pr.merge", "dataset.read"],
+    "environments": ["staging"],
+    "not_before": "2026-09-29T00:00:00Z",
+    "expires_at": "2026-10-29T00:00:00Z",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "invocation": {"capability": "github.pr.merge", "environment": "staging", "privileged": true},
+  "expect": {"status": 201, "chain_depth": 1, "sponsor_status": "ok", "invocation_depth": 2}
+}

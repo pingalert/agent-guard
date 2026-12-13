@@ -1,0 +1,5 @@
+{"script":{"steps":[
+  {"type":"run.output","data":{"phase":"plan"}},
+  {"type":"run.output","data":{"phase":"act"}},
+  {"type":"run.succeeded","data":{"result":"demo_complete"}}
+]}}

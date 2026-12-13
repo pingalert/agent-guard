@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.outbox.quarantined.json",
+  "title": "platform.outbox.quarantined",
+  "description": "An outbox row was quarantined; data is empty and the row id is the subject.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.outbox.quarantined"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/outbox-quarantined.json"
+    },
+    "data": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777723",
+      "source": "urn:pingalert:agentguard:platform:events:quarantine",
+      "type": "platform.outbox.quarantined",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/outbox-quarantined.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "outbox-quarantine:018f7777-7777-7777-8777-777777777700",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {}
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "description": "The delegation names a sponsor that is not the grantee agent's registry sponsor (the agent was re-sponsored). The grant is recorded and flagged orphan; a privileged tool is denied (audit orphan_sponsor) and a non-privileged one proceeds with an audited flag.",
+  "alice_principal_id": "01999999-0000-7000-8000-0000000000a0",
+  "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5",
+  "registry_sponsor_principal_id": "01999999-0000-7000-8000-0000000000a6",
+  "agent_id": "01999999-0000-7000-8000-0000000000e8",
+  "agent": {
+    "name": "orphaned-merge-bot",
+    "origin": "hosted",
+    "attachment_mode": "hosted",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a6"
+  },
+  "delegation": {
+    "grantor_principal_id": "01999999-0000-7000-8000-0000000000a0",
+    "grantee_principal_id": "01999999-0000-7000-8000-0000000000e8",
+    "capabilities": ["github.pr.merge", "dataset.read"],
+    "environments": ["staging"],
+    "not_before": "2026-09-29T00:00:00Z",
+    "expires_at": "2026-10-29T00:00:00Z",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "privileged_invocation": {"capability": "github.pr.merge", "environment": "staging", "privileged": true},
+  "plain_invocation": {"capability": "dataset.read", "environment": "staging", "privileged": false},
+  "expect": {"status": 201, "chain_depth": 1, "sponsor_status": "orphan", "privileged_reason": "orphan_sponsor", "plain_flag": "orphan_sponsor"}
+}

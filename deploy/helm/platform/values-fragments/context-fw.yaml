@@ -1,0 +1,16 @@
+# Fragment owned by (agp.context: context firewall). Loaded by
+# templates/context-fw.yaml. values.schema.json is closed and admits no agp.*, so
+# agp.context is not a key of values.yaml; this change does not run helm compose (the P5 helm
+# compose owner is).
+#
+# agp.context gates the context-firewall HTTP API (internal/modules/governance/contextfw:
+# SourceACL and RetrievalRequest authorization) and the context-fw workload: the
+# cmd/control-api binary run with --mode=context-fw (the retrieval proxy,
+# internal/exec/contextfw). It is not a separate extractable process. Disabled (the
+# default) means no route (every path an indistinguishable 404), no UI navigation and no
+# context-fw Deployment. Enabling it requires modules.governance.enabled. The governance
+# control migration (migrations/modules/governance/0006_contextfw) still runs with the pack
+# off, and retained ACLs and retrieval records are never deleted.
+agp:
+  context:
+    enabled: false

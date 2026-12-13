@@ -1,0 +1,34 @@
+# Control Starter deny fixture manifest.
+#
+# Seeded dummy privileged capability and dry-run path. Proves envelope
+# authentication, OPA deny-by-default (both the real, unforked
+# policies/platform/authz.rego Fabric bundle and the capability-specific
+# policies/governance/control_starter.rego), audit, and operator-visible
+# denial -- with zero side effect -- before any customer webhook is
+# connected. Not a customer integration; deny happens before side effect.
+schema_version: 1
+fixture: control-starter-v1
+capability: controlstarter.dummy.privileged.execute
+envelope: dummy-privileged.json
+policy:
+  rego: policies/governance/control_starter.rego
+  rego_test: policies/governance/control_starter_test.rego
+  fabric_bundle: policies/platform/authz.rego
+go_package: internal/modules/governance/denydemo
+demo_script: scripts/e2e/control_starter_deny_demo.sh
+named_denials:
+  - reason: missing_delegation
+    condition: delegation_chain is empty, or has no entry with a non-empty principal id
+  - reason: wrong_environment
+    condition: environment is not one of [local, staging]
+  - reason: absent_evidence
+    condition: evidence (envelope.labels["evidence_ref"]) is empty or missing
+expected_outcome: deny
+executed: false
+dry_run: true
+never_allows: true
+never_requires_approval: true
+entitlement:
+  pack: agp.controlStarter
+  helm_fragment: deploy/helm/platform/values-fragments/deny-fixture.yaml
+  disabled_default: true

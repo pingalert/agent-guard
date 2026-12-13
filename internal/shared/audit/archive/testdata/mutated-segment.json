@@ -1,0 +1,10 @@
+{
+  "description": "Rewrite one archived event after export (its outcome is rewritten) without touching the index; the verifier must report the first broken event.",
+  "segment_index": 1,
+  "event_offset": 3,
+  "field": "outcome",
+  "value": "tampered",
+  "expect_ok": false,
+  "expect_broken_at_prefix": "segment:1/event:",
+  "expect_reason": "event hash mismatch"
+}

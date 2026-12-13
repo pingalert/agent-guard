@@ -1,0 +1,148 @@
+{{- /*
+Tool Gateway workload. Pack off (agp.tools.enabled=false) renders nothing:
+no desired workload, no Service, so the invoke route does not exist.
+*/ -}}
+{{- if .Values.agp.tools.enabled }}
+{{- $ps := .Values.policyStudio | default dict }}
+{{- $psKey := toString ($ps.publicKeySecretName | default "") }}
+{{- if and $psKey (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $psKey)) }}{{ fail "policyStudio.publicKeySecretName must name a Secret (DNS label)" }}{{ end }}
+{{- if and $ps.enabled (not $psKey) (ne .Values.topology "local") }}{{ fail "policyStudio.enabled outside topology local needs policyStudio.publicKeySecretName: a gateway without the policy public key refuses every tenant that has a published version" }}{{ end }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.image | toString)) }}
+{{- fail "image must be pinned by sha256 digest" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-gw
+  labels:
+    app: tool-gw
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: {{ .Values.replicas | int }}
+  selector:
+    matchLabels:
+      app: tool-gw
+  template:
+    metadata:
+      labels:
+        app: tool-gw
+        app.kubernetes.io/name: tool-gw
+        app.kubernetes.io/component: tool-gateway
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tool-gw
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ .Values.port | int }}
+              protocol: TCP
+          env:
+            - name: TOOLGW_ADDR
+              value: {{ printf "0.0.0.0:%d" (.Values.port | int) | quote }}
+            - name: AGP_TOOLS_ENABLED
+              value: "true"
+            - name: TOOLGW_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "databaseSecretName required" .Values.databaseSecretName | quote }}
+                  key: database-url
+            - name: TOOLGW_POLICY_FILE
+              value: /etc/agent-guard/policy/authz.rego
+            - name: TOOLGW_POLICY_VERSION
+              value: {{ required "policy.version required" .Values.policy.version | quote }}
+            {{- if $psKey }}
+            - name: TOOLGW_POLICY_PUBLIC_KEY_FILE
+              value: /etc/agent-guard/policy-public/public-keys.pem
+            {{- end }}
+            {{- if .Values.rateLimit.valkeyAddr }}
+            - name: TOOLGW_VALKEY_ADDR
+              value: {{ .Values.rateLimit.valkeyAddr | quote }}
+            - name: TOOLGW_GATEWAY_PER_MINUTE
+              value: {{ .Values.rateLimit.gatewayPerMinute | int | toString | quote }}
+            {{- if .Values.rateLimit.valkeySecretName }}
+            - name: TOOLGW_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.rateLimit.valkeySecretName | quote }}
+                  key: password
+            {{- end }}
+            {{- end }}
+            {{- if .Values.telemetry.otlpEndpoint }}
+            - name: TOOLGW_OTEL_ENDPOINT
+              value: {{ .Values.telemetry.otlpEndpoint | quote }}
+            - name: TOOLGW_OTEL_ALLOWED_HOST
+              value: {{ required "telemetry.otlpAllowedHost required with otlpEndpoint" .Values.telemetry.otlpAllowedHost | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/agent-guard/policy
+              readOnly: true
+            {{- if $psKey }}
+            - name: policy-public
+              mountPath: /etc/agent-guard/policy-public
+              readOnly: true
+            {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: policy
+          configMap:
+            name: {{ required "policy.configMapName required" .Values.policy.configMapName | quote }}
+            items:
+              - key: authz.rego
+                path: authz.rego
+        {{- if $psKey }}
+        - name: policy-public
+          secret:
+            secretName: {{ $psKey | quote }}
+            items:
+              - key: public-keys.pem
+                path: public-keys.pem
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-gw
+  labels:
+    app: tool-gw
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: tool-gw
+  ports:
+    - name: http
+      port: {{ .Values.port | int }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

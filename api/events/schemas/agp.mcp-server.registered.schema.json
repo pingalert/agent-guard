@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.mcp-server.registered.json",
+  "title": "agp.mcp-server.registered",
+  "description": "An MCP server was registered.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.mcp-server.registered"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tool-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "name",
+        "endpoint_ref_sha256",
+        "declared_tools",
+        "connected",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name."
+        },
+        "endpoint_ref_sha256": {
+          "type": "string",
+          "description": "Digest of the endpoint reference."
+        },
+        "declared_tools": {
+          "type": "string",
+          "description": "Declared tools, comma separated."
+        },
+        "connected": {
+          "type": "string",
+          "description": "Whether the server is connected.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777768",
+      "source": "urn:pingalert:agentguard:agp:tools",
+      "type": "agp.mcp-server.registered",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tool-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "name": "example-server",
+        "endpoint_ref_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "declared_tools": "example-tool",
+        "connected": "false",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

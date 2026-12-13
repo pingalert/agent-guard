@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/sre.kill-recommended.json",
+  "title": "sre.kill-recommended",
+  "description": "The SRE detector recommended a kill for a scope; the subject is the scope id.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "sre.kill-recommended"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/sre-kill-recommendation-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "envelope_sha256",
+        "reason",
+        "score",
+        "scope",
+        "request_sha256"
+      ],
+      "properties": {
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        },
+        "score": {
+          "type": "string",
+          "description": "Risk score."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Kill scope."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777760",
+      "source": "urn:pingalert:agentguard:agp:sre",
+      "type": "sre.kill-recommended",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/sre-kill-recommendation-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "reason": "error_rate",
+        "score": "1.500000",
+        "scope": "agent",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

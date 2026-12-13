@@ -1,0 +1,31 @@
+# Fragment owned by (advanced DR: object-store replication). Loaded verbatim
+# at render time by templates/p6-values-fragments.yaml and composed into values.yaml only by
+# scripts/helm/compose_p6_values.py (owner); this change does not run helm
+# compose. deploy/helm/platform/values.schema.json is closed and does not yet admit the
+# top-level key objectStoreReplication, so that compose reports it as blocked until the
+# schema owner adds it.
+#
+# Replication is internal/shared/storage/object/replicate.go (ObjectStoreReplicator) through
+# the P0 ObjectStore: same binaries on every topology, no third-party replicator. The
+# advanced DR pack is optional and off by default; hybrid never implies air-gap.
+objectStoreReplication:
+  enabled: false
+  # Operator labels recorded in ReplicaManifest src/dst; never endpoints or credentials.
+  sourceName: primary
+  replicaName: dr-replica
+  replica:
+    # S3-compatible replica endpoint (https only outside local/CI); credentials come from
+    # SecretProvider via this secret, never from values.
+    endpoint: https://objects-replica.example.invalid
+    bucket: tenant-objects
+    secretName: object-store-replica-credentials
+  # Replication pass cadence; the verified manifest's rpo_s is checked against the
+  # topology RPO in docs/runbooks/recovery.md by scripts/dr/object_store_replicate.sh verify.
+  schedule: "*/15 * * * *"
+  maxRpoSeconds: 3600  # prod-saas RPO (docs/runbooks/recovery.md); staging allows 86400
+  # Bounded retries of idempotent operations only (ObjectStoreReplicator: 3 attempts).
+  maxAttempts: 3
+  quarterlyDrill:
+    # staging/prod-saas only; no air-gap topology.
+    environments: [staging, prod-saas]
+    objectsPerPass: 200

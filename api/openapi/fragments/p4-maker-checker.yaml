@@ -1,0 +1,1003 @@
+# Fragment owned by (maker-checker separation of duties, gap). Composed by
+# scripts/openapi/compose_p4_platform_v1.py at merge time only (--check-only here).
+# Inline block-style schemas only; components.schemas stays proto-backed.
+#
+# A ChangeRequest is NOT a HITL ApprovalRequest: no tool invoke, no capability token, never a
+# tool execution. The maker and checker are always different principals; auditor and
+# security-lead are never makers; a break-glass grant beyond the renewal cap (2 renewals or 21
+# days, chain derived server-side from the subject; renewal_of is ignored) needs a checker
+# holding security-lead (412 break_glass_renewal_cap otherwise). Each decision writes an
+# immutable evidence object sod/{tenant_id}/{change_id}.json, an audit row and a CloudEvent.
+# Pack agp.identity (plus exec.temporal): off, every path is an indistinguishable 404.
+#
+# v1/approvals/{id}/co-approve is the HITL second approver: a high-consequence tool
+# call needs two distinct approvers, neither the requester nor the agent owner; the Tool
+# Gateway looks the record up itself by call digest.
+paths:
+  /v1/change-requests:
+    post:
+      operationId: postChangeRequests
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Maker proposes one high-consequence control-plane change (starts the MakerCheckerWorkflow; never waits on a human)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, payload]
+              properties:
+                kind:
+                  type: string
+                  enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                payload:
+                  type: object
+                  description: The closed per-kind payload (unknown or missing fields are 400)
+                renewal_of:
+                  type: string
+                  description: Accepted for compatibility and never read; the break-glass chain is derived from the subject (presence audited)
+      responses:
+        '201':
+          description: Pending ChangeRequest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                properties:
+                  id:
+                    type: string
+                  tenant_id:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  subject:
+                    type: string
+                  payload:
+                    type: object
+                  payload_digest:
+                    type: string
+                  maker_principal_id:
+                    type: string
+                  maker_role:
+                    type: string
+                  checker_principal_id:
+                    type: string
+                    nullable: true
+                  checker_role:
+                    type: string
+                    nullable: true
+                  state:
+                    type: string
+                    enum: [pending, approved, rejected, expired]
+                  execution_state:
+                    type: string
+                    enum: [waiting, executed, failed, recorded]
+                  grant_expires_at:
+                    type: string
+                    format: date-time
+                  chain_reset:
+                    type: boolean
+                  evidence_ref:
+                    type: string
+                    nullable: true
+                  evidence_sha256:
+                    type: string
+                    nullable: true
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  decided_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  executed_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '400':
+          description: Invalid payload, or an unknown or removed kind (benchmark_change, qualification_issue and qualification_override) (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '409':
+          description: Idempotency key reused for another request (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: 'classification_not_pending: the named tool version is not pending classification with that class;
+            trusted_issuer_not_applicable: the trusted issuer change could not apply now; tool_attributes_not_applicable: the tool
+            is not live, the version does not exist or base_revision is not its current attributes revision; sod_matrix_not_applicable:
+            base_version is not the current version of the tenant maker-checker matrix (ErrorV1)'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+    get:
+      operationId: getChangeRequests
+      security:
+        - sessionCookie: []
+      summary: Auditor-visible list of the tenant's ChangeRequests (oldest first, at most 200)
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected, expired]
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ChangeRequests with maker, checker, evidence reference and decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+        '400':
+          description: Invalid filter (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+  /v1/change-requests/{id}:
+    get:
+      operationId: getChangeRequestsById
+      security:
+        - sessionCookie: []
+      summary: One ChangeRequest (another tenant's is the same 404 as a missing one)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ChangeRequest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                properties:
+                  id:
+                    type: string
+                  tenant_id:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  subject:
+                    type: string
+                  payload:
+                    type: object
+                  payload_digest:
+                    type: string
+                  maker_principal_id:
+                    type: string
+                  maker_role:
+                    type: string
+                  checker_principal_id:
+                    type: string
+                    nullable: true
+                  checker_role:
+                    type: string
+                    nullable: true
+                  state:
+                    type: string
+                    enum: [pending, approved, rejected, expired]
+                  execution_state:
+                    type: string
+                    enum: [waiting, executed, failed, recorded]
+                  grant_expires_at:
+                    type: string
+                    format: date-time
+                  chain_reset:
+                    type: boolean
+                  evidence_ref:
+                    type: string
+                    nullable: true
+                  evidence_sha256:
+                    type: string
+                    nullable: true
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  decided_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  executed_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+  /v1/change-requests/{id}/approve:
+    post:
+      operationId: postChangeRequestsByIdApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: An independent checker approves (never the maker; beyond the break-glass cap only a security lead); writes the evidence object
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Approved ChangeRequest, or still pending when the tenant's maker-checker matrix requires more distinct
+            checkers for its kind than have approved (this approval is recorded toward them)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                properties:
+                  id:
+                    type: string
+                  tenant_id:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  subject:
+                    type: string
+                  payload:
+                    type: object
+                  payload_digest:
+                    type: string
+                  maker_principal_id:
+                    type: string
+                  maker_role:
+                    type: string
+                  checker_principal_id:
+                    type: string
+                    nullable: true
+                  checker_role:
+                    type: string
+                    nullable: true
+                  state:
+                    type: string
+                    enum: [pending, approved, rejected, expired]
+                  execution_state:
+                    type: string
+                    enum: [waiting, executed, failed, recorded]
+                  grant_expires_at:
+                    type: string
+                    format: date-time
+                  chain_reset:
+                    type: boolean
+                  evidence_ref:
+                    type: string
+                    nullable: true
+                  evidence_sha256:
+                    type: string
+                    nullable: true
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  decided_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  executed_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '409':
+          description: Idempotency key reused, or this checker's approval is already recorded (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: Not pending, past its deadline, break_glass_renewal_cap, classification_not_pending,
+            trusted_issuer_not_applicable, tool_attributes_not_applicable or sod_matrix_not_applicable (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+  /v1/change-requests/{id}/reject:
+    post:
+      operationId: postChangeRequestsByIdReject
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: An independent checker rejects; writes the evidence object
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Rejected ChangeRequest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                properties:
+                  id:
+                    type: string
+                  tenant_id:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  subject:
+                    type: string
+                  payload:
+                    type: object
+                  payload_digest:
+                    type: string
+                  maker_principal_id:
+                    type: string
+                  maker_role:
+                    type: string
+                  checker_principal_id:
+                    type: string
+                    nullable: true
+                  checker_role:
+                    type: string
+                    nullable: true
+                  state:
+                    type: string
+                    enum: [pending, approved, rejected, expired]
+                  execution_state:
+                    type: string
+                    enum: [waiting, executed, failed, recorded]
+                  grant_expires_at:
+                    type: string
+                    format: date-time
+                  chain_reset:
+                    type: boolean
+                  evidence_ref:
+                    type: string
+                    nullable: true
+                  evidence_sha256:
+                    type: string
+                    nullable: true
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  decided_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  executed_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '409':
+          description: Idempotency key reused (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: Not pending or past its deadline (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+  /v1/approvals/{id}/co-approve:
+    post:
+      operationId: postApprovalsByIdCoApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Record a second approver of a pending HITL approval (never the requester or the agent owner); the request stays pending
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The approval request (state unchanged)
+          content:
+            application/json:
+              schema:
+                type: object
+        '409':
+          description: Idempotency key reused or already co-approved (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: Not pending or past its deadline (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string

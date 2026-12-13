@@ -1,0 +1,933 @@
+# the local demo stack. Run it only through scripts/local_compose.py (make up),
+# which generates every credential into the gitignored 0600 deploy/local/.env and the ten key
+# files beside it, derives the two database URLs in the Compose child environment only, and
+# passes them to the secrets below. Containers read every credential from /run/secrets; none is a
+# literal here or an argv element. Order: migrate -> db-app-login and temporal ->
+# temporal-bootstrap, then control-api; with COMPOSE_PROFILES=demo also minio-credential-guard ->
+# minio -> worker-temporal, and tool-gw and demo-tools; local-svid
+# never starts with the stack (profile svid; scripts/local_compose.py run local-svid ...). The demo
+# agent and its identity sidecar (profile agent) start once the demo story is seeded and
+# deploy/local/demo/up.sh has recorded the agent's ids (scripts/local_compose.py set-agent-ids).
+# The demo UI is http://localhost:3000 (session mode); the OIDC issuer is
+# http://oidc.localhost:18090/local for the browser and the containers alike. Behind a public hostname
+# (docs/operator/local-demo.md), scripts/local_compose.py sets LOCAL_PUBLIC_BASE_URL
+# and LOCAL_OIDC_ISSUER from DEMO_PUBLIC_URL and DEMO_OIDC_PUBLIC_URL; unset, the defaults below apply.
+services:
+  postgres:
+    image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:?generate deploy/local/.env with make up}
+      POSTGRES_DB: local_preview
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d local_preview"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [local]
+
+  valkey:
+    image: docker.io/valkey/valkey:9.1.2@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d
+    environment:
+      VALKEY_PASSWORD: ${LOCAL_VALKEY_PASSWORD:?generate deploy/local/.env with make up}
+    command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEY_PASSWORD\""]
+    healthcheck:
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=$$VALKEY_PASSWORD valkey-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [local]
+
+  # The browser resolves *.localhost to loopback (RFC 6761) and reaches the same-port publish;
+  # containers resolve the network alias. Both see the issuer http://oidc.localhost:18090/local.
+  # The mock derives its issuer from the request (Host and X-Forwarded-Proto), so behind a tunnel
+  # it answers with the public https issuer; control-api then reaches it through that hostname.
+  # interactiveLogin: the mounted page has one button per demo user (sub = principal id, one group). It is
+  # generated from oidc-mock/login.html (the six Acme users): init-env copies it, and once the demo is seeded
+  # deploy/local/demo/seed/seed.py login-page adds Noah, whose Northwind tenant id the server mints.
+  oidc-mock:
+    image: ghcr.io/navikt/mock-oauth2-server:6.0.2@sha256:b538810afd589d42fbfb856c588c2065eaeed1dc528d6c532972048e67fc2aff
+    environment:
+      JSON_CONFIG_PATH: /etc/oidc/config.yaml
+      SERVER_PORT: "18090"
+    volumes:
+      - ./oidc-mock/config.yaml:/etc/oidc/config.yaml:ro
+      - ./oidc-mock/login.generated.html:/etc/oidc/login.html:ro
+    ports:
+      - "127.0.0.1:18090:18090"
+    networks:
+      local:
+        aliases: [oidc.localhost]
+      edge:
+
+  # One-shot: the migration runner as the superuser (the only service that gets its URL).
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.migrate
+      labels:
+        io.pingalert.agentguard.local.migrate-source-sha256: ${LOCAL_MIGRATE_SOURCE_SHA256:-}
+    restart: "no"
+    environment:
+      MIGRATION_DATABASE_URL_FILE: /run/secrets/migrate-database-url
+    secrets: [migrate-database-url]
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [local]
+
+  # One-shot: gives tenancy_app (NOSUPERUSER, NOBYPASSRLS) a login with the generated password.
+  # The password reaches psql through its own \set from the secret file, never through argv.
+  db-app-login:
+    image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+    restart: "no"
+    secrets: [postgres-password, tenancy-app-password]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for name in postgres-password tenancy-app-password; do
+          if [ ! -s "/run/secrets/$$name" ]; then
+            echo "db-app-login: /run/secrets/$$name is empty or missing; run scripts/local_compose.py init-env" >&2
+            exit 64
+          fi
+        done
+        PGPASSWORD="$$(cat /run/secrets/postgres-password)" exec psql -X -q -v ON_ERROR_STOP=1 -h postgres -U postgres -d local_preview <<'SQL'
+        \set pw `cat /run/secrets/tenancy-app-password`
+        ALTER ROLE tenancy_app WITH LOGIN PASSWORD :'pw';
+        SQL
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [local]
+
+  # One-shot: creates namespace platform-local and the TenantID search attribute.
+  temporal-bootstrap:
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.worker-temporal
+      labels:
+        io.pingalert.agentguard.local.worker-source-sha256: ${LOCAL_WORKER_SOURCE_SHA256:-}
+    restart: "no"
+    command: ["bootstrap"]
+    environment:
+      TEMPORAL_ENVIRONMENT: local
+      TEMPORAL_FRONTEND_ADDRESS: temporal:7233
+      PLATFORM_ENTITLEMENTS_FILE: /etc/worker-temporal/entitlements.json
+    volumes:
+      - ../helm/platform/files/demo-entitlements.json:/etc/worker-temporal/entitlements.json:ro
+    depends_on:
+      temporal: {condition: service_healthy}
+    networks: [local]
+
+  control-api:
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.control-api
+      labels:
+        io.pingalert.agentguard.local.go-source-sha256: ${LOCAL_GO_SOURCE_SHA256:?use scripts/local_compose.py}
+    environment:
+      CONTROL_API_ADDR: 0.0.0.0:8080
+      CONTROL_API_ENVIRONMENT: local
+      CONTROL_API_MODE: local
+      CONTROL_API_MOCK_AUTH: enabled
+      CONTROL_API_DATABASE_URL_FILE: /run/secrets/control-api-database-url
+      PLATFORM_ENTITLEMENTS_FILE: /etc/control-api/entitlements.json
+      CONTROL_API_VALKEY_ADDR: valkey:6379
+      CONTROL_API_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      CONTROL_API_OIDC_ISSUER: ${LOCAL_OIDC_ISSUER:-http://oidc.localhost:18090/local}
+      CONTROL_API_OIDC_CLIENT_ID: agent-guard
+      CONTROL_API_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc-client-secret
+      CONTROL_API_ROLE_MAP_FILE: /etc/control-api/role-map.json
+      CONTROL_API_PUBLIC_BASE_URL: ${LOCAL_PUBLIC_BASE_URL:-http://localhost:3000}
+      CONTROL_API_POLICY_DIR: /etc/control-api/policies
+      CONTROL_API_MAKER_CHECKER_FILE: /etc/control-api/maker-checker.yaml
+      OBJECT_STORE_ENDPOINT: http://minio:9000
+      OBJECT_STORE_BUCKET: agent-guard-local
+      OBJECT_STORE_ACCESS_KEY_FILE: /run/secrets/minio-access-key
+      OBJECT_STORE_SECRET_KEY_FILE: /run/secrets/minio-root-password
+      CONTROL_API_OBJECT_STORE_PLAIN_HTTP_HOSTS: minio
+      CONTROL_API_RUNTIME: script
+      CONTROL_API_RUNTIME_SCRIPT_FILE: /etc/control-api/runtime-script.json
+      CONTROL_API_MODEL_GATEWAY_MOCK: enabled
+      # S3 model path, opt-in and off by default: LOCAL_INJECTION_MODEL=mock-echo (set in the
+      # environment of `up`) serves tool-gw's injection classify route with the mock model, which
+      # answers score 0. Unset, tool-gw scores with the heuristic only. See docs/operator/tool-gateway.md.
+      CONTROL_API_INJECTION_MODEL: ${LOCAL_INJECTION_MODEL:-}
+      # the verdict key (a key of its own): control-api serves its
+      # public half and verifies the decision rows tool-gw signs with it.
+      CONTROL_API_VERDICT_SIGNING_KEY_FILE: /run/secrets/verdict-signing-key
+      # rotation: the verdict public keyring (one active key, the seed's); rows resolve their
+      # key_id against it.
+      CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE: /run/secrets/verdict-public-keyring
+      # run taint is on. Every created run starts its taint in Valkey (CONTROL_API_VALKEY_*) with a
+      # 30-minute lease, and every run the script runtime drives is bound to it and renewed.
+      CONTROL_API_RUN_TAINT: enabled
+      CONTROL_API_RUN_LEASE: 30m
+      CONTROL_API_KILL_SIGNING_KEY_FILE: /run/secrets/kill-signing-key
+      CONTROL_API_KILL_KEY_ID: local-kill-1
+      CONTROL_API_KILL_FALLBACK_DIR: /var/lib/control-api/kill-fallback
+      CONTROL_API_KILL_TTL_SECONDS: "30"
+      CONTROL_API_AUDIT_TRAIL: enabled
+      CONTROL_API_STATUS_PAGE: enabled
+      CONTROL_API_PACKS_DEFAULT: enabled
+      TEMPORAL_FRONTEND_ADDRESS: temporal:7233
+      TEMPORAL_TASK_QUEUE: platform-workflows
+      # local only. An agent files and reads its own approvals with a JWT-SVID of the local
+      # issuer (audience control-api; cmd/local-svid mints it), verified with the issuer's public
+      # key. control-api refuses to boot with this variable unless CONTROL_API_ENVIRONMENT is
+      # exactly local, and an agent bearer opens three routes only: POST /v1/approvals,
+      # GET /v1/approvals/{id} and GET /v1/approvals/{id}/result, for approvals that agent filed.
+      CONTROL_API_SPIFFE_TRUST_DOMAIN: local.agent-guard.invalid
+      CONTROL_API_SPIFFE_JWT_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+      CONTROL_API_SPIFFE_LOCAL_ISSUER_PUBLIC_KEY_FILE: /run/secrets/local-issuer-public-key
+      # the Policy Studio (pack agp.policy). control-api never signs: with the public half
+      # of the policy signing pair it opens proposing and rolling back and reports whether a
+      # published version's signature verifies. worker-temporal alone holds the private half.
+      CONTROL_API_POLICY_PUBLIC_KEY_FILE: /run/secrets/policy-signing-public-key
+      # the marketplace (pack agp.marketplace). A listing is approved only with a signature
+      # over its statement that verifies under this one public key, the demo publisher's
+      # (scripts/local/demokeys). No container gets the other half of that pair: the demo seeder
+      # signs one listing on the host. Approvers send the id below as signing_key_id.
+      CONTROL_API_MARKETPLACE_VERIFIER_KEY_FILE: /run/secrets/marketplace-verifier-key
+      CONTROL_API_MARKETPLACE_VERIFIER_KEY_ID: local-marketplace-1
+      # SCIM provisioning is on. init-env writes the directory mounted below: one file, named by
+      # a sha256 digest, holding the demo tenant id; the value that digest is of stays in a 0600 host file that
+      # deploy/local/demo/toolcall.py scim reads. A deprovision ends the user's sign-in only: nothing consumes
+      # its event yet.
+      CONTROL_API_SCIM: enabled
+      CONTROL_API_SCIM_TOKENS_DIR: /etc/control-api/scim-tokens
+      # the vendor agent registries replay their recorded pages (local only: control-api refuses
+      # recorded unless CONTROL_API_ENVIRONMENT and CONTROL_API_MODE are local). A tenant administrator records an
+      # aws_agent_registry connector for us-east-1 and syncs it, with no network and no signing.
+      CONTROL_API_SHADOW_VENDOR_FEEDS: recorded
+      CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: agent-registry-control.us-east-1.api.aws:443,agentregistry.googleapis.com:443,oauth2.googleapis.com:443
+      # the development licence init-env mints (demokeys licence): edition development, every enterprise
+      # feature, 365 days. Its public key is trusted only because the image is a devlicence build (Dockerfile.control-api)
+      # and CONTROL_API_ENVIRONMENT is local; GET /v1/edition shows trust development. To renew, remove both
+      # .env.licence* files and run init-env.
+      PLATFORM_LICENCE_FILE: /run/secrets/licence
+      PLATFORM_LICENCE_DEV_PUBLIC_KEY_FILE: /run/secrets/licence-public-key
+    secrets: [control-api-database-url, valkey-password, oidc-client-secret, minio-access-key, minio-root-password, kill-signing-key, local-issuer-public-key, policy-signing-public-key, marketplace-verifier-key, verdict-signing-key, verdict-public-keyring, licence, licence-public-key]
+    tmpfs:
+      - /var/lib/control-api/kill-fallback:uid=65532,gid=65532,mode=0700
+    volumes:
+      - ../../policies:/etc/control-api/policies:ro
+      - ../helm/platform/values-fragments/maker-checker.yaml:/etc/control-api/maker-checker.yaml:ro
+      - ../helm/platform/files/demo-entitlements.json:/etc/control-api/entitlements.json:ro
+      - ../helm/platform/files/runtime-demo-script.json:/etc/control-api/runtime-script.json:ro
+      - ./role-map.json:/etc/control-api/role-map.json:ro
+      - ./.env.scim-tokens:/etc/control-api/scim-tokens:ro
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      db-app-login: {condition: service_completed_successfully}
+      temporal-bootstrap: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      oidc-mock: {condition: service_started}
+    networks: [local, edge]
+
+  # The demo UI in session mode: http://localhost:3000 is control-api's public
+  # origin, and the UI forwards /auth and the API to the in-network control-api.
+  ui:
+    build:
+      context: ../../ui
+      dockerfile: Dockerfile
+      labels:
+        io.pingalert.agentguard.local.ui-source-sha256: ${LOCAL_UI_SOURCE_SHA256:?use scripts/local_compose.py}
+    environment:
+      APP_AUTH_MODE: session
+      APP_TENANT_NAME: Acme Research
+      CONTROL_API_ORIGIN: http://control-api:8080
+      # the Agent runs page can start the demo agent's scenarios: the UI server's route
+      # /demo/agent checks the caller's session and role and forwards to the agent at this origin
+      # (both services are on the two networks below; the agent answers the name demo-agent).
+      # scripts/local_compose.py sets the origin only with COMPOSE_PROFILES=demo and DEMO_PUBLIC_URL
+      # at its default. Empty, the route answers 404 and makes no request. With a public hostname it
+      # sets the second name to public-hostname instead: that only selects the sentence the page
+      # shows in place of the panel, and switches nothing on.
+      DEMO_AGENT_ORIGIN: ${LOCAL_UI_DEMO_AGENT_ORIGIN:-}
+      DEMO_AGENT_OFF: ${LOCAL_UI_DEMO_AGENT_OFF:-}
+      # the tenant the demo agent acts in (the demo tenant, as for demo-agent below), so the
+      # route refuses a caller of another tenant before it asks the agent anything.
+      DEMO_AGENT_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      control-api: {condition: service_started}
+    networks: [local, edge]
+
+  # Dependency guard for the shell-less MinIO image: exits 64 unless the root password
+  # secret holds the 48 generated bytes and the KMS secret holds one static key line.
+  minio-credential-guard:
+    profiles: [object-store, demo]
+    image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+    restart: "no"
+    secrets: [minio-root-password, minio-kms-secret-key]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ "$$(wc -c < /run/secrets/minio-root-password 2>/dev/null | tr -d ' ')" != 48 ]; then
+          echo "minio-credential-guard: /run/secrets/minio-root-password must hold the 48-byte LOCAL_MINIO_PASSWORD; run scripts/local_compose.py init-env" >&2
+          exit 64
+        fi
+        if [ "$$(wc -c < /run/secrets/minio-kms-secret-key 2>/dev/null | tr -d ' ')" != 62 ] || ! grep -Eqx 'agent-guard-local:[A-Za-z0-9+/]{43}=' /run/secrets/minio-kms-secret-key; then
+          echo "minio-credential-guard: /run/secrets/minio-kms-secret-key must hold the static KMS key derived from LOCAL_MINIO_KMS_SEED; run scripts/local_compose.py init-env" >&2
+          exit 64
+        fi
+    network_mode: none
+
+  # The source-built fixture image: load it with scripts/local_compose.py load-minio first.
+  # One static KMS key (MINIO_KMS_SECRET_KEY_FILE, "<name>:<base64 of 32 bytes>", derived by
+  # scripts/local_compose.py from a seed generated into deploy/local/.env) makes SSE-S3 work, so the
+  # product's x-amz-server-side-encryption: AES256 writes (approval invocations, exports)
+  # succeed instead of NotImplemented. Local only: no KES, no key rotation.
+  minio:
+    profiles: [object-store, demo]
+    image: ent-harness/minio-fixture:RELEASE.2025-09-07T16-13-09Z
+    command: ["server", "/data", "--address", ":9000"]
+    environment:
+      MINIO_ROOT_USER_FILE: /run/secrets/minio-access-key
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/minio-root-password
+      MINIO_KMS_SECRET_KEY_FILE: /run/secrets/minio-kms-secret-key
+    secrets: [minio-access-key, minio-root-password, minio-kms-secret-key]
+    ports:
+      - "127.0.0.1:19000:9000"
+    depends_on:
+      minio-credential-guard: {condition: service_completed_successfully}
+    networks: [local, edge]
+
+  # The HITL approval and maker-checker workflows as tenancy_app., local
+  # only: the resume of an approved agent call reaches tool-gw (below) with the one-shot
+  # capability token and a JWT-SVID the worker mints for that one call (60 s, audience tool-gw)
+  # as the agent that filed the approval, so the gateway authenticates it, runs the held call
+  # and the worker stores its output. For that the worker mounts the local issuer's private key
+  # (WORKER_HITL_LOCAL_ISSUER_KEY_FILE): it refuses to start with it unless TEMPORAL_ENVIRONMENT
+  # is exactly local.
+  # the maker-checker workflow's execute step publishes an approved policy overlay as the
+  # tenant's next policy version and signs it here (WORKER_POLICY_SIGNING_KEY_FILE). This is the
+  # only service that mounts the policy signing pair's private half.: it also mounts the
+  # public half, to verify the signature of the stored version it publishes over.
+  worker-temporal:
+    profiles: [demo]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.worker-temporal
+      labels:
+        io.pingalert.agentguard.local.worker-source-sha256: ${LOCAL_WORKER_SOURCE_SHA256:-}
+    environment:
+      TEMPORAL_ENVIRONMENT: local
+      TEMPORAL_FRONTEND_ADDRESS: temporal:7233
+      TEMPORAL_TASK_QUEUE: platform-workflows
+      TEMPORAL_WORKFLOWS: agp.identity.HITLApprovalWorkflow,agp.identity.MakerCheckerWorkflow
+      PLATFORM_ENTITLEMENTS_FILE: /etc/worker-temporal/entitlements.json
+      CONTROL_API_PACKS_DEFAULT: enabled
+      WORKER_DATABASE_URL_FILE: /run/secrets/control-api-database-url
+      WORKER_S3_ENDPOINT: http://minio:9000
+      WORKER_S3_BUCKET: agent-guard-local
+      WORKER_S3_PLAIN_HTTP_HOST: minio
+      WORKER_S3_ACCESS_KEY_FILE: /run/secrets/minio-access-key
+      WORKER_S3_SECRET_KEY_FILE: /run/secrets/minio-root-password
+      WORKER_VALKEY_ADDR: valkey:6379
+      WORKER_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      WORKER_HITL_TOKEN_KEY_FILE: /run/secrets/hitl-token-key
+      WORKER_HITL_TOOLGW_URL: http://tool-gw:8443/v1/tool-gateway/invoke
+      WORKER_HITL_SPIFFE_TRUST_DOMAIN: local.agent-guard.invalid
+      WORKER_HITL_SPIFFE_JWT_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+      WORKER_HITL_LOCAL_ISSUER_KEY_FILE: /run/secrets/local-issuer-key
+      WORKER_MAKER_CHECKER_FILE: /etc/worker-temporal/maker-checker.yaml
+      WORKER_KILL_SIGNING_KEY_FILE: /run/secrets/kill-signing-key
+      WORKER_KILL_KEY_ID: local-kill-1
+      WORKER_KILL_FALLBACK_DIR: /var/lib/worker-temporal/kill-fallback
+      WORKER_KILL_TTL_SECONDS: "30"
+      WORKER_POLICY_SIGNING_KEY_FILE: /run/secrets/policy-signing-key
+      WORKER_POLICY_PUBLIC_KEY_FILE: /run/secrets/policy-signing-public-key
+    secrets: [control-api-database-url, valkey-password, minio-access-key, minio-root-password, hitl-token-key, kill-signing-key, local-issuer-key, policy-signing-key, policy-signing-public-key]
+    tmpfs:
+      - /var/lib/worker-temporal/kill-fallback:uid=65532,gid=65532,mode=0700
+    volumes:
+      - ../helm/platform/files/demo-entitlements.json:/etc/worker-temporal/entitlements.json:ro
+      - ../helm/platform/values-fragments/maker-checker.yaml:/etc/worker-temporal/maker-checker.yaml:ro
+    ports:
+      - "127.0.0.1:18081:8081"
+    depends_on:
+      temporal-bootstrap: {condition: service_completed_successfully}
+      db-app-login: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      minio: {condition: service_started}
+    networks: [local, edge]
+
+  # the Tool Gateway, for the demo profile only. Every call passes its
+  # whole chain: agent identity, capability, rate limit, OPA, delegation, risk, human approval,
+  # kill switch, then the webhook executor. It connects as tenancy_app (RLS). Three settings here
+  # exist only for the local demo, and tool-gw refuses to boot on two of them unless
+  # TOOLGW_ENVIRONMENT is exactly local:
+  #   TOOLGW_SPIFFE_LOCAL_ISSUER_PUBLIC_KEY_FILE  Compose runs no SPIRE, so agent JWT-SVIDs are
+  #     signed by the local issuer key (service local-svid); tool-gw mounts only its public half.
+  #   TOOLGW_WEBHOOK_ALLOW_PLAIN_HTTP  the webhook executor may call http://demo-tools:8444, the
+  #     one allowlisted host, at a private address; the callbacks stay HMAC-signed.
+  #   TOOLGW_POLICY_FILE  the demo policy deploy/local/policy/authz_demo.rego replaces the platform
+  #     policy, which allows nothing an agent can call. It is never shipped by the chart.
+  # TOOLGW_SECRET_DIR is a tree of files under /run/secrets/tool-gw, one per secret name the
+  # gateway asks for: hitl/capability-token-key (the worker's HITL token key) and, per demo
+  # capability of the demo tenant (scripts/local_compose.py reads its id from the demo story file),
+  # toolgw/webhook/<tenant>/<capability>/executor-url and .../signing-key (the key demo-tools
+  # verifies with). Each file is a Compose secret or config mounted at that path. Kill snapshots
+  # come from Valkey, where control-api publishes them under key id local-kill-1 every 10 s;
+  # the fallback directory is this container's own and stays empty (control-api's is a private
+  # tmpfs), so with Valkey down every call is 503. The host port is for the demo driver.
+  # TOOLGW_POLICY_PUBLIC_KEY_FILE is the public half of the policy signing pair. tool-gw
+  # verifies a tenant's published policy version with it and enforces that version at its first
+  # gate, within its cache time (10 s) of a publish. TOOLGW_POLICY_FILE decides only for a tenant
+  # that has published nothing.
+  tool-gw:
+    profiles: [demo]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.tool-gw
+      labels:
+        io.pingalert.agentguard.local.toolgw-source-sha256: ${LOCAL_TOOLGW_SOURCE_SHA256:-}
+    environment:
+      TOOLGW_ADDR: 0.0.0.0:8443
+      TOOLGW_ENVIRONMENT: local
+      AGP_TOOLS_ENABLED: "true"
+      AGP_IDENTITY_ENABLED: "true"
+      AGP_IDENTITY_HITL_ENABLED: "true"
+      AGP_RISK_CONTEXT: enabled
+      TOOLGW_DATABASE_URL_FILE: /run/secrets/control-api-database-url
+      TOOLGW_POLICY_FILE: /etc/tool-gw/policy/authz_demo.rego
+      TOOLGW_POLICY_VERSION: demo-authz-v1
+      TOOLGW_RISK_MAP_FILE: /etc/tool-gw/policy/risk_map.rego
+      TOOLGW_VALKEY_ADDR: valkey:6379
+      TOOLGW_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      TOOLGW_GATEWAY_PER_MINUTE: "600"
+      TOOLGW_HITL_VALKEY_ADDR: valkey:6379
+      TOOLGW_HITL_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      TOOLGW_KILL_VALKEY_ADDR: valkey:6379
+      TOOLGW_KILL_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      TOOLGW_KILL_KEY_ID: local-kill-1
+      TOOLGW_KILL_PUBLIC_KEY_FILE: /run/secrets/kill-public-key
+      TOOLGW_KILL_FALLBACK_DIR: /var/lib/tool-gw/kill-fallback
+      TOOLGW_KILL_TTL_SECONDS: "30"
+      # the run taint control-api starts (CONTROL_API_RUN_TAINT above). require_run_binding stays off (local).
+      TOOLGW_RUN_TAINT_VALKEY_ADDR: valkey:6379
+      TOOLGW_RUN_TAINT_VALKEY_PASSWORD_FILE: /run/secrets/valkey-password
+      TOOLGW_SPIFFE_TRUST_DOMAIN: local.agent-guard.invalid
+      TOOLGW_SPIFFE_JWT_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+      TOOLGW_SPIFFE_LOCAL_ISSUER_PUBLIC_KEY_FILE: /run/secrets/local-issuer-public-key
+      TOOLGW_POLICY_PUBLIC_KEY_FILE: /run/secrets/policy-signing-public-key
+      # tool-gw signs every decision row with the verdict key (control-api holds the same key).
+      TOOLGW_VERDICT_SIGNING_KEY_FILE: /run/secrets/verdict-signing-key
+      TOOLGW_VERDICT_PUBLIC_KEYRING_FILE: /run/secrets/verdict-public-keyring
+      TOOLGW_SECRET_DIR: /run/secrets/tool-gw
+      # S3 model path: with LOCAL_INJECTION_MODEL set, the classify route of control-api
+      # (the local mock identity, plain HTTP, local only); unset, both are empty and tool-gw is
+      # heuristic only. The tenant also needs the exec.modelgw pack (the demo entitlements have it).
+      TOOLGW_INJECTION_MODEL: ${LOCAL_INJECTION_MODEL:+http://control-api:8080}
+      TOOLGW_INJECTION_CREDENTIAL: ${LOCAL_INJECTION_MODEL:+local-mock}
+      TOOLGW_WEBHOOK_ALLOWED_HOSTS: demo-tools:8444
+      TOOLGW_WEBHOOK_ALLOW_PLAIN_HTTP: enabled
+    secrets:
+      - control-api-database-url
+      - valkey-password
+      - kill-public-key
+      - local-issuer-public-key
+      - policy-signing-public-key
+      - verdict-signing-key
+      - verdict-public-keyring
+      - source: hitl-token-key
+        target: /run/secrets/tool-gw/hitl/capability-token-key
+      - source: demo-tools-signing-key
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/kb.search/signing-key
+      - source: demo-tools-signing-key
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/repo.read_file/signing-key
+      - source: demo-tools-signing-key
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/billing.lookup/signing-key
+    configs:
+      - source: demo-tools-executor-url
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/kb.search/executor-url
+      - source: demo-tools-executor-url
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/repo.read_file/executor-url
+      - source: demo-tools-executor-url
+        target: /run/secrets/tool-gw/toolgw/webhook/${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}/billing.lookup/executor-url
+    tmpfs:
+      - /var/lib/tool-gw/kill-fallback:uid=65532,gid=65532,mode=0700
+    volumes:
+      - ./policy/authz_demo.rego:/etc/tool-gw/policy/authz_demo.rego:ro
+      - ../../policies/governance/risk_map.rego:/etc/tool-gw/policy/risk_map.rego:ro
+    ports:
+      - "127.0.0.1:18443:8443"
+    depends_on:
+      db-app-login: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+    networks: [local, edge]
+
+  # the mock tools server behind tool-gw's webhook executor. It answers the signed
+  # callbacks for kb.search, repo.read_file and billing.lookup with fixed outputs and refuses a
+  # request whose HMAC does not verify. Internal network only, no host port.
+  demo-tools:
+    profiles: [demo]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.demo-tools
+      labels:
+        io.pingalert.agentguard.local.demotools-source-sha256: ${LOCAL_DEMOTOOLS_SOURCE_SHA256:-}
+    environment:
+      DEMO_TOOLS_ADDR: 0.0.0.0:8444
+      DEMO_TOOLS_SIGNING_KEY_FILE: /run/secrets/demo-tools-signing-key
+    secrets: [demo-tools-signing-key]
+    networks: [local]
+
+  # the local issuer's mint tool. Profile svid is never selected by `up`, so it does not
+  # start with the stack (an agent id exists only after seeding); `up` with the demo profile only
+  # builds its image. Mint one agent JWT-SVID for tool-gw (audience tool-gw, at most 900 s) with
+  #   python3 scripts/local_compose.py run local-svid --once --stdout --tenant-id <t> --agent-id <a>
+  # It has no network. The issuer's private key is mounted by this service, by the demo agent's
+  # two identity sidecars (the same tool) and, since, by worker-temporal: nothing else.
+  local-svid:
+    profiles: [svid]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.local-svid
+      labels:
+        io.pingalert.agentguard.local.localsvid-source-sha256: ${LOCAL_LOCALSVID_SOURCE_SHA256:-}
+    restart: "no"
+    environment:
+      LOCAL_SVID_ENVIRONMENT: local
+      LOCAL_SVID_KEY_FILE: /run/secrets/local-issuer-key
+      LOCAL_SVID_TRUST_DOMAIN: local.agent-guard.invalid
+      LOCAL_SVID_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+    secrets: [local-issuer-key]
+    network_mode: none
+
+  # the audit archive job (cmd/audit-archive). Profile archive is never selected by `up`, so
+  # it does not start with the stack (there is nothing to archive before the demo story is seeded);
+  # `up` with the demo profile only builds its image. Archive what a tenant's audit log holds with
+  #   python3 scripts/local_compose.py run audit-archive export --tenant <t> --principal <p> --environment local
+  # (deploy/local/demo/up.sh does, once, after the demo's calls are made). It connects as
+  # tenancy_app, writes each segment once to the demo bucket and records it in the index the
+  # evidence trail reads. MinIO has no volume: a `down` loses the segment objects, not the index.
+  audit-archive:
+    profiles: [archive]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.audit-archive
+      labels:
+        io.pingalert.agentguard.local.auditarchive-source-sha256: ${LOCAL_AUDITARCHIVE_SOURCE_SHA256:-}
+    restart: "no"
+    environment:
+      AUDIT_ARCHIVE_DATABASE_URL_FILE: /run/secrets/control-api-database-url
+      AUDIT_ARCHIVE_S3_ENDPOINT: http://minio:9000
+      AUDIT_ARCHIVE_S3_BUCKET: agent-guard-local
+      AUDIT_ARCHIVE_S3_PLAIN_HTTP_HOST: minio
+      AUDIT_ARCHIVE_S3_ACCESS_KEY_FILE: /run/secrets/minio-access-key
+      AUDIT_ARCHIVE_S3_SECRET_KEY_FILE: /run/secrets/minio-root-password
+      # the local MinIO bucket has no Object Lock; export warns (not_configured) and goes on.
+      AUDIT_ARCHIVE_OBJECT_LOCK_REQUIRED: "false"
+    secrets: [control-api-database-url, minio-access-key, minio-root-password]
+    networks: [local]
+
+  # the identity sidecar of the demo agent. The same mint tool as local-svid, in loop mode:
+  # it writes an agent JWT-SVID for the seeded agent support_copilot into the file the agent reads,
+  # and rewrites it at two thirds of its lifetime (LOCAL_SVID_TTL_SECONDS, 600 s unless
+  # DEMO_AGENT_TOKEN_TTL_SECONDS is set when the stack starts). The file is on a tmpfs volume both
+  # containers mount (this one read-write, the agent read-only), owned by uid 65532, mode 0700.
+  # The agent's id exists only after seeding: up.sh resolves it and scripts/local_compose.py
+  # passes it here (set-agent-ids; profile agent is selected only then). No network, no port. It has the
+  # agent's hardening (read-only root file system, no capability, no new privileges); the shared
+  # volume is its one writable path.
+  demo-agent-identity:
+    profiles: [agent]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.local-svid
+      labels:
+        io.pingalert.agentguard.local.localsvid-source-sha256: ${LOCAL_LOCALSVID_SOURCE_SHA256:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOCAL_SVID_ENVIRONMENT: local
+      LOCAL_SVID_KEY_FILE: /run/secrets/local-issuer-key
+      LOCAL_SVID_TRUST_DOMAIN: local.agent-guard.invalid
+      LOCAL_SVID_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+      LOCAL_SVID_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}
+      LOCAL_SVID_AGENT_ID: ${LOCAL_DEMO_AGENT_ID:?use scripts/local_compose.py}
+      LOCAL_SVID_TTL_SECONDS: ${LOCAL_DEMO_AGENT_TOKEN_TTL_SECONDS:?use scripts/local_compose.py}
+      LOCAL_SVID_TOKEN_FILE: /run/demo-agent-token/token
+    secrets: [local-issuer-key]
+    volumes:
+      - demo-agent-token:/run/demo-agent-token
+    network_mode: none
+
+  # The agent's second identity sidecar, for the second audience. A token has exactly one
+  # audience and each service refuses the other's, so the agent needs one for tool-gw (above) and
+  # one for control-api, where it files and reads its own approvals. Same tool, same settings and
+  # hardening, same volume; only the audience and the file name differ.
+  demo-agent-control-identity:
+    profiles: [agent]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.local-svid
+      labels:
+        io.pingalert.agentguard.local.localsvid-source-sha256: ${LOCAL_LOCALSVID_SOURCE_SHA256:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOCAL_SVID_ENVIRONMENT: local
+      LOCAL_SVID_KEY_FILE: /run/secrets/local-issuer-key
+      LOCAL_SVID_TRUST_DOMAIN: local.agent-guard.invalid
+      LOCAL_SVID_ISSUER: urn:pingalert:agentguard:wim:local-issuer:compose
+      LOCAL_SVID_AUDIENCE: control-api
+      LOCAL_SVID_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}
+      LOCAL_SVID_AGENT_ID: ${LOCAL_DEMO_AGENT_ID:?use scripts/local_compose.py}
+      LOCAL_SVID_TTL_SECONDS: ${LOCAL_DEMO_AGENT_TOKEN_TTL_SECONDS:?use scripts/local_compose.py}
+      LOCAL_SVID_TOKEN_FILE: /run/demo-agent-token/control-api-token
+    secrets: [local-issuer-key]
+    volumes:
+      - demo-agent-token:/run/demo-agent-token
+    network_mode: none
+
+  # the demo LangGraph agent, the only Python image of the stack
+  # (deploy/local/Dockerfile.demo-agent; base image and hashed lock in deploy/toolchain.toml).
+  # It plays four scripted scenarios as support_copilot: every tool call goes through the attach
+  # SDK to tool-gw with the first sidecar's token; a call tool-gw holds is filed for approval
+  # through the SDK at control-api with the second sidecar's token, and the graph pauses
+  # until a person decides. The summary goes through the SDK to the model gateway in control-api,
+  # and the run start and end to control-api, with the local mock identity headers of the agent's
+  # owner (an agent's own token opens only its approvals there). It mounts no secret: its only
+  # credentials are the two token files. Its HTTP endpoint is an unauthenticated demo control,
+  # published on the host loopback only. Root file system read-only, no capability, uid 65532;
+  # the image writes nothing (no tmpfs is needed). The demo policy is mounted so the agent can
+  # name its digest in each call's envelope, as the command-line driver does.
+  demo-agent:
+    profiles: [agent]
+    build:
+      context: ../..
+      dockerfile: deploy/local/Dockerfile.demo-agent
+      labels:
+        io.pingalert.agentguard.local.demoagent-source-sha256: ${LOCAL_DEMOAGENT_SOURCE_SHA256:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      DEMO_AGENT_ADDR: 0.0.0.0:8445
+      DEMO_AGENT_ENVIRONMENT: local
+      DEMO_AGENT_TOOL_GATEWAY_URL: http://tool-gw:8443
+      DEMO_AGENT_CONTROL_PLANE_URL: http://control-api:8080
+      DEMO_AGENT_TOKEN_FILE: /run/demo-agent-token/token
+      DEMO_AGENT_CONTROL_TOKEN_FILE: /run/demo-agent-token/control-api-token
+      DEMO_AGENT_POLICY_FILE: /etc/demo-agent/policy/authz_demo.rego
+      DEMO_AGENT_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}
+      DEMO_AGENT_ID: ${LOCAL_DEMO_AGENT_ID:?use scripts/local_compose.py}
+      DEMO_AGENT_VERSION_IDS: ${LOCAL_DEMO_AGENT_VERSION_IDS:?use scripts/local_compose.py}
+      DEMO_AGENT_GRANTOR_ID: ${LOCAL_DEMO_AGENT_GRANTOR_ID:?use scripts/local_compose.py}
+    volumes:
+      - demo-agent-token:/run/demo-agent-token:ro
+      - ./policy/authz_demo.rego:/etc/demo-agent/policy/authz_demo.rego:ro
+    ports:
+      - "127.0.0.1:18445:8445"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8445/healthz', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    depends_on:
+      demo-agent-identity: {condition: service_started}
+      demo-agent-control-identity: {condition: service_started}
+      tool-gw: {condition: service_started}
+      control-api: {condition: service_started}
+    networks: [local, edge]
+
+  # Temporal Server 1.32.0, SQLite in memory, same server config as
+  # deploy/helm/platform/templates/temporal.yaml. On by default since:
+  # temporal-bootstrap creates namespace platform-local and the TenantID search attribute before
+  # control-api and the worker start.
+  temporal:
+    image: docker.io/temporalio/server:1.32.0@sha256:c3e752127759616bb1615e0f9ba0e21635aeb5fdeb922de4f371c350955f46ae
+    environment:
+      TEMPORAL_SERVER_CONFIG_FILE_PATH: /etc/temporal/config/config.yaml
+    configs:
+      - source: temporal-config
+        target: /etc/temporal/config/config.yaml
+    ports:
+      - "127.0.0.1:17233:7233"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 7233"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [local, edge]
+
+  # opt-in Apache Kafka 4.3.1 (`--profile kafka`), one KRaft node
+  # (broker and controller) from the image pinned in deploy/images.lock, for the optional
+  # exec.events.kafka pack. Without the profile the service does not exist (pack off, the
+  # default) and nothing else in this file knows Kafka. The client listener requires SASL/PLAIN
+  # (SASL_PLAINTEXT: the listener has no TLS, so it is published on the host loopback only and
+  # is for local use only). Its one user is `publisher` and it always has a password:
+  # LOCAL_KAFKA_PASSWORD is required for this profile. scripts/local_compose.py
+  # generates it into the gitignored deploy/local/.env and passes it to Compose;
+  # running `docker compose --profile kafka` directly, export it in that shell. No
+  # default password is ever written here. Unset or empty, the kafka container exits 64 before
+  # the image entrypoint runs, naming the variable, and never serves an unauthenticated
+  # listener; a value outside letters, digits, dot, underscore, tilde and hyphen is refused the
+  # same way (it is quoted into a JAAS line). The check is in the start command, not in a
+  # `${VAR:?}` interpolation, because Compose interpolates every service whatever the profile.
+  # The controller listener is bound to the container loopback. The broker listens on
+  # LOCAL_KAFKA_PORT (default 19092) inside the container and on the host loopback, so the
+  # advertised listener is the same for both. Topics are never auto-created: create the tenant
+  # topic `<topicPrefix>.<tenantid>` first, then run
+  # cmd/kafka-publisher with KAFKA_PUBLISHER_BROKERS=127.0.0.1:19092 KAFKA_PUBLISHER_PLAINTEXT=true
+  # KAFKA_PUBLISHER_SASL_MECHANISM=PLAIN and the same user and password in its secret directory.
+  kafka:
+    profiles: [kafka]
+    image: docker.io/apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    environment:
+      LOCAL_KAFKA_PASSWORD: ${LOCAL_KAFKA_PASSWORD:-}
+      LOCAL_KAFKA_PORT: ${LOCAL_KAFKA_PORT:-19092}
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: CLIENT://:${LOCAL_KAFKA_PORT:-19092},CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://127.0.0.1:${LOCAL_KAFKA_PORT:-19092}
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,CLIENT:SASL_PLAINTEXT
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$${LOCAL_KAFKA_PASSWORD:-}" ]; then
+          echo "kafka: LOCAL_KAFKA_PASSWORD is unset or empty; export it in the shell that runs docker compose --profile kafka" >&2
+          exit 64
+        fi
+        case "$$LOCAL_KAFKA_PASSWORD" in *[!A-Za-z0-9._~-]*)
+          echo "kafka: LOCAL_KAFKA_PASSWORD may hold only letters, digits, dot, underscore, tilde and hyphen" >&2
+          exit 64 ;;
+        esac
+        umask 077
+        printf '%s\n' "security.protocol=SASL_PLAINTEXT" "sasl.mechanism=PLAIN" "sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username=\"publisher\" password=\"$$LOCAL_KAFKA_PASSWORD\";" > /tmp/kafka-client.properties
+        export KAFKA_LISTENER_NAME_CLIENT_PLAIN_SASL_JAAS_CONFIG="org.apache.kafka.common.security.plain.PlainLoginModule required username=\"publisher\" password=\"$$LOCAL_KAFKA_PASSWORD\" user_publisher=\"$$LOCAL_KAFKA_PASSWORD\";"
+        exec /__cacert_entrypoint.sh /etc/kafka/docker/run
+    ports:
+      - "127.0.0.1:${LOCAL_KAFKA_PORT:-19092}:${LOCAL_KAFKA_PORT:-19092}"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:$$LOCAL_KAFKA_PORT --command-config /tmp/kafka-client.properties >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    networks: [local, edge]
+
+  # opt-in ClickHouse 26.8.18.2 (`--profile clickhouse`) plus a collector
+  # that exports to it with the `clickhouse` exporter of the pinned OTel Collector Contrib image
+  # (config deploy/local/otel-collector-clickhouse.yaml). ClickHouse stays on the internal network
+  # with no host port and disposable tmpfs storage; the collector receives OTLP/HTTP on
+  # 127.0.0.1:14318. Without the profile neither service exists (pack off, the default). The
+  # only ClickHouse user is `otel`, and it always has a password: LOCAL_CLICKHOUSE_PASSWORD is
+  # required for this profile. scripts/local_compose.py generates it with the
+  # Postgres and Valkey passwords into the gitignored deploy/local/.env and passes it to Compose,
+  # so `COMPOSE_PROFILES=clickhouse make up` works as is; running Compose directly, export it in
+  # that shell. No default password is ever written here. Unset or
+  # empty, the clickhouse container exits 64 before the image entrypoint runs, naming the
+  # variable, and never serves a passwordless user. The collector image has no shell to wrap, so
+  # its guard is the dependency below: it starts only after a ClickHouse that is healthy, and the
+  # healthcheck fails on an empty password. The check is in the start command, not in a
+  # `${VAR:?}` interpolation, because Compose interpolates every service whatever the profile.
+  clickhouse:
+    profiles: [clickhouse]
+    image: docker.io/clickhouse/clickhouse-server:26.8.18.2@sha256:d97c9867f770fab06113bfe82f2cd17dcc9535f0773972469a2464b4fefc6a48
+    user: "101:101"
+    read_only: true
+    tmpfs:
+      - /var/lib/clickhouse
+      - /var/log/clickhouse-server
+      - /etc/clickhouse-server/users.d
+      - /tmp
+    environment:
+      CLICKHOUSE_USER: otel
+      CLICKHOUSE_PASSWORD: ${LOCAL_CLICKHOUSE_PASSWORD:-}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$${CLICKHOUSE_PASSWORD:-}" ]; then
+          echo "clickhouse: LOCAL_CLICKHOUSE_PASSWORD is unset or empty; export it in the shell that runs docker compose --profile clickhouse" >&2
+          exit 64
+        fi
+        exec /entrypoint.sh
+    healthcheck:
+      test: ["CMD-SHELL", "[ -n \"$$CLICKHOUSE_PASSWORD\" ] && clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [local]
+
+  otel-collector:
+    profiles: [clickhouse]
+    image: docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+    command: ["--config=/etc/otel/otel-collector-clickhouse.yaml"]
+    environment:
+      CLICKHOUSE_PASSWORD: ${LOCAL_CLICKHOUSE_PASSWORD:-}
+    volumes:
+      - ./otel-collector-clickhouse.yaml:/etc/otel/otel-collector-clickhouse.yaml:ro
+    ports:
+      - "127.0.0.1:14318:4318"
+    depends_on:
+      clickhouse: {condition: service_healthy}
+    networks: [local, edge]
+
+networks:
+  local:
+    internal: true
+  edge:
+
+volumes:
+  postgres_data:
+  # Where the identity sidecars write the demo agent's tokens (one file per audience). A
+  # tmpfs (nothing reaches a disk, and it is empty again once the containers are gone) that uid
+  # 65532 owns: a plain named volume is root-owned and the scratch sidecar image cannot change that.
+  demo-agent-token:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=65532,gid=65532,mode=0700,size=64k
+
+configs:
+  # Where tool-gw's webhook executor sends the demo capabilities (not a credential; the
+  # host:port is the one entry of TOOLGW_WEBHOOK_ALLOWED_HOSTS).
+  demo-tools-executor-url:
+    content: http://demo-tools:8444/v1/execute
+  temporal-config:
+    content: |
+      # enable-template
+      log:
+        stdout: true
+        level: warn
+      persistence:
+        defaultStore: sqlite-default
+        visibilityStore: sqlite-visibility
+        numHistoryShards: 1
+        datastores:
+          sqlite-default:
+            sql:
+              pluginName: sqlite
+              databaseName: temporal
+              connectAddr: localhost
+              connectProtocol: tcp
+              connectAttributes:
+                mode: memory
+                cache: private
+              maxConns: 1
+              maxIdleConns: 1
+              # Never recycle the single connection: an in-memory SQLite database lives
+              # exactly as long as its connection, so a 1h lifetime dropped every workflow.
+              maxConnLifetime: 0s
+          sqlite-visibility:
+            sql:
+              pluginName: sqlite
+              databaseName: temporal
+              connectAddr: localhost
+              connectProtocol: tcp
+              connectAttributes:
+                mode: memory
+                cache: private
+              maxConns: 1
+              maxIdleConns: 1
+              maxConnLifetime: 0s
+      global:
+        membership:
+          maxJoinDuration: 30s
+          broadcastAddress: {{ env "BIND_ON_IP" | quote }}
+      services:
+        frontend:
+          rpc: {grpcPort: 7233, membershipPort: 6933, bindOnIP: "0.0.0.0", httpPort: 7243}
+        history:
+          rpc: {grpcPort: 7234, membershipPort: 6934, bindOnIP: "0.0.0.0"}
+        matching:
+          rpc: {grpcPort: 7235, membershipPort: 6935, bindOnIP: "0.0.0.0"}
+        worker:
+          rpc: {grpcPort: 7239, membershipPort: 6939, bindOnIP: "0.0.0.0"}
+      clusterMetadata:
+        enableGlobalNamespace: false
+        failoverVersionIncrement: 10
+        masterClusterName: active
+        currentClusterName: active
+        clusterInformation:
+          active:
+            enabled: true
+            initialFailoverVersion: 1
+            rpcName: frontend
+            rpcAddress: 127.0.0.1:7233
+            httpAddress: 127.0.0.1:7243
+      dcRedirectionPolicy:
+        policy: noop
+
+# Every credential a container reads. Environment-sourced secrets come from the
+# Compose child environment scripts/local_compose.py builds (the generated .env and the two
+# database URLs it derives, never stored); the key files are generated by scripts/local/demokeys.
+# added four: the HMAC key tool-gw signs webhook callbacks with and demo-tools
+# verifies them with, the public half of the kill signing key, and the local issuer key pair
+# (the private key for local-svid only, the public key for tool-gw only). adds two:
+# the policy signing pair (the private half for worker-temporal only; the public half for
+# control-api and tool-gw). adds the last one: the marketplace verifier key, the public half
+# of the demo publisher's pair, for control-api only. The other half of that pair is the one
+# generated file that is not listed here: no container mounts it.
+secrets:
+  control-api-database-url:
+    environment: LOCAL_CONTROL_API_DATABASE_URL
+  migrate-database-url:
+    environment: LOCAL_MIGRATE_DATABASE_URL
+  valkey-password:
+    environment: LOCAL_VALKEY_PASSWORD
+  oidc-client-secret:
+    environment: LOCAL_OIDC_CLIENT_SECRET
+  postgres-password:
+    environment: LOCAL_POSTGRES_PASSWORD
+  tenancy-app-password:
+    environment: LOCAL_TENANCY_APP_PASSWORD
+  minio-access-key:
+    environment: LOCAL_MINIO_ACCESS_KEY
+  minio-root-password:
+    environment: LOCAL_MINIO_PASSWORD
+  hitl-token-key:
+    environment: LOCAL_HITL_TOKEN_KEY
+  minio-kms-secret-key:
+    environment: LOCAL_MINIO_KMS_SECRET_KEY
+  # sourced from the environment (Compose mounts those 0444, readable by uid 65532 on a Linux host;
+  # a file source ignores uid and mode there). scripts/local_compose.py reads the 0600 files into these.
+  kill-signing-key:
+    environment: LOCAL_KILL_SIGNING_KEY
+  demo-tools-signing-key:
+    environment: LOCAL_DEMO_TOOLS_SIGNING_KEY
+  kill-public-key:
+    file: ./.env.kill-public.pem
+  local-issuer-key:
+    file: ./.env.local-issuer.pem
+  local-issuer-public-key:
+    file: ./.env.local-issuer-public.pem
+  policy-signing-key:
+    file: ./.env.policy-signing.pem
+  policy-signing-public-key:
+    file: ./.env.policy-signing-public.pem
+  marketplace-verifier-key:
+    file: ./.env.marketplace-verifier.pem
+  verdict-signing-key:
+    file: ./.env.verdict-signing-seed
+  verdict-public-keyring:
+    file: ./.env.verdict-public-keyring.json
+  # the development licence and its public half (demokeys licence), mounted by control-api only.
+  licence:
+    file: ./.env.licence.json
+  licence-public-key:
+    file: ./.env.licence-public.pem

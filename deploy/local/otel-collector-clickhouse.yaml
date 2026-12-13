@@ -1,0 +1,50 @@
+# pack-on local collector for `docker compose --profile clickhouse`.
+# Collector image: docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+# The `clickhouse` exporter ships in that image (exporter/clickhouseexporter v0.161.0). This file
+# is only mounted by the `otel-collector` Compose service of the clickhouse profile; the pack-off
+# collector config (otel-collector.yaml) names no clickhouse exporter. Local analytics only:
+# telemetry egress stays operator-explicit (OTEL_EGRESS_ENDPOINT in otel-collector.yaml).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: control-api
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["control-api:8080"]
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+  batch:
+    send_batch_size: 256
+    timeout: 5s
+exporters:
+  clickhouse:
+    endpoint: tcp://clickhouse:9000?dial_timeout=10s
+    username: otel
+    password: ${env:CLICKHOUSE_PASSWORD}
+    database: otel
+    create_schema: true
+    ttl: 720h
+    timeout: 10s
+    sending_queue:
+      enabled: true
+      queue_size: 256
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 30s
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [clickhouse]
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [clickhouse]

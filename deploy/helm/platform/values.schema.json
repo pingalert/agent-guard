@@ -1,0 +1,1278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "topology": {"enum": ["local", "ci", "staging", "prod-saas", "dedicated", "hybrid-control", "hybrid-dp", "airgap"]},
+    "kubeVersion": {"enum": ["1.35", "1.36", "1.37"]},
+    "controlApi": {"description": "The control-api Deployment. mockAuth (local only), packsDefault (never staging or prod-saas), auditTrail, statusPage, entitlements (all-packs mounts files/demo-entitlements.json), marketplaceVerifierSecretName, runtime (noop local/ci only; script mounts files/runtime-demo-script.json) and modelGateway (mock local only; file demo needs keySecretName) render the variables templates/control-api.yaml documents.", "type": "object", "additionalProperties": false, "properties": {"image": {"$ref": "#/definitions/digest"}, "secretName": {"$ref": "#/definitions/secret"}, "resources": {"type": "object"}, "mockAuth": {"type": "boolean", "default": false}, "packsDefault": {"enum": ["disabled", "enabled"], "default": "disabled"}, "auditTrail": {"type": "boolean", "default": false}, "statusPage": {"type": "boolean", "default": false}, "entitlements": {"enum": ["none", "all-packs"], "default": "none"}, "marketplaceVerifierSecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "runtime": {"enum": ["", "noop", "script"], "default": ""}, "modelGateway": {"type": "object", "additionalProperties": false, "properties": {"mock": {"type": "boolean", "default": false}, "file": {"enum": ["none", "demo"], "default": "none"}, "keySecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}}}, "replicas": {"description": "Control-api's replica count (templates/control-api.yaml); omitted from the Deployment when autoscaling.enabled. At least 2 in topologies prod-saas, dedicated and hybrid-control (allOf below).", "type": "integer", "minimum": 1, "maximum": 10, "default": 1}, "autoscaling": {"description": "Control-api's HorizontalPodAutoscaler (templates/control-api-hpa.yaml), CPU utilisation only. minReplicas is the floor (at least 2 in prod-saas, dedicated and hybrid-control); the template refuses maxReplicas below minReplicas and enabled without controlApi.resources.requests.cpu.", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean", "default": false}, "minReplicas": {"type": "integer", "minimum": 1, "maximum": 10, "default": 2}, "maxReplicas": {"type": "integer", "minimum": 2, "maximum": 20, "default": 6}, "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 95, "default": 70}}}, "siemExport": {"description": "SIEM export operations (templates/control-api.yaml renders CONTROL_API_SIEM_EXPORT, CONTROL_API_SIEM_EXPORT_ALLOWED_HOSTS, CONTROL_API_SIEM_EXPORT_SECRET_DIR and CONTROL_API_SIEM_EXPORT_MAX_ATTEMPTS). enabled needs auditTrail, at least one allowedHosts entry, secretName (keys <tenant-id>.<name>) and egressPorts (the NetworkPolicy's delivery ports); the template refuses it otherwise.", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean", "default": false}, "allowedHosts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/dnsName"}, "default": []}, "secretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "egressPorts": {"type": "array", "uniqueItems": true, "minItems": 1, "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "default": [443]}}}, "injectionModel": {"description": "CONTROL_API_INJECTION_MODEL, the model of the model gateway that serves the Tool Gateway's injection classify route (one of the gateway file's models, or mock-echo with the local mock). Empty: the route answers 503 and tool-gw scores with its heuristic. Needs modelGateway.mock (local) or modelGateway.file demo.", "type": "string", "pattern": "^$|^[a-z][a-z0-9._-]{0,63}$", "default": ""}}, "required": ["image", "secretName", "resources"]},
+    "ui": {"type": "object", "additionalProperties": false, "properties": {"image": {"$ref": "#/definitions/digest"}, "resources": {"type": "object"}, "localTenantID": {"description": "Local-only demo identity (APP_LOCAL_TENANT_ID), a lowercase UUIDv7 or empty", "type": "string", "pattern": "^$|^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "default": ""}, "localPrincipalID": {"description": "Local-only demo identity (APP_LOCAL_PRINCIPAL_ID), a lowercase UUIDv7 or empty", "type": "string", "pattern": "^$|^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "default": ""}}, "required": ["image", "resources"]},
+    "postgres": {"$ref": "#/definitions/optionalStore"},
+    "valkey": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/digest"}, "secretName": {"$ref": "#/definitions/secret"}, "externalHost": {"type": "string", "minLength": 1}, "externalPort": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 6379}, "sessionPrefix": {"type": "string"}, "username": {"type": "string", "pattern": "^([A-Za-z0-9._@-]{1,128})?$"}, "tls": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "caSecretName": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/secret"}]}, "serverName": {"type": "string", "pattern": "^([A-Za-z0-9]([-A-Za-z0-9.]{0,251}[A-Za-z0-9])?)?$"}}, "required": ["enabled", "caSecretName", "serverName"]}}, "required": ["enabled", "image", "secretName", "externalHost"]},
+    "objectStore": {"type": "object", "additionalProperties": false, "properties": {"endpoint": {"type": "string", "minLength": 1}, "secretName": {"$ref": "#/definitions/secret"}}, "required": ["endpoint", "secretName"]},
+    "ingress": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "host": {"type": "string", "minLength": 1}, "tlsSecretName": {"$ref": "#/definitions/secret"}, "controllerNamespace": {"$ref": "#/definitions/secret"}}, "required": ["enabled", "host", "tlsSecretName", "controllerNamespace"]},
+    "policy": {"type": "object", "additionalProperties": false, "properties": {"bundle": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "digest": {"type": "string"}, "source": {"type": "string"}}, "required": ["name", "version", "digest", "source"]}, "image": {"$ref": "#/definitions/digest"}, "note": {"type": "string"}}, "required": ["bundle", "image"]},
+    "idp": {"type": "object", "additionalProperties": false, "properties": {"protocol": {"enum": ["oidc", "saml"]}, "issuerName": {"type": "string"}, "issuer": {"type": "string", "pattern": "^https?://"}, "previousIssuer": {"type": "string", "pattern": "^https?://"}, "clientID": {"type": "string"}, "audience": {"type": "string"}, "secretName": {"$ref": "#/definitions/secret"}, "mock": {"type": "object", "additionalProperties": false, "properties": {"image": {"$ref": "#/definitions/digest"}, "config": {"type": "string"}}}}},
+    "secretProvider": {"type": "object", "additionalProperties": false, "properties": {"backend": {"enum": ["local-stub", "excluded"]}, "note": {"type": "string"}}},
+    "session": {"type": "object", "additionalProperties": false, "properties": {"cookie": {"type": "object", "additionalProperties": false, "properties": {"name": {"type": "string"}, "httpOnly": {"type": "boolean"}, "secure": {"type": "boolean"}, "sameSite": {"enum": ["Strict", "Lax", "None"]}}}, "idleTTL": {"type": "string"}, "absoluteTTL": {"type": "string"}}},
+    "scim": {"type": "object", "additionalProperties": false, "properties": {"entitlement": {"enum": ["off", "enabled", false]}, "ingress": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "host": {"type": "string", "minLength": 1}, "path": {"type": "string", "pattern": "^/"}}}, "tokenSecretName": {"$ref": "#/definitions/secret"}, "issuerName": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"}, "note": {"type": "string"}}},
+    "localCredentials": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}, "required": ["enabled"]},
+    "outboxPublisher": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "image": {"type": "string"}, "secretName": {"type": "string"}, "sinkURL": {"type": "string"}, "sinkAllowedHost": {"type": "string"}}, "required": ["enabled", "image", "secretName", "sinkURL", "sinkAllowedHost"], "if": {"properties": {"enabled": {"const": true}}}, "then": {"properties": {"image": {"$ref": "#/definitions/digest"}, "secretName": {"$ref": "#/definitions/secret"}, "sinkURL": {"type": "string", "minLength": 1}, "sinkAllowedHost": {"type": "string", "minLength": 1}}}},
+    "obs": {"description": "Optional ClickHouse analytics sink (obs.clickhouse). Templates read this key from the chart fragment values-fragments/clickhouse.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).", "type": "object", "additionalProperties": false, "properties": {"clickhouse": {"description": "Optional ClickHouse analytics sink (obs.clickhouse). Templates read this key from the chart fragment values-fragments/clickhouse.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "username": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}, "passwordSecretName": {"$ref": "#/definitions/secret"}, "server": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/digest"}}, "required": ["enabled"]}, "external": {"type": "object", "additionalProperties": false, "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}, "required": ["host"]}}, "required": ["enabled"]}}, "required": ["clickhouse"]},
+    "opsJobs": {"description": "The scheduled audit-archive jobs (templates/ops-jobs.yaml). enabled renders the export, sweep and verify CronJobs, their ServiceAccount and NetworkPolicy and, with the Prometheus Operator CRD, PrometheusRule platform-ops-jobs; it needs image (a digest), databaseSecretName (key database-url) and objectStoreSecretName (keys access-key, secret-key), and the template refuses it outside staging, prod-saas, dedicated and hybrid-control, with postgres.enabled, or without an https:// objectStore.endpoint. Schedules come from values-fragments/audit-archive.yaml.", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean", "default": false}, "image": {"type": "string", "default": ""}, "databaseSecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "objectStoreSecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "objectStoreRegion": {"type": "string", "pattern": "^$|^[a-z0-9-]{1,32}$", "default": ""}, "objectStoreSweepSecretName": {"description": "The Secret (keys access-key, secret-key) of an object-store key that may list and delete object versions under tenants/*/audit-archive/*; with it set, the segment-sweep CronJob renders. Empty (the default): no segment sweep.", "$ref": "#/definitions/optionalSecret", "default": ""}, "objectLockRequired": {"description": "The Object Lock requirement of this environment's archive bucket, rendered as AUDIT_ARCHIVE_OBJECT_LOCK_REQUIRED on export and segment-sweep. true: they refuse a bucket that is not in COMPLIANCE mode with a default retention of at least 365 days; false: they warn and go on (a store without Object Lock). A boolean, never a string.", "type": "boolean", "default": true}, "backup": {"description": "The logical backup CronJob platform-postgres-backup (templates/ops-jobs.yaml), independent of the archive jobs. enabled needs databaseSecretName (keys database-url and password, optionally ca.crt) and claimName (an existing PersistentVolumeClaim); the template refuses it outside staging, prod-saas, dedicated and hybrid-control and with postgres.enabled, and takes the schedule from the topology's RPO (docs/runbooks/recovery.md).", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean", "default": false}, "databaseSecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "claimName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "keep": {"type": "integer", "minimum": 2, "maximum": 1000, "default": 48}}, "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}, "then": {"properties": {"databaseSecretName": {"minLength": 1}, "claimName": {"minLength": 1}}}}, "shadowSync": {"description": "What the scheduled shadow-agent discovery CronJob platform-shadow-sync needs (templates/shadow-inventory-cron.yaml). It has no switch here: it renders only when modules.governance.enabled, agp.shadow.enabled and agp.shadow.cron.enabled are all true; then image (a digest whose entrypoint is /shadow-sync), databaseSecretName (key database-url) and principalId (a UUIDv7) are required by the template.", "type": "object", "additionalProperties": false, "properties": {"image": {"type": "string", "pattern": "^$|^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$", "default": ""}, "databaseSecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "principalId": {"type": "string", "pattern": "^$|^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "default": ""}}}}, "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}, "then": {"properties": {"image": {"pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"}, "databaseSecretName": {"minLength": 1}, "objectStoreSecretName": {"minLength": 1}}}},
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "egressEndpoint": {"type": "string"},
+        "allowedEgressHosts": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)+$"}, "uniqueItems": true},
+        "image": {"$ref": "#/definitions/digest"}
+      },
+      "required": ["enabled", "egressEndpoint", "allowedEgressHosts"],
+      "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]},
+      "then": {"properties": {"egressEndpoint": {"pattern": "^https://([a-z0-9-]+\\.)+[a-z][a-z0-9-]*(:[0-9]{1,5})?(/[A-Za-z0-9/_~.%+-]*)?$", "minLength": 9}, "allowedEgressHosts": {"minItems": 1}}}
+    },
+    "migrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "secretName": {"type": "string"}
+      },
+      "required": ["enabled", "image", "secretName"],
+      "if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]},
+      "then": {"properties": {
+        "image": {"pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"},
+        "secretName": {"pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "minLength": 1, "maxLength": 253}
+      }}
+    },
+    "temporal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "entitledPacks": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*$", "not": {"const": "exec.temporal"}}},
+        "server": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/digest"}}, "required": ["enabled", "image"]},
+        "external": {"type": "object", "additionalProperties": false, "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}, "required": ["host", "port"]},
+        "worker": {"type": "object", "additionalProperties": false, "properties": {"image": {"type": "string"}, "workflows": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$"}}, "taskQueue": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}, "spireEntries": {"description": "The agent ClusterSPIFFEID writer in the main worker (templates/agent-spire-entries-rbac.yaml, worker-temporal.yaml).", "type": "object", "additionalProperties": false, "properties": {"apiServerCIDRs": {"description": "Kubernetes API server CIDRs: the worker-temporal NetworkPolicy allows the agent SPIRE entries writer egress only to these on TCP 443/6443, and the SPIRE server NetworkPolicy admits the spire-controller-manager webhook (9443) only from them; a zero-length prefix (/0) is rejected. Optional here; the templates fail the render when the writer renders and the list is missing or empty.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(3[0-2]|[12][0-9]|[1-9])|[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){2,7}/(12[0-8]|1[01][0-9]|[1-9][0-9]|[1-9]))$"}}}}}, "required": ["image", "workflows", "taskQueue"]}
+      },
+      "required": ["enabled", "entitledPacks", "server", "external", "worker"],
+      "allOf": [
+        {"if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}, "then": {"properties": {"worker": {"properties": {"image": {"$ref": "#/definitions/digest"}}}}}},
+        {"if": {"properties": {"enabled": {"const": true}, "server": {"properties": {"enabled": {"const": false}}}}, "required": ["enabled"]}, "then": {"properties": {"external": {"properties": {"host": {"pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$"}}}}}}
+      ]
+    },
+    "agp": {
+      "description": "AGP packs inside the governance plane (modules.governance.enabled). Templates read the agp.* keys from the chart fragments values-fragments/agp-*.yaml and the other AGP pack fragments through .Files.Get; an operator -f value under a key other than agp.tools is schema-checked and is overridden by the fragment. agp.tools is the exception: an operator value takes precedence over its fragment.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "core": {
+          "description": "Agent registry. Templates read this key from the chart fragment values-fragments/agp-core.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "tools": {
+          "description": "Tool registry and Tool Gateway. The chart fragment values-fragments/agp-tools.yaml (read through .Files.Get) holds the defaults; an operator value under this key (a topology values file, -f or --set) takes precedence over the fragment key by key, so the Tool Gateway can be enabled per topology.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "gateway": {
+              "description": "Platform-chart tool-gw Deployment. Defaults come from the agp-tools.yaml fragment; an operator value takes precedence key by key.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "$ref": "#/definitions/digest"
+                },
+                "replicas": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "riskMapConfigMap": {
+                  "$ref": "#/definitions/dnsName"
+                },
+                "hitlEnabled": {
+                  "type": "boolean"
+                },
+                "ingressNamespaces": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/definitions/dnsLabel"
+                  }
+                },
+                "injection": {
+                  "description": "tool-gw's prompt-injection model classifier. enabled renders TOOLGW_INJECTION_MODEL (the control API's mutual-TLS service listener), TOOLGW_INJECTION_CREDENTIAL=spiffe, TOOLGW_INJECTION_SERVER_ID and TOOLGW_INJECTION_CLASSIFY_TIMEOUT, the tool-gw to control-api network rules and the control API's injection-classify allowlist group and tool-gw caller (role injection-classifier); it needs controlApi.injectionModel. Off (the default): tool-gw scores with the heuristic only.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "classifyTimeout": {
+                      "description": "The deadline over the model classification of one call, whole seconds 1s..30s (default 10s).",
+                      "type": "string",
+                      "pattern": "^([1-9]|[12][0-9]|30)s$"
+                    },
+                    "failMode": {
+                      "description": "TOOLGW_GUARDRAIL_FAIL_MODE, rendered only when enabled. closed (the default) denies a call whose untrusted text the classifier could not score (403, stage guardrail, reason guardrail_unavailable); open scores it with the heuristic alone and the tenant's tool-injection overlay decides. A change takes effect when tool-gw restarts.",
+                      "type": "string",
+                      "enum": ["closed", "open"]
+                    }
+                  }
+                },
+                "runRelay": {
+                  "description": "The hosted run relay. enabled renders TOOLGW_RUN_RELAY (the control API's mutual-TLS service listener), TOOLGW_RUN_RELAY_SERVER_ID, TOOLGW_RUN_RELAY_PER_MINUTE and TOOLGW_RUN_RELAY_TIMEOUT, the tool-gw to control-api network rules and the control API's agent-run-relay allowlist group with tool-gw in it. Off (the default): a hosted agent's run start through the gateway answers 404.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "perMinute": {
+                      "description": "Run starts per tenant and agent per minute, 1..600 (default 30); ends are allowed twice that.",
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 600
+                    },
+                    "timeout": {
+                      "description": "The relay's deadline over its counter and the call to the control API, whole seconds 1s..10s (default 5s).",
+                      "type": "string",
+                      "pattern": "^([1-9]|10)s$"
+                    }
+                  }
+                },
+                "runBinding": {
+                  "description": "require_run_binding. exceptTenants lists the tenants whose binding is the opposite of the topology default (required in staging, prod-saas and dedicated, and in airgap and hybrid-control), rendered as TOOLGW_REQUIRE_RUN_BINDING_EXCEPT.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "exceptTenants": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "maxItems": 256,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      }
+                    }
+                  }
+                },
+                "outputTaint": {
+                  "description": "The tool output taint stamp and the taint flow rule. enforce empty (the default) leaves the default to tool-gw, which enforces outside local (every topology this chart renders tool-gw in); true or false renders TOOLGW_OUTPUT_TAINT_ENFORCE, the default for every tenant. exceptTenants lists the tenants that get the opposite, rendered as TOOLGW_OUTPUT_TAINT_ENFORCE_EXCEPT.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enforce": {
+                      "type": ["string", "boolean"],
+                      "enum": ["", true, false]
+                    },
+                    "exceptTenants": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "maxItems": 256,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "identity": {
+          "description": "Delegation identity (agp.identity.enabled); spire.yaml and hitl.yaml own their children. Templates read this key from the chart fragment values-fragments/agp-identity.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "spire": {
+              "description": "SPIRE workload identity (owned by spire.yaml under agp.identity.spire.*). Templates read this key from the chart fragment values-fragments/spire.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "const": "1.15.3"
+                },
+                "serverImage": {
+                  "$ref": "#/definitions/digest"
+                },
+                "agentImage": {
+                  "$ref": "#/definitions/digest"
+                },
+                "trustDomain": {
+                  "$ref": "#/definitions/dnsName"
+                },
+                "jwtIssuer": {
+                  "type": "string",
+                  "pattern": "^https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$"
+                },
+                "gatewayAudience": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "caTTL": {
+                  "$ref": "#/definitions/duration"
+                },
+                "x509SvidTTL": {
+                  "$ref": "#/definitions/duration"
+                },
+                "jwtSvidTTL": {
+                  "$ref": "#/definitions/duration"
+                },
+                "topologies": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "staging",
+                      "prod-saas",
+                      "dedicated",
+                      "hybrid-control",
+                      "hybrid-dp",
+                      "airgap"
+                    ]
+                  }
+                },
+                "fakeIssuer": {
+                  "description": "Templates read this key from the chart fragment values-fragments/spire.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "topologies": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "const": "local"
+                      }
+                    }
+                  }
+                },
+                "platformEntries": {
+                  "description": "The two platform ClusterSPIFFEID entries (tool-gw, worker-temporal); TTLs are Go durations within the 900s cap the template enforces. Templates read this key from the chart fragment values-fragments/spire.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "x509SvidTTL": {
+                      "$ref": "#/definitions/duration"
+                    },
+                    "jwtSvidTTL": {
+                      "$ref": "#/definitions/duration"
+                    }
+                  }
+                },
+                "controllerManager": {
+                  "description": "Upstream spire-controller-manager sidecar managing every SPIRE entry. Templates read this key from the chart fragment values-fragments/spire.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "image": {
+                      "$ref": "#/definitions/digest"
+                    },
+                    "className": {
+                      "const": "agent-guard"
+                    },
+                    "entryIDPrefix": {
+                      "const": "agent-guard",
+                      "description": "spire-controller-manager v0.7.0 joins it as agent-guard.<id>."
+                    },
+                    "reconcileInterval": {
+                      "$ref": "#/definitions/duration"
+                    }
+                  }
+                }
+              }
+            },
+            "hitl": {
+              "description": "HITL tool approval (agp.identity.hitl.*). Templates read this key from the chart fragment values-fragments/hitl.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        },
+        "makerChecker": {
+          "description": "Maker-checker (agp.makerChecker.*; owned by maker-checker.yaml). Templates read this key from the chart fragment values-fragments/maker-checker.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "breakGlass": {
+              "description": "Break-glass renewal cap: at most maxRenewals renewals and maxTotalDays in total per server-derived chain; chainGapDays is the chain lookback. Beyond the cap a security-lead checker is required. Templates read this key from the chart fragment values-fragments/maker-checker.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "maxRenewals": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3650
+                },
+                "maxTotalDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3650
+                },
+                "chainGapDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3650
+                }
+              },
+              "required": [
+                "maxRenewals",
+                "maxTotalDays",
+                "chainGapDays"
+              ]
+            }
+          },
+          "required": [
+            "breakGlass"
+          ]
+        },
+        "autonomy": {
+          "description": "Named policy pack l4-autonomy-v1 (agp.autonomy.l4). Templates read this key from the chart fragment values-fragments/autonomy-l4.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "l4": {
+              "description": "Named policy pack l4-autonomy-v1 (agp.autonomy.l4.*; owned by autonomy-l4.yaml). Templates read this key from the chart fragment values-fragments/autonomy-l4.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          },
+          "required": [
+            "l4"
+          ]
+        },
+        "a2a": {
+          "description": "Agent-to-agent peer calls. Templates read this key from the chart fragment values-fragments/a2a.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "graph": {
+          "description": "Agent graph pack. Templates read this key from the chart fragment values-fragments/agp-graph.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "sre": {
+          "description": "Runaway detector, cost and SLO. Templates read this key from the chart fragment values-fragments/sre.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "context": {
+          "description": "Context firewall; taint.yaml owns agp.context.taint. Templates read this key from the chart fragment values-fragments/context-fw.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "taint": {
+              "description": "IFC destination guard. Templates read this key from the chart fragment values-fragments/taint.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "runTaintStore": {
+                  "enum": [
+                    "valkey"
+                  ]
+                },
+                "runTaintKeyPrefix": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "decisionPath": {
+                  "type": "string",
+                  "pattern": "^/[A-Za-z0-9._/-]*$"
+                }
+              }
+            }
+          }
+        },
+        "hybrid": {
+          "description": "Hybrid control/data-plane split. Templates read this key from the chart fragment values-fragments/hybrid-split.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "bundles": {
+              "description": "Policy bundle distribution (agp.hybrid.bundles.*). Templates read this key from the chart fragment values-fragments/policy-bundle.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        },
+        "marketplace": {
+          "description": "Marketplace. Templates read this key from the chart fragment values-fragments/marketplace.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "enabled"
+          ]
+        },
+        "shadow": {
+          "description": "Shadow agent inventory; saas-inventory.yaml owns agp.shadow.saas_inventory. Templates read this key from the chart fragment values-fragments/shadow.yaml through .Files.Get; an operator -f value under this key overrides it (_shadow.tpl reads agp.shadow from .Values).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "cron": {
+              "description": "Optional scheduled inventory pull. Templates read this key from the chart fragment values-fragments/shadow.yaml through .Files.Get; an operator -f value under this key overrides it (_shadow.tpl reads agp.shadow from .Values).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "schedule": {
+                  "$ref": "#/definitions/cron"
+                }
+              }
+            },
+            "saas_inventory": {
+              "description": "Observe-only SaaS inventory adapter. Templates read this key from the chart fragment values-fragments/saas-inventory.yaml through .Files.Get; an operator -f value under this key overrides it (_shadow.tpl reads agp.shadow from .Values).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "egress_allowed_hosts": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/definitions/hostPort"
+                  }
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                },
+                "max_response_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4194304
+                },
+                "max_attempts": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "auth_secret_name": {
+                  "description": "The Secret holding the shadow connectors' credentials, key <tenant-id>.<name> for the reference tenants/<tenant-id>/shadow-connectors/<name>; mounted read-only by control-api (CONTROL_API_SHADOW_AUTH_DIR) and the shadow-sync job (SHADOW_SYNC_AUTH_DIR). Empty: control-api mounts none, and the job is refused.",
+                  "$ref": "#/definitions/optionalSecret"
+                }
+              }
+            }
+          }
+        },
+        "controlStarter": {
+          "description": "Dry-run deny fixture. Templates read this key from the chart fragment values-fragments/deny-fixture.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "dryRunOnly": {
+              "const": true
+            }
+          }
+        }
+      }
+    },
+    "verdictSigning": {"description": "Signed verdicts (templates/verdict-signing-key.yaml): the Ed25519 verdict signing key control-api and tool-gw mount read-only (CONTROL_API_VERDICT_SIGNING_KEY_FILE, TOOLGW_VERDICT_SIGNING_KEY_FILE). existingSecret names the operator Secret (item secretKey, default seed); seed (64 lowercase hex), when set, renders a chart-managed Secret instead and is never defaulted. Without either the render fails outside topology local (ci included). publicKeyringSecret names the operator Secret holding the verdict public keyring (item publicKeyringKey, default keyring.json; JSON {keys:[{key_id, public_key, status: active|retired, not_after?}]}), mounted beside the seed (CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE, TOOLGW_VERDICT_PUBLIC_KEYRING_FILE) and required with it.", "type": "object", "additionalProperties": false, "properties": {"existingSecret": {"$ref": "#/definitions/optionalSecret", "default": ""}, "secretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "minLength": 1, "maxLength": 253, "default": "seed"}, "seed": {"type": "string", "pattern": "^$|^[0-9a-f]{64}$", "default": ""}, "publicKeyringSecret": {"$ref": "#/definitions/optionalSecret", "default": ""}, "publicKeyringKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "minLength": 1, "maxLength": 253, "default": "keyring.json"}}},
+    "runToken": {"description": "Holder-bound run token (templates/run-token-key.yaml). existingSecret names the operator Secret holding control-api's dedicated run-token key (item secretKey, default private-key.pem: one PEM PRIVATE KEY block, PKCS #8, ECDSA P-256), mounted read-only as CONTROL_API_RUN_TOKEN_KEY_FILE; publicKeyringSecret (item publicKeyringKey, default keyring.json; JSON {keys:[{key_id, public_key, status: active|retired, not_after?}]}) is required with it and mounted into control-api and the platform tool-gw (CONTROL_API_RUN_TOKEN_KEYRING_FILE, TOOLGW_RUN_TOKEN_KEYRING_FILE). publicKeyringSecret must not equal existingSecret. Empty existingSecret: no run tokens. require renders TOOLGW_REQUIRE_RUN_TOKEN and needs existingSecret; keep it false until every agent client sends a run token and the HITL resume carries one, since a resumed call carries none and would be refused.", "type": "object", "additionalProperties": false, "properties": {"existingSecret": {"$ref": "#/definitions/optionalSecret", "default": ""}, "secretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "minLength": 1, "maxLength": 253, "default": "private-key.pem"}, "publicKeyringSecret": {"$ref": "#/definitions/optionalSecret", "default": ""}, "publicKeyringKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "minLength": 1, "maxLength": 253, "default": "keyring.json"}, "require": {"type": "boolean", "default": false}}},
+    "policyStudio": {"description": "Policy Studio keys (templates/policy-studio-key.yaml): publicKeySecretName (item public-keys.pem) is mounted into control-api (CONTROL_API_POLICY_PUBLIC_KEY_FILE) and the platform tool-gw (TOOLGW_POLICY_PUBLIC_KEY_FILE); signingKeySecretName (item private-key.pem) into worker-temporal only (WORKER_POLICY_SIGNING_KEY_FILE). The render fails when enabled outside topology local without the public key, and for a signing key without the public key or without enabled.", "type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean", "default": false}, "publicKeySecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}, "signingKeySecretName": {"$ref": "#/definitions/optionalSecret", "default": ""}}},
+    "hybridControl": {
+      "description": "Control-api hybrid settings, rendered only in topology hybrid-control (templates/control-api.yaml). cursorKeySecretName names the operator Secret holding the work-pull cursor key (at least 32 random bytes) and is required in that topology; the durations are <N>s, <N>m or <N>h and the template enforces the binary's bounds.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursorKeySecretName": {
+          "$ref": "#/definitions/optionalSecret"
+        },
+        "cursorKeyItem": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "minLength": 1,
+          "maxLength": 253,
+          "description": "Key of the Secret item; default cursor-key."
+        },
+        "heartbeatMinInterval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,5}(s|m|h)$",
+          "description": "HYBRID_HEARTBEAT_MIN_INTERVAL, 1s..1h; default 10s."
+        },
+        "staleAfter": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,5}(s|m|h)$",
+          "description": "HYBRID_STALE_AFTER, 1s..24h and above the heartbeat interval; default 60s."
+        },
+        "workRetention": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,5}(s|m|h)$",
+          "description": "HYBRID_WORK_RETENTION, 24h..8760h; default 168h."
+        },
+        "retentionInterval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,5}(s|m|h)$",
+          "description": "HYBRID_RETENTION_INTERVAL, 5m..24h; default 1h."
+        },
+        "retentionTaskQueue": {
+          "type": "string",
+          "pattern": "^$|^[a-z][a-z0-9._-]{0,127}$",
+          "description": "Empty means temporal.worker.taskQueue."
+        }
+      }
+    },
+    "exec": {
+      "description": "Envoy AI gateway; the control-api composition reads exec.models.envoy.enabled. Templates read this key from the chart fragment values-fragments/envoy-ai-gw.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "envoy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "image": {
+                  "$ref": "#/definitions/digest"
+                },
+                "listenerPort": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535
+                },
+                "extProc": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "$ref": "#/definitions/dnsName"
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 65535
+                    },
+                    "messageTimeout": {
+                      "type": "string",
+                      "pattern": "^[1-9][0-9]*s$"
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "messageTimeout"
+                  ]
+                },
+                "upstream": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "$ref": "#/definitions/dnsName"
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 65535
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port"
+                  ]
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          }
+        },
+        "events": {
+          "description": "Optional Kafka fan-out pack (exec.events.kafka). Templates read this key from the chart fragment values-fragments/kafka.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kafka": {
+              "description": "Optional Kafka fan-out pack (exec.events.kafka). Templates read this key from the chart fragment values-fragments/kafka.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "image": {
+                  "type": "string",
+                  "pattern": "^$|^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"
+                },
+                "secretName": {
+                  "$ref": "#/definitions/optionalSecret"
+                },
+                "brokers": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 32,
+                  "items": {
+                    "$ref": "#/definitions/hostPort"
+                  }
+                },
+                "topicPrefix": {
+                  "type": "string",
+                  "pattern": "^[a-z]([a-z0-9.-]{0,126}[a-z0-9])?$"
+                },
+                "tls": {
+                  "type": "boolean"
+                },
+                "saslMechanism": {
+                  "type": "string",
+                  "pattern": "^(|PLAIN|SCRAM-SHA-256|SCRAM-SHA-512)$"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          },
+          "required": [
+            "kafka"
+          ]
+        }
+      }
+    },
+    "auditArchive": {
+      "description": "Audit archive and SIEM export (rendered into the platform-cx-values ConfigMap). Templates read this key from the chart fragment values-fragments/audit-archive.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schedule": {
+              "$ref": "#/definitions/cron"
+            },
+            "sweepSchedule": {
+              "$ref": "#/definitions/cron"
+            },
+            "verifySchedule": {
+              "$ref": "#/definitions/cron"
+            },
+            "segmentSweepSchedule": {
+              "$ref": "#/definitions/cron"
+            },
+            "verifyLookbackDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 400
+            },
+            "segmentSize": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "databaseUrlSecretFile": {
+              "$ref": "#/definitions/absolutePath"
+            }
+          }
+        },
+        "objectStore": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bucket": {
+              "$ref": "#/definitions/dnsName"
+            },
+            "serverSideEncryption": {
+              "enum": [
+                "AES256"
+              ]
+            }
+          }
+        },
+        "retention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "auditEventsDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "agentTrailDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "privilegedReadAlertDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "legalHoldBlocksDeletion": {
+              "type": "boolean"
+            }
+          }
+        },
+        "trail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxWindowDays": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxItems": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "siemExport": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "observeOnly": {
+              "const": true
+            },
+            "signature": {
+              "const": "hmac-sha256"
+            },
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "kinds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "https",
+                  "splunk_hec"
+                ]
+              }
+            },
+            "splunkSourcetype": {
+              "type": "string",
+              "minLength": 1
+            },
+            "allowedHosts": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/dnsName"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "kill": {
+      "description": "Kill switch (templates/kill-fallback.yaml). Templates read this key from the chart fragment values-fragments/kill.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "skewSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "valkeyKeyPrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signingKeySecretName": {
+          "$ref": "#/definitions/optionalSecret"
+        },
+        "signing": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "keyId": {
+              "type": "string"
+            },
+            "publicKeySecretName": {
+              "$ref": "#/definitions/optionalSecret"
+            }
+          }
+        },
+        "fallback": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "configMapName": {
+              "$ref": "#/definitions/dnsName"
+            },
+            "mountPath": {
+              "$ref": "#/definitions/absolutePath"
+            },
+            "snapshots": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "description": "tenant_id (UUIDv7) -> signed KillSnapshotV1 JSON string."
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "ratelimit": {
+      "description": "Edition rate limits (rendered into the platform-cx-values ConfigMap). Templates read this key from the chart fragment values-fragments/limits.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "counterStore": {
+          "const": "valkey"
+        },
+        "fixedWindow": {
+          "$ref": "#/definitions/duration"
+        },
+        "fairness": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "defaultWeight": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "editions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "quality-starter": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ingestPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "evalPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "gatewayPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "ingestPerMinute",
+                "evalPerMinute",
+                "gatewayPerMinute"
+              ]
+            },
+            "quality-standard": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ingestPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "evalPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "gatewayPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "ingestPerMinute",
+                "evalPerMinute",
+                "gatewayPerMinute"
+              ]
+            },
+            "control-starter": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ingestPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "evalPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "gatewayPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "ingestPerMinute",
+                "evalPerMinute",
+                "gatewayPerMinute"
+              ]
+            },
+            "quality-plus-control": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "ingestPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "evalPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "gatewayPerMinute": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "ingestPerMinute",
+                "evalPerMinute",
+                "gatewayPerMinute"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "objectStoreReplication": {
+      "description": "Object-store replication (advanced DR). Templates read this key from the chart fragment values-fragments/object-store-replication.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "sourceName": {
+          "$ref": "#/definitions/dnsLabel"
+        },
+        "replicaName": {
+          "$ref": "#/definitions/dnsLabel"
+        },
+        "replica": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "endpoint": {
+              "type": "string",
+              "pattern": "^https?://[^\\s]+$"
+            },
+            "bucket": {
+              "$ref": "#/definitions/dnsName"
+            },
+            "secretName": {
+              "$ref": "#/definitions/secret"
+            }
+          }
+        },
+        "schedule": {
+          "$ref": "#/definitions/cron"
+        },
+        "maxRpoSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quarterlyDrill": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "environments": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "staging",
+                  "prod-saas"
+                ]
+              }
+            },
+            "objectsPerPass": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "sdkAttach": {
+      "description": "SDK attach documentation marker (not read by any template). Templates read this key from the chart fragment values-fragments/sdk.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "toolExecutor": {
+      "description": "Webhook executor. Templates read this key from the chart fragment values-fragments/tool-executor.yaml through .Files.Get; an operator -f value under this key is schema-checked but does not change rendering (no precedence change; the fragment file is authoritative).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowedHosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/hostPort"
+          }
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "replayWindowSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "baseBackoffMillis": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxBackoffMillis": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "budgetSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "breaker": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "failureThreshold": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cooldownSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "credentialMint": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "stub"
+            },
+            "ttlSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 300
+            }
+          }
+        },
+        "caBundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/optionalSecret"
+            },
+            "mountPath": {
+              "$ref": "#/definitions/absolutePath"
+            }
+          }
+        },
+        "secretNames": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "executorUrl": {
+              "type": "string",
+              "minLength": 1
+            },
+            "signingKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quality": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}, "required": ["enabled"]},
+        "governance": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}, "required": ["enabled"]}
+      },
+      "required": ["quality", "governance"]
+    }
+  },
+  "required": ["topology", "kubeVersion", "controlApi", "ui", "postgres", "valkey", "objectStore", "ingress", "modules", "telemetry", "migrations", "outboxPublisher", "policy", "localCredentials", "temporal"],
+  "definitions": {
+    "digest": {"type": "string", "pattern": "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$"},
+    "secret": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "minLength": 1, "maxLength": 253},
+    "dnsLabel": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "minLength": 1, "maxLength": 63},
+    "dnsName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "minLength": 1, "maxLength": 253},
+    "optionalSecret": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 253},
+    "duration": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))+$"},
+    "cron": {"type": "string", "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$"},
+    "absolutePath": {"type": "string", "pattern": "^/[A-Za-z0-9._/-]*$"},
+    "hostPort": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*:[0-9]{1,5}$"},
+    "quantity": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|k|M|G|T|Ki|Mi|Gi|Ti)?$"},
+    "optionalStore": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/digest"}, "secretName": {"$ref": "#/definitions/secret"}, "externalHost": {"type": "string", "minLength": 1}, "sessionPrefix": {"type": "string"}}, "required": ["enabled", "image", "secretName", "externalHost"]}
+  },
+  "allOf": [
+    {"if": {"properties": {"topology": {"enum": ["local", "ci"]}}}, "then": {"properties": {"postgres": {"properties": {"enabled": {"const": true}}}, "valkey": {"properties": {"enabled": {"const": true}}}}}},
+    {"if": {"properties": {"topology": {"enum": ["hybrid-control", "hybrid-dp", "airgap"]}}}, "then": {"properties": {"postgres": {"properties": {"enabled": {"const": false}}}, "valkey": {"properties": {"enabled": {"const": false}}}}}},
+    {"if": {"properties": {"topology": {"not": {"enum": ["local", "ci"]}}}}, "then": {"properties": {"localCredentials": {"properties": {"enabled": {"const": false}}}}}},
+    {"if": {"properties": {"topology": {"const": "airgap"}}}, "then": {"properties": {"outboxPublisher": {"properties": {"enabled": {"const": false}}}, "migrations": {"properties": {"enabled": {"const": false}}}, "telemetry": {"properties": {"enabled": {"const": false}}}, "ingress": {"properties": {"enabled": {"const": false}}}, "scim": {"properties": {"ingress": {"properties": {"enabled": {"const": false}}}}}}}},
+    {"if": {"properties": {"topology": {"not": {"enum": ["local", "ci"]}}}}, "then": {"properties": {"temporal": {"properties": {"server": {"properties": {"enabled": {"const": false}}}}}}}},
+    {"if": {"properties": {"topology": {"const": "airgap"}}}, "then": {"properties": {"temporal": {"properties": {"enabled": {"const": false}}}}}},
+    {"if": {"properties": {"topology": {"not": {"const": "local"}}}}, "then": {"properties": {"controlApi": {"properties": {"mockAuth": {"const": false}, "modelGateway": {"properties": {"mock": {"const": false}}}}}}}},
+    {"if": {"properties": {"topology": {"not": {"enum": ["local", "ci"]}}}}, "then": {"properties": {"controlApi": {"properties": {"runtime": {"not": {"const": "noop"}}}}}}},
+    {"if": {"properties": {"controlApi": {"properties": {"modelGateway": {"properties": {"file": {"const": "demo"}}, "required": ["file"]}}, "required": ["modelGateway"]}}, "required": ["controlApi"]}, "then": {"properties": {"controlApi": {"properties": {"modelGateway": {"required": ["keySecretName"], "properties": {"keySecretName": {"minLength": 1}}}}}}}},
+    {"if": {"properties": {"topology": {"enum": ["staging", "prod-saas"]}}}, "then": {"properties": {"controlApi": {"properties": {"packsDefault": {"const": "disabled"}}}}}},
+    {"if": {"properties": {"topology": {"enum": ["prod-saas", "dedicated", "hybrid-control"]}}}, "then": {"properties": {"controlApi": {"properties": {"replicas": {"minimum": 2}, "autoscaling": {"properties": {"minReplicas": {"minimum": 2}}}}}}}},
+    {"if": {"properties": {"topology": {"enum": ["prod-saas", "dedicated", "hybrid-dp"]}}}, "then": {"properties": {"valkey": {"properties": {"enabled": {"const": false}, "tls": {"properties": {"enabled": {"const": true}, "caSecretName": {"minLength": 1}}}}}}}},
+    {"if": {"properties": {"topology": {"not": {"const": "local"}}}}, "then": {"properties": {"ui": {"properties": {"localTenantID": {"const": ""}, "localPrincipalID": {"const": ""}}}}}}
+  ]
+}

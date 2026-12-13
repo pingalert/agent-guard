@@ -1,0 +1,1 @@
+We are not accepting pull requests yet, so this one will likely be closed without review. Please open an issue instead; see [CONTRIBUTING.md](../CONTRIBUTING.md). We expect to accept pull requests later.

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: tool-gw
+description: Tool Gateway v0, the extractable deny-by-default gateway for registered tools
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0 <1.38.0"
+annotations:
+  agentguard.pingalert.io/pack: agp.tools

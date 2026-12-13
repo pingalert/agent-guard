@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.shadow.item.quarantined.json",
+  "title": "agp.shadow.item.quarantined",
+  "description": "A discovered item was quarantined.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.shadow.item.quarantined"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "reason",
+        "kind",
+        "source_feed",
+        "item_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Kind of the subject."
+        },
+        "source_feed": {
+          "type": "string",
+          "description": "Feed the item came from."
+        },
+        "item_sha256": {
+          "type": "string",
+          "description": "Digest of the item."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777751",
+      "source": "urn:pingalert:agentguard:agp:shadow",
+      "type": "agp.shadow.item.quarantined",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "reason": "malformed",
+        "kind": "agent",
+        "source_feed": "feed-1",
+        "item_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

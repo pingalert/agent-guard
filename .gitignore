@@ -1,0 +1,16 @@
+.DS_Store
+*.swp
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+deploy/local/oidc-mock/login.generated.html
+__pycache__/
+*.py[cod]
+# The source-built MinIO archive that scripts/local_compose.py build-minio writes (AGPLv3; never committed).
+deploy/local/generated/
+# The record of the local smoke run (scripts/smoke_local.sh), replaced on every run.
+/.local/
+# The root pnpm install directory.
+/node_modules/

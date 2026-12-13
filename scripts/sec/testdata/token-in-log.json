@@ -1,0 +1,9 @@
+[
+  "2026-09-29T00:00:00Z INFO request handled tenant_id=t_01FAKE method=POST path=/v1/datasets status=201 latency_ms=42",
+  "2026-09-29T00:00:01Z ERROR upstream call failed provider=modelgw Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmYWtlLXVzZXIiLCJleGFtcGxlIjp0cnVlfQ.FAKESIGNATUREDONOTUSE1234567890abcdef",
+  "2026-09-29T00:00:02Z INFO retrying with rotated key api_key=sk-FAKEEXAMPLEDONOTUSE1234567890AB",
+  "2026-09-29T00:00:03Z DEBUG webhook secret loaded from env AWS_SECRET_ACCESS_KEY=FAKEwJalrXUtnFEMIFAKEKEYEXAMPLEAB",
+  "2026-09-29T00:00:04Z INFO github release check token=ghp_FAKEEXAMPLEDONOTUSE1234567890abcdEF",
+  "2026-09-29T00:00:05Z ERROR failed to load key\n-----BEGIN RSA PRIVATE KEY-----\nFAKEEXAMPLEKEYMATERIALDONOTUSEFAKEEXAMPLEKEYMATERIAL\n-----END RSA PRIVATE KEY-----",
+  "2026-09-29T00:00:06Z INFO callback configured target=https://svc-example:hunter2FAKEEXAMPLE@example.com/callback"
+]

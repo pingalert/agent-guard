@@ -1,0 +1,453 @@
+# Fragment owned by (HITL tool approval; HITL is not maker-checker).
+# Not written into api/openapi/platform-v1.yaml by this change: it is composed by the P4
+# composer owner (scripts/openapi/compose_p4_platform_v1.py) at merge with
+# the follow-on --check-only verify. Inline block-style schemas only; components.schemas
+# stays proto-backed.
+#
+# An ApprovalRequest covers exactly one Tool Gateway invoke the risk gate refused with 412
+# FAILED_PRECONDITION hitl_required (risk_map.rego approve band). Only the refused
+# principal may file it, with the refused invocation unchanged. No handler waits on a
+# human: create starts the Temporal HITLApprovalWorkflow and returns 201 pending; approve
+# and deny commit the decision and signal the wait. On approve the workflow mints one
+# short-lived one-shot capability token bound to the exact call (tenant, principal,
+# action, capability, tool version, resource, environment, canonical arguments) and
+# resumes the call at the Tool Gateway, which stays the sole side-effect owner and
+# consumes the token atomically (a reused token is 403 and never executes). Deny emits the
+# policy.denied CloudEvent in the same transaction and executes nothing. With no decision
+# before expires_at the request expires; it is never implicitly approved. The requester
+# can never decide its own request (403). Decisions are terminal (412 afterwards).
+# adds GET /v1/approvals/{id}/arguments (server-redacted arguments) and rejects
+# a secret-shaped capability or resource.type at create (400, nothing written).
+# With agp.identity or exec.temporal off every path is an indistinguishable 404, as is a
+# request of another tenant. Mutations are idempotent per trusted idempotency key: a
+# replay returns the original, the same key for a different request is 409. Unknown
+# fields (for example a maker-checker change) are 400.
+paths:
+  /v1/approvals:
+    get:
+      operationId: getApprovals
+      security:
+        - sessionCookie: []
+      summary: HITL inbox - list the tenant's approval requests, oldest first (agp.identity + exec.temporal; agent.manage)
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, denied, expired]
+      responses:
+        '200':
+          description: Approval requests (never arguments, envelopes or token material)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &hitlView
+                      type: object
+                      required: [id, tenant_id, kind, agent_run_id, capability, tool_version, resource, environment, args_ref, args_sha256, risk_score, risk_breakdown, state, requester_principal_id, decider_principal_id, created_at, expires_at, decided_at, token_state, resume_state, resumed_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        kind:
+                          type: string
+                          enum: [tool_invoke]
+                          description: HITL authorizes a single tool invoke; it is never a maker-checker change
+                        agent_run_id:
+                          type: string
+                          format: uuid
+                        capability:
+                          type: string
+                          pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                        tool_version:
+                          type: integer
+                          minimum: 1
+                        resource:
+                          type: object
+                          required: [type, id]
+                          properties:
+                            type:
+                              type: string
+                            id:
+                              type: string
+                              format: uuid
+                        environment:
+                          type: string
+                          enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp]
+                        args_ref:
+                          type: string
+                          description: Tenant-prefixed ObjectStore key of the stored invocation (content is never returned)
+                        args_sha256:
+                          type: string
+                          pattern: '^[0-9a-f]{64}$'
+                          description: SHA-256 of the canonical arguments the capability token binds
+                        risk_score:
+                          type: integer
+                          minimum: 0
+                          maximum: 100
+                          description: >-
+                            Never an authorization input (the gateway recomputes risk on resume). Filed by a
+                            person it is a requester-reported display value. Filed by an agent it is the
+                            platform's own recomputed score for the call (the filed value must not be below
+                            it, or create is 400 risk_score_understated), and the breakdown is the platform's
+                            too
+                        risk_breakdown:
+                          type: array
+                          maxItems: 16
+                          items: &hitlFactor
+                            type: object
+                            required: [factor, points]
+                            properties:
+                              factor:
+                                type: string
+                                pattern: '^[a-z][a-z0-9_]{0,31}$'
+                              points:
+                                type: integer
+                                minimum: -100
+                                maximum: 100
+                        state:
+                          type: string
+                          enum: [pending, approved, denied, expired]
+                        requester_principal_id:
+                          type: string
+                          format: uuid
+                        decider_principal_id:
+                          type: [string, 'null']
+                          format: uuid
+                        created_at:
+                          type: string
+                          format: date-time
+                        expires_at:
+                          type: string
+                          format: date-time
+                        decided_at:
+                          type: [string, 'null']
+                          format: date-time
+                        token_state:
+                          type: string
+                          enum: [none, issued, consumed, revoked]
+                          description: One-shot capability token lifecycle; the token itself is never returned or stored
+                        resume_state:
+                          type: string
+                          enum: [waiting, resumed, failed]
+                        resumed_at:
+                          type: [string, 'null']
+                          format: date-time
+        '400': &hitlInvalid
+          description: >-
+            Unknown query parameter or field, malformed or missing field, unsafe idempotency key, or (create) a
+            secret-shaped capability or resource.type; or (create, by an agent) a risk_score below the one the
+            platform recomputes for the filed call: message and details reason=risk_score_understated, nothing is written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &hitlUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &hitlForbidden
+          description: Caller lacks agent.manage, files a request for another principal's call, or decides its own request (separation of duties)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &hitlNotFound
+          description: agp.identity or exec.temporal off, or the request is unknown or belongs to another tenant (indistinguishable)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &hitlUnavailable
+          description: A dependency (database, object store or Temporal) is unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    post:
+      operationId: postApprovals
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: File an ApprovalRequest for one refused Tool Gateway invoke and start its Temporal wait (agp.identity + exec.temporal; agent.manage); returns without waiting for a decision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invocation, risk_score, risk_breakdown]
+              description: Unknown fields (for example a maker-checker change) are 400
+              properties:
+                invocation:
+                  type: object
+                  required: [envelope, tool_version, arguments]
+                  description: The refused POST /v1/tool-gateway/invoke body; the envelope principal must be the caller and must carry the agent_run_id label
+                  properties:
+                    envelope:
+                      $ref: '#/components/schemas/ActionEnvelopeV1'
+                    tool_version:
+                      type: integer
+                      minimum: 1
+                    arguments:
+                      type: object
+                    dry_run:
+                      type: boolean
+                      enum: [false]
+                risk_score:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                risk_breakdown:
+                  type: array
+                  maxItems: 16
+                  items: *hitlFactor
+      responses:
+        '201':
+          description: Request pending (or the original on an idempotent replay); audit row and agp.approval.requested event written in the same transaction
+          content: {application/json: {schema: *hitlView}}
+        '400': *hitlInvalid
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404': *hitlNotFound
+        '412':
+          description: The agent run the envelope names has no row for this tenant, or the row is another tenant's (message and details reason=run_not_found); nothing is written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': &hitlConflict
+          description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *hitlUnavailable
+  /v1/approvals/{id}:
+    get:
+      operationId: getApprovalsById
+      security:
+        - sessionCookie: []
+      summary: Read one approval request (agp.identity + exec.temporal; agent.manage)
+      parameters:
+        - &hitlID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The approval request
+          content: {application/json: {schema: *hitlView}}
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404': *hitlNotFound
+        '503': *hitlUnavailable
+  /v1/approvals/{id}/arguments:
+    get:
+      operationId: getApprovalsByIdArguments
+      security:
+        - sessionCookie: []
+      summary: Read the stored arguments of one approval's refused call, redacted server-side with the Tool Gateway secret-scan.v1 rules, or withheld (agp.identity + exec.temporal; agent.manage; any approval state)
+      description: >-
+        The server loads the stored invocation, checks it still matches the request
+        (tool version, arguments digest, envelope tenant, principal, capability, environment and
+        resource; otherwise 412 arguments_integrity_failed with no content), then withholds it when
+        any classification label is not a canonical level (classification_unknown), the highest is
+        confidential or above (classification_withheld), or the envelope is labeled PII
+        (pii_withheld). Otherwise the arguments pass the Tool Gateway's model-visible sanitizer:
+        one JSON document of at most 1 MiB, values under credential-named keys replaced, every
+        scanner finding in keys and string values replaced, and a residual scan of the result that
+        withholds it on any finding (unsafe_output). "No secret value" is bounded by the
+        secret-scan.v1 rules and the credential-key rule. The response never carries the envelope,
+        dry_run, token material, the object key or any finding offset. No query parameter is
+        accepted. The read writes no row, audit record or event. Cache-Control is no-store.
+      parameters:
+        - *hitlID
+      responses:
+        '200':
+          description: Redacted or withheld arguments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, approval_id, args_sha256, state, arguments, withheld_reason, redaction]
+                properties:
+                  schema_version:
+                    type: string
+                    enum: [approval-arguments.v1]
+                  approval_id:
+                    type: string
+                    format: uuid
+                  args_sha256:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                    description: The digest the one-shot capability token binds (equals the request's args_sha256)
+                  state:
+                    type: string
+                    enum: [redacted, withheld]
+                    description: redacted means the redaction pipeline ran and passed, even with nothing replaced
+                  arguments:
+                    type: [object, 'null']
+                    description: The redacted arguments; non-null if and only if state is redacted
+                  withheld_reason:
+                    type: [string, 'null']
+                    enum: [classification_withheld, classification_unknown, pii_withheld, unsafe_output, null]
+                  redaction:
+                    type: object
+                    required: [rules_version, redacted_count]
+                    properties:
+                      rules_version:
+                        type: string
+                        enum: [secret-scan.v1]
+                      redacted_count:
+                        type: integer
+                        minimum: 0
+        '400':
+          description: Any query parameter
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404': *hitlNotFound
+        '412':
+          description: FAILED_PRECONDITION arguments_integrity_failed - the stored invocation no longer matches the request; no content
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: The database or object store is unavailable, or the object belongs to another tenant; no content
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/approvals/{id}/result:
+    get:
+      operationId: getApprovalsByIdResult
+      security:
+        - sessionCookie: []
+      summary: Read the output of an approved call after it was resumed at the Tool Gateway (agp.identity + exec.temporal; agent.manage, or the agent that filed the request)
+      description: >-
+        On a 200 from the resumed call the gateway's response output, already sanitized and
+        secret-scanned by the gateway, is stored next to the stored invocation as one approval-result.v1
+        document (output at most 256 KiB, response body read up to 1 MiB; above either cap, or for a 200
+        body that is not the gateway's response shape, the document is stored withheld with reason
+        too_large or invalid_response). This route returns it. The requester sees the output; an
+        agent.manage holder who is not the requester is subject to the withhold gate of the arguments
+        view (confidential or above, or PII-labeled, is withheld with that reason). An agent sees only
+        its own requests (another request is 404). No query parameter is accepted (400). The read
+        writes nothing; Cache-Control is no-store. 404 until the call was resumed. When there will never
+        be a result the answer is a typed 409 whose message and details carry reason=resume_failed,
+        approval_denied, approval_expired or result_unavailable (the stored object is absent or does
+        not match this approval).
+      parameters:
+        - *hitlID
+      responses:
+        '200':
+          description: The stored result, available or withheld
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, approval_id, state, output, withheld_reason, output_sha256, redactions, resumed_at]
+                properties:
+                  schema_version:
+                    type: string
+                    enum: [approval-result.v1]
+                  approval_id:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum: [available, withheld]
+                  output:
+                    description: The gateway's output as one JSON value; non-null if and only if state is available
+                  withheld_reason:
+                    type: [string, 'null']
+                    enum: [too_large, invalid_response, classification_unknown, classification_withheld, pii_withheld, null]
+                  output_sha256:
+                    type: string
+                    description: SHA-256 (hex) of the output bytes as the gateway returned them; empty when the output was never read whole
+                  redactions:
+                    type: integer
+                    minimum: 0
+                    description: Replacements the gateway made in the output
+                  resumed_at:
+                    type: [string, 'null']
+                    format: date-time
+        '400':
+          description: Any query parameter
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404':
+          description: agp.identity or exec.temporal off, the request is unknown, another tenant's, or (for an agent) not its own, or the call has not been resumed yet
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: There is no result and there will not be one; details carry reason=resume_failed, approval_denied, approval_expired or result_unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: The database or object store is unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/approvals/{id}/approve:
+    post:
+      operationId: postApprovalsByIdApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Approve a pending request (pending -> approved) and signal its wait, which resumes the call once at the Tool Gateway (agent.manage; never the requester)
+      parameters:
+        - *hitlID
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: >-
+                    Optional free-text reason for the decision: at most 500 characters, no
+                    control characters. It is recorded as decision_reason on the audit row and is
+                    part of the idempotent request, so a replay with another reason is 409.
+                    An empty body or {} records none; any other field is 400
+      responses:
+        '200':
+          description: Approved (resume_state is still waiting; the workflow resumes asynchronously); audit row and agp.approval.approved event in the same transaction
+          content: {application/json: {schema: *hitlView}}
+        '400': *hitlInvalid
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404': *hitlNotFound
+        '409':
+          description: >-
+            Idempotency key already used for a different request; or, with details reason=run_ended,
+            the agent run of the request has ended (cancelled, failed or orphaned): nothing is
+            approved, the request moves to expired and the held call is never executed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412': &hitlPrecondition
+          description: FAILED_PRECONDITION - the request is already decided or expired
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *hitlUnavailable
+  /v1/approvals/{id}/deny:
+    post:
+      operationId: postApprovalsByIdDeny
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Deny a pending request (pending -> denied); emits policy.denied (subject agent run; capability and redacted reason) in the same transaction and executes nothing (agent.manage; never the requester)
+      parameters:
+        - *hitlID
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: >-
+                    Optional free-text reason for the decision: at most 500 characters, no
+                    control characters. It is recorded as decision_reason on the audit row and is
+                    part of the idempotent request, so a replay with another reason is 409.
+                    An empty body or {} records none; any other field is 400
+      responses:
+        '200':
+          description: Denied
+          content: {application/json: {schema: *hitlView}}
+        '400': *hitlInvalid
+        '401': *hitlUnauthenticated
+        '403': *hitlForbidden
+        '404': *hitlNotFound
+        '409': *hitlConflict
+        '412': *hitlPrecondition
+        '503': *hitlUnavailable

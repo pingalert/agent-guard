@@ -1,0 +1,28 @@
+{
+  "namespaces": ["hybrid-control", "hybrid-dp"],
+  "workloads": {
+    "hybrid-control": ["deployment/control-api", "deployment/ui"],
+    "hybrid-dp": ["deployment/tool-gw", "deployment/context-fw", "deployment/hybrid-workers"]
+  },
+  "chart_rendered_secrets": {
+    "hybrid-dp": ["hybrid-mtls-ca", "hybrid-dp-client-cert"]
+  },
+  "operator_provisioned_secrets": {
+    "hybrid-control": [
+      {"name": "hybrid-mtls-ca", "keys": ["ca.crt"]},
+      {"name": "hybrid-control-server-cert", "keys": ["tls.crt", "tls.key"]}
+    ],
+    "hybrid-dp": [
+      {"name": "tool-gw-database", "keys": ["database-url"]},
+      {"name": "policy-bundle-verify-keys", "keys": ["cosign.pub"], "material": "p256-public-key"},
+      {"name": "kill-snapshot-verify-key", "keys": ["kill.pub"], "material": "p256-public-key"},
+      {"name": "valkey-credentials", "keys": ["password"], "material": "random"}
+    ]
+  },
+  "operator_provisioned_configmaps": {
+    "hybrid-dp": [
+      {"name": "platform-authz", "keys": ["authz.rego"]}
+    ]
+  },
+  "placeholder_registry": "registry.example.invalid/"
+}

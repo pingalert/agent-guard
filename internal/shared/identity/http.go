@@ -1,0 +1,186 @@
+package identity
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sort"
+	"time"
+)
+
+const (
+	sessionCookie = "ag_session"
+	csrfCookie    = "ag_csrf"
+)
+
+func NewHandler(cfg Config, deps Deps) http.Handler {
+	if cfg.IdleTTL <= 0 {
+		cfg.IdleTTL = 15 * time.Minute
+	}
+	if cfg.AbsoluteTTL <= 0 {
+		cfg.AbsoluteTTL = 8 * time.Hour
+	}
+	if cfg.StateTTL <= 0 {
+		cfg.StateTTL = 10 * time.Minute
+	}
+	if cfg.IssuerName == "" {
+		cfg.IssuerName = "local"
+	}
+	svc := &service{cfg: cfg, deps: deps}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /auth/login", svc.login)
+	mux.HandleFunc("GET /auth/callback", svc.callback)
+	mux.HandleFunc("POST /auth/callback", svc.callback)
+	mux.HandleFunc("POST /auth/logout", svc.logoutHTTP)
+	mux.HandleFunc("GET /auth/session", svc.sessionHTTP)
+	return mux
+}
+
+func (s *service) login(w http.ResponseWriter, r *http.Request) {
+	location, err := s.begin(r.Context(), r.URL.Query().Get("protocol"))
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	http.Redirect(w, r, location, http.StatusFound) // #nosec G710 -- location is the configured IdP endpoint (OIDC discovery is same-origin-checked against the configured issuer; SAML SSOURL is config); protocol only selects oidc|saml; see TestLoginRedirectsOnlyToConfiguredIdP
+}
+
+func (s *service) callback(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	discardTenant(r)
+	sessionID := ""
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		sessionID = cookie.Value
+	}
+	state := first(r.URL.Query().Get("state"), r.Form.Get("state"), r.Form.Get("RelayState"))
+	session, err := s.complete(r.Context(), callbackInput{
+		Code: first(r.URL.Query().Get("code"), r.Form.Get("code")), State: state,
+		SAMLResponse: r.Form.Get("SAMLResponse"), RelayState: r.Form.Get("RelayState"), SessionID: sessionID,
+	})
+	if err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	setCookies(w, session, int(s.cfg.AbsoluteTTL.Seconds()))
+	http.Redirect(w, r, s.cfg.PublicBase()+"/", http.StatusFound)
+}
+
+func (s *service) logoutHTTP(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(sessionCookie)
+	id := ""
+	if err == nil {
+		id = cookie.Value
+	}
+	if err := s.logout(r.Context(), id, r.Header.Get("X-CSRF-Token"), r.Header.Get("Idempotency-Key")); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	clearCookie(w, sessionCookie)
+	clearCookie(w, csrfCookie)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *service) sessionHTTP(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		writeAuthError(w, ErrUnauthenticated)
+		return
+	}
+	session, err := s.current(r.Context(), cookie.Value)
+	if err != nil {
+		writeAuthError(w, ErrUnauthenticated)
+		return
+	}
+	if s.cfg.Admit != nil {
+		if err := s.cfg.Admit(r.Context(), session); err != nil {
+			if errors.Is(err, ErrUnavailable) {
+				writeAuthError(w, ErrUnavailable)
+				return
+			}
+			clearCookie(w, sessionCookie)
+			clearCookie(w, csrfCookie)
+			writeAuthError(w, ErrUnauthenticated)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	role := ""
+	if s.cfg.RoleOf != nil {
+		if resolved, ok := s.cfg.RoleOf(session.Groups); ok {
+			role = resolved
+		}
+	}
+	capabilities := []string{}
+	if role != "" && s.cfg.CapabilitiesOf != nil {
+		capabilities = append(capabilities, s.cfg.CapabilitiesOf(role)...)
+		sort.Strings(capabilities)
+	}
+	body := map[string]any{
+		"tenant_id": session.TenantID, "principal_id": session.PrincipalID, "role": role, "display_name": session.DisplayName,
+		"capabilities": capabilities,
+	}
+	if s.cfg.TenantName != nil {
+		if name := s.cfg.TenantName(r.Context(), session.TenantID); name != "" {
+			body["tenant_name"] = name
+		}
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func discardTenant(r *http.Request) {
+	if r.Body != nil && r.Header.Get("Content-Type") == "application/json" {
+		var body struct {
+			TenantID string `json:"tenant_id"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		_ = json.Unmarshal(raw, &body)
+		_ = body.TenantID
+	}
+	_ = r.Form.Get("tenant_id")
+	_ = r.URL.Query().Get("tenant_id")
+}
+
+func setCookies(w http.ResponseWriter, session Session, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: session.ID, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: csrfCookie, Value: session.CSRF, Path: "/", MaxAge: maxAge, Secure: true, SameSite: http.SameSiteLaxMode})
+}
+
+func clearCookie(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: name == sessionCookie, SameSite: http.SameSiteLaxMode})
+}
+
+func writeAuthError(w http.ResponseWriter, err error) {
+	status := http.StatusUnauthorized
+	code := "ERROR_CODE_V1_UNAUTHENTICATED"
+	message := "authentication required"
+	switch {
+	case errors.Is(err, ErrForbidden):
+		status = http.StatusForbidden
+		code = "ERROR_CODE_V1_PERMISSION_DENIED"
+		message = "csrf required"
+	case errors.Is(err, ErrUnavailable):
+		status = http.StatusServiceUnavailable
+		code = "ERROR_CODE_V1_UNAVAILABLE"
+		message = "identity provider unavailable"
+	}
+	id, idErr := newUUIDv7(time.Now().UTC())
+	if idErr != nil {
+		http.Error(w, "authentication required", status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message, "request_id": id})
+}
+
+func first(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}

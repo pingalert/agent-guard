@@ -1,0 +1,177 @@
+# Tool Gateway v0 (agp.tools). Served by the extractable cmd/tool-gw process,
+# not the control API. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_p3_platform_v1.py (owned by). Inline block-style
+# schemas only; the envelope and errors reference the proto-backed components.
+paths:
+  /v1/tool-gateway/invoke:
+    post:
+      operationId: postToolGatewayInvoke
+      security:
+        - agentJwtSvid: []
+      summary: Invoke a registered tool through the deny-by-default Tool Gateway (agp.tools)
+      parameters:
+        - name: X-Ent-Run-Token
+          in: header
+          required: false
+          description: >
+            The run token control-api answered when the agent started its own run (run_token). The
+            gateway verifies it against the run-token keyring and binds it to the caller's SVID; its run and
+            version then are the call's (a label naming another run or version is denied
+            run_token_label_mismatch, a missing one is set from the token). Keep sending the agent_run_id and
+            agent_version_id labels with the token: a call resumed after a human approval carries no token and
+            is decided by its labels. An agent call without a token is denied run_token_required where the
+            gateway requires it (TOOLGW_REQUIRE_RUN_TOKEN); otherwise the labels decide as before. Every refusal
+            is 403. Past run_token_expires_at the call is denied run_token_expired: start a new run.
+          schema:
+            type: string
+            maxLength: 4096
+      description: >
+        Order is fixed: authenticate the caller and parse the ActionEnvelopeV1 (tenant and
+        principal come from verified identity only); resolve the capability (the envelope
+        capability is the dotted tool name, tool_version pins the immutable ToolVersion)
+        under tenant RLS and validate arguments against its JSON schema; apply the
+        per-tenant gateway quota; ask OPA (platform authz bundle) and proceed only on
+        allow, with the risk level raised to at least the registry base_risk; then the
+        kill poller, the observe gate and a pre-execute audit row; then execute. A dry run
+        always runs on the in-process stub and never reaches an external system. The
+        executor output is sanitized and secret-scanned before it becomes model-visible.
+        Missing policy, require_approval, an unknown outcome and every evaluator or hook
+        error deny before any side effect. Each decision writes a redacted audit row
+        (agp.tool.invoke); an executed live call also writes agp.tool.execute and emits
+        the agp.tool.invoked PlatformCloudEventV1 in the same transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              # Closed body (unknown fields are 400). unevaluatedProperties keeps the first
+              # additionalProperties occurrence with the proto-backed components.
+              unevaluatedProperties: false
+              required: [envelope, tool_version, arguments]
+              properties:
+                envelope: {$ref: '#/components/schemas/ActionEnvelopeV1'}
+                tool_version:
+                  type: integer
+                  minimum: 1
+                  description: Ordinal of the immutable ToolVersion to execute
+                arguments:
+                  type: object
+                  description: Tool arguments, validated against the pinned ToolVersion json_schema; never echoed in errors or audit
+                dry_run:
+                  type: boolean
+                  default: false
+                  description: Run on the in-process stub only; policy still decides first
+            example:
+              envelope:
+                version: '1'
+                action_id: 01999999-0000-7000-8000-0000000000c1
+                tenant_id: 01999999-0000-7000-8000-000000000001
+                principal: {id: 01999999-0000-7000-8000-0000000000aa, type: PRINCIPAL_TYPE_V1_USER}
+                delegation_chain: []
+                purpose: support.triage
+                capability: dataset.read
+                resource: {type: dataset, id: 01999999-0000-7000-8000-0000000000d1}
+                environment: staging
+                classification: [internal]
+                labels: {team: support}
+                risk: {level: RISK_LEVEL_V1_LOW, score: 10}
+                policy: {bundle_id: platform-authz, version: platform-authz-v1, digest: 'sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6'}
+                trace: {trace_id: 0123456789abcdef0123456789abcdef, span_id: 0123456789abcdef}
+                occurred_at: '2026-09-29T12:00:00Z'
+                idempotency_key: dry-run-1
+              tool_version: 1
+              arguments: {dataset: support-tickets, limit: 3}
+              dry_run: true
+      responses:
+        '200':
+          description: Allowed and executed (or dry-run); output is the sanitized, model-visible result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, action_id, capability, tool_version, dry_run, decision, output, redactions]
+                properties:
+                  request_id:
+                    type: string
+                    format: uuid
+                  action_id:
+                    type: string
+                    format: uuid
+                  capability:
+                    type: string
+                    maxLength: 128
+                    pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                  tool_version:
+                    type: integer
+                    minimum: 1
+                  dry_run:
+                    type: boolean
+                  decision:
+                    type: string
+                    enum: [allow]
+                  output:
+                    description: Executor result after credential-key redaction, SecretProvider value scrubbing and SecretScanner redaction
+                  redactions:
+                    type: integer
+                    minimum: 0
+        '400':
+          description: Missing or invalid envelope field, missing tool_version or arguments, unknown body field, or arguments that fail the ToolVersion schema
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_INVALID_ARGUMENT, message: invalid request, request_id: 01999999-0000-7000-8000-0000000000b1, details: []}
+        '401':
+          description: Missing or unverifiable caller identity
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: >
+            Denied before any side effect: no registered capability or version in the
+            caller's tenant, environment outside the ToolVersion environments, principal
+            mismatch, policy deny or require_approval, kill switch, or observe-gate veto
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_PERMISSION_DENIED, message: permission denied, request_id: 01999999-0000-7000-8000-0000000000b1, details: []}
+        '404':
+          description: Envelope names another tenant, or agp.tools is off; indistinguishable from any missing resource
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: >
+            tool_definition_changed (code FAILED_PRECONDITION, message "tool definition changed"): the
+            tool version pins an upstream MCP server's definition and the server listed another one; the version is
+            quarantined and every later call of it is refused the same way until a new version re-pins the
+            definition. tool_definition_pending_approval (code FAILED_PRECONDITION, message "tool definition
+            pending approval"): the tool version pins an upstream MCP server's definition and is pending_classification;
+            nothing is sent to the server until a change-approver approves the version's tool_classification change
+            request. Otherwise (code ALREADY_EXISTS): the envelope idempotency key is already reserved by a live call (the pre-execute
+            allowed audit row, committed before execution), whether that call completed,
+            failed, had its output withheld or is still running; the call is never repeated
+            and a new idempotency key is required
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: >
+            A precondition the caller can act on, as ErrorV1 FAILED_PRECONDITION with
+            key=value details split on the first '='. The approval gates (hitl_required,
+            step_up_required, delegation_depth_exceeded) carry reason=<reason> and, for
+            hitl_required, risk_score and risk_breakdown. Steer (message steered): the
+            policy answered steer with an approved alternative tool the caller is entitled
+            to in this environment; details are reason=steer, tool=<capability>,
+            steer_reason=<text> (omitted when the policy gave none; at most 256 characters)
+            and args_json=<compact JSON object of replacement arguments> (omitted when the
+            policy named none), in that order. The original tool was not invoked and the
+            decision is recorded (outcome steered). Invoke the alternative through the
+            gateway, where it is decided afresh. A steer to a tool the caller is not entitled
+            to, or whose tool, reason or arguments contain a sensitive word or credential
+            shape, is a 403.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: steered, request_id: 01999999-0000-7000-8000-0000000000b1, details: [reason=steer, tool=crm.export_summary, steer_reason=Export the summary instead., 'args_json={"limit":100}']}
+        '429': {$ref: '#/components/responses/RateLimitedV1'}
+        '503':
+          description: >
+            Retryable dependency failure, failing closed: registry, audit, policy store,
+            rate-limit store, kill/observe hook, no live executor registered, executor
+            failure, or output the sanitizer could not prove secret-free
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

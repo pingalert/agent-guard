@@ -1,0 +1,441 @@
+# tenant event subscriptions, their delivery log and replay, and
+# the continuous OCSF audit stream of an ocsf subscription, and its vendor sinks
+# (sentinel, secops).
+# Composed into api/openapi/platform-v1.yaml by scripts/openapi/compose_cx_platform_v1.py. Inline block-style
+# schemas only; anchors are cxEventSub-prefixed. Backed by internal/modules/governance/eventsub; outbox-publisher
+# delivers.
+paths:
+  /v1/event-subscriptions:
+    post:
+      operationId: postEventSubscriptions
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Subscribe an https endpoint to the tenant's events (entitlement.manage; Idempotency-Key replay returns the same subscription)
+      description: >-
+        Stores a subscription in the caller's tenant; nothing is sent and no network call is made. The
+        endpoint must be https with no query, fragment, @, userinfo or credential-shaped text, at most 2048
+        bytes, a public host whose host:port is on the operator's allow-list
+        (CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS); private, loopback, link-local and metadata targets
+        are refused. A public name that resolves to a private address is refused only at delivery. An
+        endpoint must not carry a credential (a capability URL is refused); the receiver authenticates
+        deliveries by their HMAC signature, and the endpoint is not a secret: tenant admins and auditors can
+        read it. secret_ref is a plain name; the stored reference is
+        tenants/{tenant_id}/event-subscriptions/{name} in the operator's secret store, never a secret value.
+        event_types are 1 to 32 distinct outbox event types (agp.* or platform.*, two to six dot-separated
+        lowercase segments after the prefix). format is cloudevents (the default), ocsf, sentinel or secops: an ocsf subscription
+        names exactly platform.audit.recorded and receives the tenant's audit chain from its creation on as
+        signed batches of OCSF records (GET /v1/event-subscriptions/{id}/stream); platform.audit.recorded is
+        accepted with ocsf, sentinel or secops only, and those formats with nothing else. format sentinel (Microsoft Sentinel, Azure Monitor
+        Logs Ingestion API) and secops (Google Security Operations, UDM events) are audit streams like ocsf,
+        sent to the vendor's ingestion API instead of a signed endpoint: they name platform.audit.recorded
+        alone, the endpoint is the ingestion origin (https://host, no path), and secret_ref names the tenant's
+        credential document for the vendor's OAuth2 token endpoint, which must also be on the operator's
+        allow-list. A tenant has at
+        most 20 active subscriptions. The audit row and event carry the types, the format and SHA-256 digests,
+        never the endpoint or the secret reference.
+      parameters:
+        - &cxEventSubIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event_types, endpoint, secret_ref]
+              properties:
+                event_types:
+                  type: array
+                  minItems: 1
+                  maxItems: 32
+                  uniqueItems: true
+                  items:
+                    type: string
+                endpoint:
+                  type: string
+                  maxLength: 2048
+                secret_ref:
+                  type: string
+                  description: A plain lowercase name, at most 63 characters, stored under the tenant's namespace
+                format:
+                  type: string
+                  enum: [cloudevents, ocsf, sentinel, secops]
+                  default: cloudevents
+      responses:
+        '201':
+          description: The subscription (on replay, in its current state)
+          content:
+            application/json:
+              schema: &cxEventSubscription
+                type: object
+                required: [id, event_types, endpoint, secret_ref, format, state, created_by, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  event_types:
+                    type: array
+                    items:
+                      type: string
+                  endpoint:
+                    type: string
+                  secret_ref:
+                    type: string
+                    description: The full secret-store name, tenants/{tenant_id}/event-subscriptions/{name}
+                  format:
+                    type: string
+                    enum: [cloudevents, ocsf, sentinel, secops]
+                  state:
+                    type: string
+                    enum: [active, deleted]
+                  created_by:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  deleted_at:
+                    type: string
+                    format: date-time
+                    description: Present only once deleted
+        '400': &cxEventSubInvalid
+          description: Invalid body, field, query string or Idempotency-Key; an endpoint refused by the allow-list rules carries the detail endpoint_not_allowed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxEventSubUnauthenticated
+          description: Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxEventSubForbidden
+          description: Caller lacks the capability (entitlement.manage to write; entitlement.manage or audit.read to read)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with a different body or operation
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: The tenant already has 20 active subscriptions
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxEventSubUnavailable
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getEventSubscriptions
+      security:
+        - sessionCookie: []
+      summary: List the tenant's active event subscriptions, oldest first (entitlement.manage or audit.read)
+      responses:
+        '200':
+          description: The active subscriptions (at most 20)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: *cxEventSubscription
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '503': *cxEventSubUnavailable
+  /v1/event-subscriptions/{id}:
+    get:
+      operationId: getEventSubscriptionsById
+      security:
+        - sessionCookie: []
+      summary: Read one subscription of the tenant, active or deleted (entitlement.manage or audit.read)
+      parameters:
+        - &cxEventSubID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The subscription
+          content:
+            application/json:
+              schema: *cxEventSubscription
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404': &cxEventSubNotFound
+          description: Unknown id, or another tenant's
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxEventSubUnavailable
+    delete:
+      operationId: deleteEventSubscriptionsById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Delete an active subscription (entitlement.manage); the row is kept as deleted, and a replay of the Idempotency-Key is 204
+      parameters:
+        - *cxEventSubID
+        - *cxEventSubIdempotency
+      responses:
+        '204':
+          description: Deleted
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404':
+          description: Unknown, foreign or already deleted subscription
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with a different operation or subscription
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxEventSubUnavailable
+  /v1/event-subscriptions/{id}/deliveries:
+    get:
+      operationId: getEventSubscriptionsByIdDeliveries
+      security:
+        - sessionCookie: []
+      summary: Read a subscription's delivery log, lowest delivery id first, 100 at a time (entitlement.manage or audit.read)
+      description: >-
+        One row per delivery of an event to the subscription's endpoint, for an active or deleted subscription
+        of the caller's tenant. A delivery is pending (next_attempt_at set), delivered, or dead (the dead
+        letter: refused, or still failing after 12 attempts over about five hours). reason is one of
+        receiver_unavailable, receiver_rejected, redirect_refused, address_refused, endpoint_refused,
+        secret_unavailable, subscription_deleted, outbox_row_missing or invalid_event; last_status is the
+        receiver's last HTTP status (0 when none). No row holds the endpoint, the secret or the receiver's
+        answer. after is the id of the last delivery already read; the only query parameter allowed.
+      parameters:
+        - *cxEventSubID
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Up to 100 deliveries after the cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, subscription_id, event_id, event_type, state, attempts, last_status, reason, created_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        subscription_id:
+                          type: string
+                          format: uuid
+                        event_id:
+                          type: string
+                          format: uuid
+                          description: The CloudEvent id
+                        event_type:
+                          type: string
+                        replay_of:
+                          type: string
+                          format: uuid
+                          description: Present on a replay; the delivery it replays
+                        state:
+                          type: string
+                          enum: [pending, delivered, dead]
+                        attempts:
+                          type: integer
+                        last_status:
+                          type: integer
+                        reason:
+                          type: string
+                        created_at:
+                          type: string
+                          format: date-time
+                        next_attempt_at:
+                          type: string
+                          format: date-time
+                          description: Present only while pending
+                        settled_at:
+                          type: string
+                          format: date-time
+                          description: Present once delivered or dead
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404': *cxEventSubNotFound
+        '503': *cxEventSubUnavailable
+  /v1/event-subscriptions/{id}/replay:
+    post:
+      operationId: postEventSubscriptionsByIdReplay
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Queue the subscription's settled deliveries again from a delivery id on (entitlement.manage; Idempotency-Key replay returns the same count)
+      description: >-
+        For an active subscription of the caller's tenant, adds a new pending delivery for each first delivery
+        that is delivered or dead, from from_cursor (a delivery id, inclusive) on, lowest first, at most 500,
+        skipping any that already has a pending replay. Each replay is signed and sent again with a new
+        delivery id and the same CloudEvent; receivers dedupe on its tenantid and idempotencykey. The audit row
+        and the agp.event-subscription.replayed event record the count. A replayed count of 500 means more may
+        remain: call again with a later from_cursor. A deleted subscription is 404.
+      parameters:
+        - *cxEventSubID
+        - *cxEventSubIdempotency
+        - name: from_cursor
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: The number of deliveries queued (on replay of the key, the recorded count)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [replayed]
+                properties:
+                  replayed:
+                    type: integer
+                    minimum: 0
+                    maximum: 500
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404':
+          description: Unknown, foreign or deleted subscription
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with a different operation, subscription or cursor
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxEventSubUnavailable
+  /v1/event-subscriptions/{id}/stream:
+    get:
+      operationId: getEventSubscriptionsByIdStream
+      security:
+        - sessionCookie: []
+      summary: Read an audit stream subscription's stream (ocsf, sentinel or secops; entitlement.manage or audit.read)
+      description: >-
+        The stream of an active or deleted audit stream subscription (ocsf, sentinel or secops) of the caller's
+        tenant. It sends the tenant's audit rows recorded after start_sequence, in chain order, as signed POSTs
+        of at most 100 OCSF records (1 MiB) each (a sentinel or secops batch: at most 100 rows or UDM events
+        within 1 MB, to the vendor's ingestion API with an OAuth2 token; a refused token request counts as a
+        refusal, a token endpoint off the allow-list as a refused endpoint), and moves cursor_sequence past a batch only when the receiver answers 2xx. A batch that the receiver
+        refuses for good (a redirect, a 4xx other than 408 and 429, a refused endpoint or address) or that still
+        fails after 12 attempts over about five hours halts the stream at its cursor (state halted, the dead
+        letter, audited once); a halted stream sends nothing until it is resumed. next_event_id and
+        oldest_pending_at name the first row not yet delivered (absent when caught up); next_attempt_at is set
+        while the stream is active and its subscription is not deleted. reason is one of receiver_unavailable,
+        receiver_rejected, redirect_refused, address_refused, endpoint_refused, secret_unavailable or
+        invalid_event. Sequences increase within the tenant but are not contiguous. A subscription that is not an audit stream is 404. No query parameter is allowed.
+      parameters:
+        - *cxEventSubID
+      responses:
+        '200':
+          description: The stream
+          content:
+            application/json:
+              schema: &cxEventSubStream
+                type: object
+                required: [subscription_id, state, start_sequence, cursor_sequence, attempts, last_status, reason,
+                  batches_delivered, events_delivered, updated_at]
+                properties:
+                  subscription_id:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum: [active, halted]
+                  start_sequence:
+                    type: integer
+                    format: int64
+                    description: The tenant's audit head when the subscription was created; rows after it are streamed
+                  cursor_sequence:
+                    type: integer
+                    format: int64
+                    description: The last row delivered (start_sequence before the first delivery)
+                  attempts:
+                    type: integer
+                    description: Attempts of the batch at the cursor (0 after a delivery or a resume)
+                  last_status:
+                    type: integer
+                  reason:
+                    type: string
+                  batches_delivered:
+                    type: integer
+                    format: int64
+                  events_delivered:
+                    type: integer
+                    format: int64
+                  next_event_id:
+                    type: string
+                    format: uuid
+                    description: The audit event id of the first row not yet delivered
+                  oldest_pending_at:
+                    type: string
+                    format: date-time
+                    description: When that row was recorded; now minus this is the stream's lag
+                  next_attempt_at:
+                    type: string
+                    format: date-time
+                    description: Present only while the stream is active and its subscription is not deleted
+                  halted_at:
+                    type: string
+                    format: date-time
+                    description: Present only while halted
+                  updated_at:
+                    type: string
+                    format: date-time
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404':
+          description: Unknown or foreign subscription, or one that is not an audit stream
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxEventSubUnavailable
+  /v1/event-subscriptions/{id}/stream/resume:
+    post:
+      operationId: postEventSubscriptionsByIdStreamResume
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Resume or rewind an audit stream subscription's stream (entitlement.manage; Idempotency-Key replay returns the stream)
+      description: >-
+        Sets the stream of an active audit stream subscription (ocsf, sentinel or secops) active, untried and due now. Without from_event it resumes
+        at its cursor (the halted batch is sent first). With from_event, the id of one of the tenant's audit
+        events recorded after start_sequence and no later than the first row not yet delivered, the cursor moves to
+        just before it, so the rows from it on are sent again; a resume never skips a row. Receivers dedupe on
+        each record's metadata.uid. The audit row and the agp.event-subscription.stream-resumed event record the
+        previous state and the new cursor. A deleted subscription, or one that is not an audit stream, is 404.
+      parameters:
+        - *cxEventSubID
+        - *cxEventSubIdempotency
+        - name: from_event
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The stream after the resume (on replay of the key, in its current state)
+          content:
+            application/json:
+              schema: *cxEventSubStream
+        '400': *cxEventSubInvalid
+        '401': *cxEventSubUnauthenticated
+        '403': *cxEventSubForbidden
+        '404':
+          description: Unknown, foreign or deleted subscription, or one that is not an audit stream
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with a different operation, subscription or from_event
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxEventSubUnavailable

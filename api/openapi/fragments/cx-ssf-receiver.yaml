@@ -1,0 +1,65 @@
+# the SSF/CAEP push receiver (RFC 8935). Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only; anchors are cxSsf-prefixed.
+# Backed by internal/shared/ssf, mounted by control-api with CONTROL_API_SSF_RECEIVER=enabled (unset: 404).
+paths:
+  /v1/ssf/events:
+    post:
+      operationId: postSsfEvents
+      security: []
+      summary: Receive one Security Event Token from a tenant's trusted issuer (RFC 8935 push)
+      description: >-
+        The body is one compact Security Event Token (RFC 8417) with typ secevent+jwt, signed (RS256, RS384,
+        RS512, ES256 or ES384, with a kid) by a key of the JWKS of the trusted issuer whose issuer and single
+        audience equal the SET's iss and aud (trusted-issuer registrations; the tenant is always the registration's).
+        It must carry iat (not more than 60 s ahead, not older than 24 h), jti and exactly one event. The
+        signed SET is the only credential: no session, pack or CSRF applies. CAEP session-revoked, CAEP
+        credential-change with change_type revoke or delete, and RISC account-disabled, account-purged,
+        credential-compromise and sessions-revoked on a subject (sub_id, or the event's subject, in the iss_sub
+        format with the registration's issuer) that the registration maps to an agent engage an agent-scope
+        kill as the fixed principal 00000000-0000-7000-8000-000000004180 before the 202, with an idempotency
+        key derived from the registration and the SET's signed part (header and claims), so a retried,
+        replayed, re-encoded or re-signed SET engages nothing new; while the agent holds a live kill of the
+        receiver, a further revoking event is recorded against it and engages nothing. Every other event, and
+        a subject the registration does not map, is accepted and changes nothing; nothing here re-enables a
+        kill (kill recovery is maker-checked). A suspended or offboarding tenant's registrations still
+        answer; an offboarded tenant's do not. Verified SETs are rate-limited per registration (20 per
+        second, burst 100); nothing before the signature check is.
+      requestBody:
+        required: true
+        content:
+          application/secevent+jwt:
+            schema: {type: string, maxLength: 16384, description: One compact JWS}
+      responses:
+        '202':
+          description: >-
+            Verified and acted on: a kill engaged, found from an earlier delivery of the same SET, or already
+            held for the agent; an event ignored; a subject not mapped; or an SSF verification event. No body.
+        '400':
+          description: >-
+            The SET was refused and must not be sent again (RFC 8935 section 2.3). err is invalid_request (the
+            media type, an empty or larger than 16 KiB body, not a compact JWS, typ, crit, a missing or
+            malformed iss, aud, iat, jti or event, an iat out of range, or a revoking event without a subject)
+            or invalid_key (an unaccepted alg or a missing kid, no registration for iss and aud, or a signature
+            that does not verify; the last two are not told apart).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [err, description]
+                properties:
+                  err: {type: string, enum: [invalid_request, invalid_key]}
+                  description: {type: string}
+        '404':
+          description: The receiver is not enabled (CONTROL_API_SSF_RECEIVER unset)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: The registration's verified SETs are rate-limited; send again after Retry-After seconds. No body.
+          headers:
+            Retry-After: {schema: {type: integer, minimum: 1}}
+        '503':
+          description: >-
+            The receiver cannot decide now (the trusted-issuer directory or the issuer's keys are unavailable,
+            the registration's keys do not hold the SET's kid yet, the receiver is at its in-flight bound, or the
+            kill or its receipt could not be read or written); send again after Retry-After seconds. No body.
+          headers:
+            Retry-After: {schema: {type: integer, minimum: 1}}

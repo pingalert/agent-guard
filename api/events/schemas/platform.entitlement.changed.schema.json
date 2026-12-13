@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.entitlement.changed.json",
+  "title": "platform.entitlement.changed",
+  "description": "A tenant entitlement pack changed state.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.entitlement.changed"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/entitlement-changed.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "pack",
+        "state",
+        "revision"
+      ],
+      "properties": {
+        "pack": {
+          "type": "string",
+          "description": "Entitlement pack name."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777722",
+      "source": "urn:pingalert:agentguard:entitlement",
+      "type": "platform.entitlement.changed",
+      "subject": "agp-core",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/entitlement-changed.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "pack": "agp-core",
+        "state": "enabled",
+        "revision": "1"
+      }
+    }
+  ]
+}

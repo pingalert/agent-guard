@@ -1,0 +1,20 @@
+PingAlert Agent Guard
+Copyright 2026 PingAlert.IO
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except the ee/ directory and every path listed in ee/PATHS, which are licensed
+under the PingAlert Agent Guard Enterprise Licence (see ee/LICENSE). Enterprise
+features run only with a valid licence key; see docs/product/editions.md.
+
+Third-party notices
+
+Vendored file: deploy/helm/platform/crds/spire.spiffe.io_clusterspiffeids.yaml is
+copied verbatim from spire-controller-manager v0.7.0, which is licensed under the
+Apache License, Version 2.0 (Apache-2.0).
+
+Dependencies: Go modules and npm packages carry their own licences. The Go modules
+are listed in go.sum, and the UI packages in pnpm-lock.yaml.
+
+Four Go modules are licensed under the Mozilla Public License 2.0 (MPL-2.0) and are
+used unmodified: hashicorp/errwrap, hashicorp/go-cleanhttp, hashicorp/go-multierror
+and hashicorp/go-version.

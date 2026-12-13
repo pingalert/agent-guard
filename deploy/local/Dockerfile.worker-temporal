@@ -1,0 +1,49 @@
+# worker-temporal for the local stack (Compose services temporal-bootstrap, with
+# command bootstrap, and worker-temporal under the demo profile). Build inputs are the agent-guard
+# import closure of ./cmd/worker-temporal (scripts/local_compose.py COPY_DIRS["worker"];
+# scripts/test_local_compose.py checks both against go list -deps).
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/worker-temporal ./cmd/worker-temporal
+COPY gen/go/platform/v1 ./gen/go/platform/v1
+COPY internal/adapters/idp/oidc/jwks ./internal/adapters/idp/oidc/jwks
+COPY internal/adapters/secrets ./internal/adapters/secrets
+COPY internal/exec/temporal ./internal/exec/temporal
+COPY internal/modules/governance/agent ./internal/modules/governance/agent
+COPY internal/modules/governance/delegation ./internal/modules/governance/delegation
+COPY internal/modules/governance/deprovision ./internal/modules/governance/deprovision
+COPY internal/modules/governance/hitl ./internal/modules/governance/hitl
+COPY internal/modules/governance/hybrid ./internal/modules/governance/hybrid
+COPY internal/modules/governance/sod ./internal/modules/governance/sod
+COPY internal/modules/governance/spireentries ./internal/modules/governance/spireentries
+COPY internal/modules/governance/tool ./internal/modules/governance/tool
+COPY internal/shared/audit ./internal/shared/audit
+COPY internal/shared/contracts ./internal/shared/contracts
+COPY internal/shared/delegation ./internal/shared/delegation
+COPY internal/shared/edition ./internal/shared/edition
+COPY internal/shared/entitlement ./internal/shared/entitlement
+COPY internal/shared/events ./internal/shared/events
+COPY internal/shared/guardrail ./internal/shared/guardrail
+COPY internal/shared/identity/scim ./internal/shared/identity/scim
+COPY internal/shared/kernel ./internal/shared/kernel
+COPY internal/shared/kill ./internal/shared/kill
+COPY internal/shared/mcpdef ./internal/shared/mcpdef
+COPY internal/shared/policy ./internal/shared/policy
+COPY internal/shared/rbac ./internal/shared/rbac
+COPY internal/shared/runtoken ./internal/shared/runtoken
+COPY internal/shared/secretscan ./internal/shared/secretscan
+COPY internal/shared/storage/object ./internal/shared/storage/object
+COPY internal/shared/taint ./internal/shared/taint
+COPY internal/shared/tenancy ./internal/shared/tenancy
+COPY internal/shared/types ./internal/shared/types
+COPY internal/shared/valkey ./internal/shared/valkey
+COPY internal/shared/wim ./internal/shared/wim
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /worker-temporal ./cmd/worker-temporal
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /worker-temporal /worker-temporal
+USER 65532:65532
+EXPOSE 8081
+ENTRYPOINT ["/worker-temporal"]

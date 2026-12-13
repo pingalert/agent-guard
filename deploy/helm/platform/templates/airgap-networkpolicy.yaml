@@ -1,0 +1,40 @@
+{{- /*
+air-gap SKU no-egress boundary. Rendered only for topology airgap (no values
+key: values.schema.json is closed and the topology is the switch). Every pod in the release
+namespace is selected; egress is limited to cluster DNS (kube-dns in kube-system, port 53) and
+pods in the same namespace. Everything else -- other namespaces, the node network, the
+internet -- is denied. NetworkPolicies are additive, so a workload policy may still open a
+site-local store port; the site perimeter remains the outer boundary. The kube-dns allowance is
+only no-egress if the site's CoreDNS has no off-site upstream (docs/operator/airgap-upgrade.md).
+internal/shared/airgap TestEgressDeniedByNetworkPolicy asserts this policy against
+testdata/egress-denied.json in a kind cluster with node egress cut.
+*/ -}}
+{{- if eq .Values.topology "airgap" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airgap-default-deny-egress
+  labels:
+    app.kubernetes.io/name: airgap-default-deny-egress
+    app.kubernetes.io/component: airgap
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector: {}
+{{- end }}

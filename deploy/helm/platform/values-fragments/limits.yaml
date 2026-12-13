@@ -1,0 +1,35 @@
+# Fragment only. Not merged into
+# deploy/helm/platform/values.yaml or any values-*.yaml from here:
+# helm compose has one owner, the CX values composer
+# (scripts/helm/compose_cx_values.py); do not run helm compose
+# against this fragment here.
+#
+# Documents the edition -> per-dimension (requests/minute) quotas enforced by
+# internal/shared/ratelimit against the shared Valkey instance (see
+# valkey.image in values.yaml, pinned to docker.io/valkey/valkey:9.1.2 per
+# deploy/toolchain.toml).
+ratelimit:
+  # Valkey is the ephemeral counter store; it is never canonical tenant data.
+  counterStore: valkey
+  fixedWindow: 1m
+  fairness:
+    defaultWeight: 1
+  editions:
+    quality-starter:
+      ingestPerMinute: 60
+      evalPerMinute: 10
+      gatewayPerMinute: 30
+    quality-standard:
+      ingestPerMinute: 300
+      evalPerMinute: 60
+      gatewayPerMinute: 120
+    control-starter:
+      ingestPerMinute: 120
+      evalPerMinute: 20
+      gatewayPerMinute: 60
+    quality-plus-control:
+      ingestPerMinute: 600
+      evalPerMinute: 120
+      gatewayPerMinute: 240
+    # sovereign is a deployment topology, not a distinct quota profile: it
+    # inherits whichever edition above the tenant is otherwise entitled to.

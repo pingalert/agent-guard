@@ -1,0 +1,17 @@
+# Fragment owned by (signed policy/entitlement bundles to the hybrid data
+# plane). Loaded verbatim, skip-if-absent, by templates/p5-values-fragments.yaml and validated
+# by scripts/helm/compose_p5_values.py; never merged into values.yaml (values.schema.json is
+# closed and admits no top-level agp key).
+#
+# agp.hybrid.bundles.enabled (: this fragment owns agp.hybrid.bundles.* only; the
+# rest of agp.hybrid stays owned by hybrid-split.yaml): with it on (and agp.hybrid on) the
+# data-plane Tool Gateway is given TOOLGW_BUNDLE_DIR and TOOLGW_BUNDLE_PUBLIC_KEY_FILES and
+# installs the signed-bundle BundleGuard (internal/exec/toolgw/bundle_register.go): a
+# privileged tool call is denied before any side effect when the tenant's bundle is unsigned,
+# badly signed or stale. The control chart's bundle-publisher Job
+# (deploy/helm/control/templates/bundle-publisher.yaml) signs with Cosign 3.1.3 and publishes.
+# Default off, like agp.hybrid.
+agp:
+  hybrid:
+    bundles:
+      enabled: false

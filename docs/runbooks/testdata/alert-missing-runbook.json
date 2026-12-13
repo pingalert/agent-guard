@@ -1,0 +1,15 @@
+{
+  "//": "Negative fixture: an alert whose alertname/runbook_url do not match any catalogued RunbookV1 frontmatter. scripts/runbooks/validate_runbooks.py must exit non-zero against this fixture: an alert without a matching runbook URL fails the check.",
+  "alerts": [
+    {
+      "labels": {
+        "alertname": "P0UnknownSignalBreach",
+        "severity": "critical",
+        "service": "control-api"
+      },
+      "annotations": {
+        "runbook_url": "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/unknown-signal.md"
+      }
+    }
+  ]
+}

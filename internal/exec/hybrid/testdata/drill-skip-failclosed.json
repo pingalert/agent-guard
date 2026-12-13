@@ -1,0 +1,530 @@
+{
+  "description": "Drill state-machine sequences. The order is connected -> disconnected -> fail_closed_proven -> reconnected -> bundle_verified; every sequence starts at connected. error is the sentinel the last applied step (or Complete when complete is true) must return: skip (ErrDrillSkip), proof (ErrDrillProof) or empty for a valid drill.",
+  "sequences": [
+    {
+      "name": "skip_fail_closed_proven",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "reconnected"
+        }
+      ],
+      "complete": false,
+      "error": "skip",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "skip_fail_closed_proven_direct_verify",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          }
+        }
+      ],
+      "complete": false,
+      "error": "skip",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "skip_fail_closed_proven_from_connected",
+      "steps": [
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "cut",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "skip",
+      "state_after": "connected"
+    },
+    {
+      "name": "skip_reconnect_verification",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        }
+      ],
+      "complete": true,
+      "error": "skip",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "skip_reconnect_verification_from_fail_closed",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          }
+        }
+      ],
+      "complete": false,
+      "error": "skip",
+      "state_after": "fail_closed_proven"
+    },
+    {
+      "name": "fail_closed_without_denial",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": []
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "fail_closed_with_side_effect",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 1
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "fail_closed_with_an_allowed_call",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "cut",
+              "status": 200,
+              "reason": "allow",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "fail_closed_without_reason",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "cut",
+              "status": 503,
+              "reason": "",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "disconnected"
+    },
+    {
+      "name": "verify_without_proof",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified"
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_with_another_signing_cli",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "gpg 2.4",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          },
+          "denials": [
+            {
+              "step": "reconnected_stale_bundle",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_blob_failed",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 1,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          },
+          "denials": [
+            {
+              "step": "reconnected_stale_bundle",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_without_rotation",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 2,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          },
+          "denials": [
+            {
+              "step": "reconnected_stale_bundle",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_without_restored_execute",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": false
+          },
+          "denials": [
+            {
+              "step": "reconnected_stale_bundle",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_without_pre_verification_denial",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          }
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "verify_with_pre_verification_allow",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "denials": [
+            {
+              "step": "reconnected",
+              "status": 200,
+              "reason": "allow",
+              "side_effects": 1
+            }
+          ],
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          }
+        }
+      ],
+      "complete": false,
+      "error": "proof",
+      "state_after": "reconnected"
+    },
+    {
+      "name": "valid",
+      "steps": [
+        {
+          "to": "disconnected"
+        },
+        {
+          "to": "fail_closed_proven",
+          "denials": [
+            {
+              "step": "cold_disconnect",
+              "status": 503,
+              "reason": "dependency_unavailable",
+              "side_effects": 0
+            },
+            {
+              "step": "stale_after_expiry",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            }
+          ]
+        },
+        {
+          "to": "reconnected"
+        },
+        {
+          "to": "bundle_verified",
+          "verification": {
+            "signing_cli": "cosign 3.1.3",
+            "verify_blob_exit": 0,
+            "previous_version": 1,
+            "rotated_version": 2,
+            "privileged_allowed": true
+          },
+          "denials": [
+            {
+              "step": "reconnected_stale_bundle",
+              "status": 412,
+              "reason": "bundle_stale",
+              "side_effects": 0
+            },
+            {
+              "step": "rotated_unsigned",
+              "status": 403,
+              "reason": "bundle_unsigned",
+              "side_effects": 0
+            }
+          ]
+        }
+      ],
+      "complete": true,
+      "error": "",
+      "state_after": "bundle_verified"
+    }
+  ]
+}

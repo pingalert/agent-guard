@@ -1,0 +1,17 @@
+{
+  "description": "Monotonicity fixtures. For every base input, stepping one factor through its sequence (in the listed order: more risk later) must never decrease Score. environment is ordered by env_weight; labels steps add a sensitive label; reversible steps go true -> false; trust_score steps go down. The unit test additionally sweeps the full valid factor grid.",
+  "bases": [
+    {"name": "low-risk-read", "input": {"tool_name": "dataset.read", "base_risk": 0, "labels": [], "environment": "local", "blast_radius": 0, "reversible": true, "trust_score": 100, "chain_depth": 0}},
+    {"name": "mid-risk-write", "input": {"tool_name": "dataset.write", "base_risk": 2, "labels": ["dataset"], "environment": "staging", "blast_radius": 2, "reversible": true, "trust_score": 60, "chain_depth": 1}},
+    {"name": "refund-near-saturation", "input": {"tool_name": "payments.refund.execute", "base_risk": 1, "labels": ["payments"], "environment": "staging", "blast_radius": 0, "reversible": false, "trust_score": 90, "chain_depth": 2}}
+  ],
+  "sequences": {
+    "base_risk": [0, 1, 2, 3, 4, 5],
+    "blast_radius": [0, 1, 2, 3, 4, 5],
+    "chain_depth": [0, 1, 2, 3, 4, 8],
+    "environment": ["local", "ci", "staging", "hybrid-dp", "hybrid-control", "prod-saas", "dedicated"],
+    "labels": [[], ["dataset"], ["dataset", "payments"], ["dataset", "payments", "exfil"]],
+    "reversible": [true, false],
+    "trust_score": [100, 99, 95, 90, 75, 50, 40, 25, 10, 1, 0]
+  }
+}

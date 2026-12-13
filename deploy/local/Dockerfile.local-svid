@@ -1,0 +1,19 @@
+# the local issuer's mint tool (Compose service local-svid, profile svid: never started by
+# `up`; used with `scripts/local_compose.py run local-svid --once --stdout ...`). It signs agent
+# JWT-SVIDs that only a Tool Gateway in TOOLGW_ENVIRONMENT=local accepts. Build inputs are the
+# agent-guard import closure of ./cmd/local-svid (scripts/local_compose.py COPY_DIRS["localsvid"];
+# scripts/test_local_compose.py checks both against go list -deps). Local demo only.
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/local-svid ./cmd/local-svid
+COPY internal/adapters/idp/oidc/jwks ./internal/adapters/idp/oidc/jwks
+COPY internal/shared/types ./internal/shared/types
+COPY internal/shared/wim ./internal/shared/wim
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /local-svid ./cmd/local-svid
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /local-svid /local-svid
+USER 65532:65532
+ENTRYPOINT ["/local-svid"]

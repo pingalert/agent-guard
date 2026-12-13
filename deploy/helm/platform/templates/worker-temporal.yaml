@@ -1,0 +1,528 @@
+{{- /*
+the Temporal worker and its namespace bootstrap Job.
+
+temporal.enabled is the exec.temporal pack. Off: nothing renders (no worker, bootstrap or
+server). On: the worker Deployment has 1 replica only while at least one pack in
+temporal.entitledPacks owns a workflow the worker binary registers, otherwise 0 (the same rule
+as Go DesiredWorkloads/Registry.Entitled). $catalog mirrors cmd/worker-temporal's registry
+(workflow name -> pack) and is rendered on the Deployment as the
+platform.agentguard.pingalert.io/workflow-catalog annotation; a requested temporal.worker.workflows name
+outside it fails the render, as it keeps the worker unready. The worker re-reads the mounted
+entitlement ConfigMap on every reconcile, so a pack switched off stops polling before the
+scale-down lands. The namespace is derived from the topology (platform-<topology>) and is
+never configurable, so environments cannot share one.
+
+production plugins, opt-in by name. $production lists every production
+workflow cmd/worker-temporal can register; one joins $catalog only when it is requested in
+temporal.worker.workflows (the binary registers it only then, cmd/worker-temporal/config.go), and
+the main worker then gets that plugin's configuration (no values key is added): any production
+plugin gets WORKER_DATABASE_URL_FILE from the operator-provisioned Secret worker-temporal-db (key
+database-url: the tenancy_app DSN) and egress to Postgres 5432. The data plane's workflows (eval,
+publish, review, qualification expiry and the review fixture) left with it: they are
+not in $production or $catalog, so requesting one fails the render. The worker never reaches
+control-api or the object store.
+Rule for later branches: a new worker plugin adds its $production line in the same PR
+(cmd/worker-temporal TestChartCatalogMatchesRegistry fails otherwise).
+
+the main worker runs as the worker-temporal ServiceAccount (no token automount), the
+identity allowlist, ClusterSPIFFEID and
+binding name. The bootstrap Job keeps its identity.
+
+when platform.spire.agentEntries renders (spire-controller-manager on,
+agp.identity on; agent-spire-entries-rbac.yaml) the main worker also runs the agent ClusterSPIFFEID
+writer: SPIRE_ENTRIES_* env, the tenancy_app DSN (WORKER_DATABASE_URL_FILE) and Postgres egress,
+a projected ServiceAccount token (600s, /var/run/agent-guard/kube-token; the default automount
+stays off), the kube-root-ca.crt ConfigMap as the API server CA, and the operator-provisioned
+ConfigMap agent-spire-entries-tenant-namespaces (key tenant-namespaces.json: the closed
+tenant_id -> runtime namespace map the worker boot-validates; the pod does not start without it).
+with the writer the main worker always has 1 replica (it is not a workflow), and its egress to
+the API server is limited to temporal.worker.spireEntries.apiServerCIDRs on 443/6443 (required then).
+
+the governance waits control-api starts (cmd/worker-temporal/governance.go;
+docs/operator/worker-governance-workflows.md). Both are in $production under agp.identity.
+  - agp.identity.MakerCheckerWorkflow: the database (as every production plugin) and
+    WORKER_MAKER_CHECKER_FILE from the platform-p4-values ConfigMap (maker-checker.yaml). (The
+    qualification override executor left with the data plane; attestation.enabled adds nothing to
+    the worker.) With kill.enabled in values-fragments/kill.yaml the kill recovery executor:
+    control-api's signing key Secret kill.signingKeySecretName (key private-key.pem), kill.signing.keyId,
+    kill.ttlSeconds (1..30, 0 refused), a 16Mi emptyDir fallback directory, Valkey (valkey or
+    valkey.externalHost, port 6379, password from valkey.secretName key password) and egress to it.
+  - agp.identity.HITLApprovalWorkflow is refused: tool-gw admits agent SVIDs only and the worker
+    has none, so a chart worker could never resume an approved call.
+Not requested, the worker renders exactly as before.
+
+the SCIM deprovision cascade (cmd/worker-temporal/deprovision.go;
+docs/operator/worker-governance-workflows.md). agp.identity.DeprovisionCascadeWorkflow and
+agp.identity.DeprovisionSweepWorkflow are both in $production under agp.identity and must be
+requested together (one alone fails the render). With them the worker gets the database, as every
+production plugin does, and, outside topology local, the dedicated deprovision evidence key:
+the operator-created Secrets deprovision-evidence-key (item seed: a fresh Ed25519 seed, never the
+verdict seed) and deprovision-evidence-keyring (item keyring.json: the evidence public keyring),
+mounted read-only and named by WORKER_DEPROVISION_EVIDENCE_KEY_FILE and
+WORKER_DEPROVISION_EVIDENCE_KEYRING_FILE. A pod whose Secret is missing does not start. In local
+neither is mounted and the evidence is unsigned. The verdict signing Secret is never mounted into
+the worker. No values key is added.
+
+the cascade suspends the agents of a deprovisioned sponsor and the sweep kills
+them at agent scope once their grace period ends, through the worker's own kill publisher. So with
+kill.enabled in values-fragments/kill.yaml the worker's kill executors ($killOn) are the
+maker-checker kill recovery executor and the deprovision sponsor kills: either workflow gets the
+kill settings, the signing key mount, the fallback volume and Valkey, exactly as the kill recovery
+executor gets them. kill.enabled stays optional for the deprovision workflows (without it the
+worker WARNs and sponsorless agents stay suspended). No values key is added.
+*/ -}}
+{{- if .Values.temporal.enabled }}
+{{- $catalog := dict }}
+{{- $production := dict }}
+{{- $_ := set $production "agp.hybrid.HybridRetentionWorkflow" "agp.hybrid" }}
+{{- $_ := set $production "agp.identity.HITLApprovalWorkflow" "agp.identity" }}
+{{- $_ := set $production "agp.identity.MakerCheckerWorkflow" "agp.identity" }}
+{{- $_ := set $production "agp.identity.DeprovisionCascadeWorkflow" "agp.identity" }}
+{{- $_ := set $production "agp.identity.DeprovisionSweepWorkflow" "agp.identity" }}
+{{- range .Values.temporal.worker.workflows }}{{ if hasKey $production . }}{{ $_ := set $catalog . (get $production .) }}{{ end }}{{ end }}
+{{- if hasKey $catalog "agp.identity.HITLApprovalWorkflow" }}
+{{- fail "temporal.worker.workflows: agp.identity.HITLApprovalWorkflow is not deployable from the chart (no worker agent SVID for tool-gw; docs/operator/worker-governance-workflows.md)" }}
+{{- end }}
+{{- $requested := .Values.temporal.worker.workflows | default (keys $catalog) }}
+{{- $replicas := 0 }}
+{{- range $requested }}
+{{- if not (hasKey $catalog .) }}{{ fail (printf "temporal.worker.workflows: %s is not registered by the worker" .) }}{{ end }}
+{{- if has (get $catalog .) $.Values.temporal.entitledPacks }}{{ $replicas = 1 }}{{ end }}
+{{- end }}
+{{- $port := 7233 }}
+{{- $frontend := "temporal-frontend:7233" }}
+{{- if not .Values.temporal.server.enabled }}
+{{- $port = int .Values.temporal.external.port }}
+{{- $frontend = printf "%s:%d" (required "temporal.external.host required" .Values.temporal.external.host) $port }}
+{{- end }}
+{{- $ents := dict "exec.temporal" "enabled" }}
+{{- range .Values.temporal.entitledPacks }}{{ $_ := set $ents . "enabled" }}{{ end }}
+{{- $env := list
+  (dict "name" "TEMPORAL_ENVIRONMENT" "value" .Values.topology)
+  (dict "name" "TEMPORAL_FRONTEND_ADDRESS" "value" $frontend)
+  (dict "name" "TEMPORAL_TASK_QUEUE" "value" .Values.temporal.worker.taskQueue)
+  (dict "name" "PLATFORM_ENTITLEMENTS_FILE" "value" "/etc/platform/entitlements/entitlements.json")
+  (dict "name" "TEMPORAL_WORKFLOWS" "value" (join "," .Values.temporal.worker.workflows)) }}
+{{- $sodOn := hasKey $catalog "agp.identity.MakerCheckerWorkflow" }}
+{{- $deprovisionOn := hasKey $catalog "agp.identity.DeprovisionCascadeWorkflow" }}
+{{- if ne $deprovisionOn (hasKey $catalog "agp.identity.DeprovisionSweepWorkflow") }}{{ fail "temporal.worker.workflows: agp.identity.DeprovisionCascadeWorkflow and agp.identity.DeprovisionSweepWorkflow must be requested together" }}{{ end }}
+{{- $deprovisionKeys := and $deprovisionOn (ne (toString .Values.topology) "local") }}
+{{- $pluginsOn := or (hasKey $catalog "agp.hybrid.HybridRetentionWorkflow") $sodOn $deprovisionOn }}
+{{- $wvalues := .Values | toYaml | fromYaml }}
+{{- $policyStudio := include "platform.policyStudio" . | fromYaml }}
+{{- if and $policyStudio.signingKeySecret (not $sodOn) }}{{ fail "policyStudio.signingKeySecretName needs the maker-checker workflow (agp.identity.MakerCheckerWorkflow) in the worker catalog: it signs the version that workflow publishes" }}{{ end }}
+{{- $killDoc := .Files.Get "values-fragments/kill.yaml" | fromYaml }}
+{{- $kill := get $killDoc "kill" | default dict }}
+{{- $killOn := and (or $sodOn $deprovisionOn) (get $kill "enabled" | default false) }}
+{{- $killSecret := "" }}
+{{- $killKeyID := "" }}
+{{- $killTTL := 30 }}
+{{- $valkeySecret := "" }}
+{{- $valkeyHost := "valkey" }}
+{{- if $killOn }}
+{{- $killSecret = get $kill "signingKeySecretName" | default "" | toString }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $killSecret) }}{{ fail "kill.signingKeySecretName (values-fragments/kill.yaml) must name the Secret holding control-api's kill signing key (key private-key.pem)" }}{{ end }}
+{{- $killKeyID = get (get $kill "signing" | default dict) "keyId" | default "" | toString }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,64}$" $killKeyID) }}{{ fail "kill.signing.keyId (values-fragments/kill.yaml) must be 1..64 of A-Za-z0-9._-" }}{{ end }}
+{{- if hasKey $kill "ttlSeconds" }}{{ $killTTL = int (get $kill "ttlSeconds") }}{{ end }}
+{{- if or (lt $killTTL 1) (gt $killTTL 30) }}{{ fail "kill.ttlSeconds (values-fragments/kill.yaml) must be within 1..30 for the worker's kill publisher" }}{{ end }}
+{{- $valkeySecret = .Values.valkey.secretName | default "" | toString | trim }}
+{{- if not $valkeySecret }}{{ fail "valkey.secretName is required by the worker's kill executors" }}{{ end }}
+{{- if not .Values.valkey.enabled }}{{ $valkeyHost = .Values.valkey.externalHost | default "" | toString | trim }}{{ end }}
+{{- if not $valkeyHost }}{{ fail "the worker's kill executors require valkey.enabled or valkey.externalHost" }}{{ end }}
+{{- end }}
+{{- $entriesOn := eq (include "platform.spire.agentEntries" .) "true" }}
+{{- $apiCIDRs := include "platform.spire.agentEntriesAPICIDRs" . | fromJsonArray }}
+{{- /* the writer is not a workflow, so it needs a running worker whatever the packs. */}}
+{{- if $entriesOn }}{{ $replicas = 1 }}{{ end }}
+{{- $dbOn := or $pluginsOn $entriesOn }}
+{{- $workerEnv := $env }}
+{{- if $dbOn }}
+{{- $workerEnv = append $workerEnv (dict "name" "WORKER_DATABASE_URL_FILE" "value" "/var/run/secrets/worker-db/database-url") }}
+{{- end }}
+{{- if $sodOn }}
+{{- $workerEnv = append $workerEnv (dict "name" "WORKER_MAKER_CHECKER_FILE" "value" "/etc/platform/p4-values/maker-checker.yaml") }}
+{{- end }}
+{{- if $policyStudio.signingKeySecret }}
+{{- /* beside the signing key, the installation's policy public keys (the same Secret control-api and tool-gw mount; the
+       render requires it with a signing key), so the publisher verifies a stored version's signature whatever key made it. */}}
+{{- $workerEnv = concat $workerEnv (list
+  (dict "name" "WORKER_POLICY_SIGNING_KEY_FILE" "value" "/var/run/secrets/worker-policy-signing/private-key.pem")
+  (dict "name" "WORKER_POLICY_PUBLIC_KEY_FILE" "value" "/etc/platform/policy-public/public-keys.pem")) }}
+{{- end }}
+{{- if $deprovisionKeys }}
+{{- $workerEnv = concat $workerEnv (list
+  (dict "name" "WORKER_DEPROVISION_EVIDENCE_KEY_FILE" "value" "/var/run/secrets/worker-deprovision-evidence/seed")
+  (dict "name" "WORKER_DEPROVISION_EVIDENCE_KEYRING_FILE" "value" "/var/run/secrets/worker-deprovision-evidence-keyring/keyring.json")) }}
+{{- end }}
+{{- if $killOn }}
+{{- $workerEnv = concat $workerEnv (list
+  (dict "name" "WORKER_KILL_SIGNING_KEY_FILE" "value" "/var/run/secrets/worker-kill-signing/private-key.pem")
+  (dict "name" "WORKER_KILL_KEY_ID" "value" $killKeyID)
+  (dict "name" "WORKER_KILL_TTL_SECONDS" "value" (toString $killTTL))
+  (dict "name" "WORKER_KILL_FALLBACK_DIR" "value" "/var/lib/worker-temporal/kill-fallback")
+  (dict "name" "WORKER_VALKEY_ADDR" "value" (printf "%s:%d" $valkeyHost (ternary 6379 (int (.Values.valkey.externalPort | default 6379)) .Values.valkey.enabled)))
+  (dict "name" "WORKER_VALKEY_PASSWORD_FILE" "value" "/var/run/secrets/worker-valkey/password")) }}
+{{- end }}
+{{- if $entriesOn }}
+{{- $workerEnv = concat $workerEnv (list
+  (dict "name" "SPIRE_ENTRIES_ENABLED" "value" "true")
+  (dict "name" "SPIRE_ENTRIES_TENANT_NAMESPACES_FILE" "value" "/etc/platform/spire-entries/tenant-namespaces.json")
+  (dict "name" "SPIRE_ENTRIES_RELEASE_NAMESPACE" "value" .Release.Namespace)
+  (dict "name" "SPIRE_ENTRIES_INTERVAL" "value" "60s")
+  (dict "name" "SPIRE_ENTRIES_KUBE_CA_FILE" "value" "/var/run/agent-guard/kube-ca/ca.crt")
+  (dict "name" "SPIRE_ENTRIES_KUBE_TOKEN_FILE" "value" "/var/run/agent-guard/kube-token/token")) }}
+{{- end }}
+{{- /* the worker reads the same packs-default
+flag as control-api, so one controlApi.packsDefault renders it for both processes. */}}
+{{- if eq (toString .Values.controlApi.packsDefault) "enabled" }}
+{{- $workerEnv = append $workerEnv (dict "name" "CONTROL_API_PACKS_DEFAULT" "value" "enabled") }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: worker-temporal-entitlements
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  entitlements.json: {{ toJson $ents | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker-temporal
+  labels:
+    app.kubernetes.io/name: worker-temporal
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-temporal
+  labels:
+    app.kubernetes.io/name: worker-temporal
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    platform.agentguard.pingalert.io/workflow-catalog: {{ toJson $catalog | quote }}
+spec:
+  replicas: {{ $replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: worker-temporal
+  template:
+    metadata:
+      labels:
+        app: worker-temporal
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: worker-temporal
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: {{ required "temporal.worker.image required" .Values.temporal.worker.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            {{- toYaml $workerEnv | nindent 12 }}
+            {{- if $killOn }}
+            {{- include "platform.valkey.env" (dict "prefix" "WORKER_" "root" $) | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: health
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            periodSeconds: 10
+          volumeMounts:
+            - name: entitlements
+              mountPath: /etc/platform/entitlements
+              readOnly: true
+            {{- if $dbOn }}
+            - name: worker-db
+              mountPath: /var/run/secrets/worker-db
+              readOnly: true
+            {{- end }}
+            {{- if $entriesOn }}
+            - name: kube-token
+              mountPath: /var/run/agent-guard/kube-token
+              readOnly: true
+            - name: kube-ca
+              mountPath: /var/run/agent-guard/kube-ca
+              readOnly: true
+            - name: spire-entries-tenants
+              mountPath: /etc/platform/spire-entries
+              readOnly: true
+            {{- end }}
+            {{- if $sodOn }}
+            - name: maker-checker
+              mountPath: /etc/platform/p4-values
+              readOnly: true
+            {{- end }}
+            {{- if $policyStudio.signingKeySecret }}
+            - name: worker-policy-signing
+              mountPath: /var/run/secrets/worker-policy-signing
+              readOnly: true
+            - name: worker-policy-public
+              mountPath: /etc/platform/policy-public
+              readOnly: true
+            {{- end }}
+            {{- if $deprovisionKeys }}
+            - name: worker-deprovision-evidence
+              mountPath: /var/run/secrets/worker-deprovision-evidence
+              readOnly: true
+            - name: worker-deprovision-evidence-keyring
+              mountPath: /var/run/secrets/worker-deprovision-evidence-keyring
+              readOnly: true
+            {{- end }}
+            {{- if $killOn }}
+            - name: worker-kill-signing
+              mountPath: /var/run/secrets/worker-kill-signing
+              readOnly: true
+            - name: worker-valkey
+              mountPath: /var/run/secrets/worker-valkey
+              readOnly: true
+            - name: kill-fallback
+              mountPath: /var/lib/worker-temporal/kill-fallback
+            {{- end }}
+            {{- if $killOn }}
+            {{- include "platform.valkey.caMount" $ | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: entitlements
+          configMap:
+            name: worker-temporal-entitlements
+        {{- if $dbOn }}
+        - name: worker-db
+          secret:
+            secretName: worker-temporal-db
+            items:
+              - key: database-url
+                path: database-url
+        {{- end }}
+        {{- if $entriesOn }}
+        - name: kube-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+        - name: kube-ca
+          configMap:
+            name: kube-root-ca.crt
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: spire-entries-tenants
+          configMap:
+            name: agent-spire-entries-tenant-namespaces
+            items:
+              - key: tenant-namespaces.json
+                path: tenant-namespaces.json
+        {{- end }}
+        {{- if $sodOn }}
+        - name: maker-checker
+          configMap:
+            name: platform-p4-values
+            items:
+              - key: maker-checker.yaml
+                path: maker-checker.yaml
+        {{- end }}
+        {{- if $policyStudio.signingKeySecret }}
+        - name: worker-policy-signing
+          secret:
+            secretName: {{ $policyStudio.signingKeySecret | quote }}
+            items:
+              - key: private-key.pem
+                path: private-key.pem
+        - name: worker-policy-public
+          secret:
+            secretName: {{ $policyStudio.publicKeySecret | quote }}
+            items:
+              - key: public-keys.pem
+                path: public-keys.pem
+        {{- end }}
+        {{- if $deprovisionKeys }}
+        - name: worker-deprovision-evidence
+          secret:
+            secretName: deprovision-evidence-key
+            items:
+              - key: seed
+                path: seed
+        - name: worker-deprovision-evidence-keyring
+          secret:
+            secretName: deprovision-evidence-keyring
+            items:
+              - key: keyring.json
+                path: keyring.json
+        {{- end }}
+        {{- if $killOn }}
+        - name: worker-kill-signing
+          secret:
+            secretName: {{ $killSecret | quote }}
+            items:
+              - key: private-key.pem
+                path: private-key.pem
+        - name: worker-valkey
+          secret:
+            secretName: {{ $valkeySecret | quote }}
+            items:
+              - key: password
+                path: password
+        - name: kill-fallback
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- end }}
+        {{- if $killOn }}
+        {{- include "platform.valkey.caVolume" $ | nindent 8 }}
+        {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-temporal
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: worker-temporal
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.temporal.server.enabled }}
+        - podSelector:
+            matchLabels:
+              app: temporal
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+    {{- if $dbOn }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    {{- end }}
+    {{- if $entriesOn }}
+    # the agent SPIRE entries writer reaches the Kubernetes API server only at the
+    # operator-declared temporal.worker.spireEntries.apiServerCIDRs.
+    - to:
+        {{- range $apiCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    {{- end }}
+    {{- if $killOn }}
+    - to:
+        {{- if .Values.valkey.enabled }}
+        - podSelector:
+            matchLabels:
+              app: valkey
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ ternary 6379 (int (.Values.valkey.externalPort | default 6379)) .Values.valkey.enabled }}
+          protocol: TCP
+    {{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: temporal-bootstrap
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app: temporal-bootstrap
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: {{ .Values.temporal.worker.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["bootstrap"]
+          env:
+            {{- toYaml $env | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: temporal-bootstrap
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: temporal-bootstrap
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.temporal.server.enabled }}
+        - podSelector:
+            matchLabels:
+              app: temporal
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+{{- end }}

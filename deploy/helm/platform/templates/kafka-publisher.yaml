@@ -1,0 +1,179 @@
+{{- /*
+the kafka-publisher workload of the optional
+exec.events.kafka pack. The pack flag and settings live in the chart fragment
+values-fragments/kafka.yaml (read with .Files.Get, never the values object). Shipped, the flag
+is false and nothing renders: no Deployment, no NetworkPolicy, in any topology.
+
+When on, cmd/kafka-publisher reads the committed outbox events of one tenant (tenant-id and
+database-url come from the named Secret) and produces them to Kafka. The transactional outbox
+stays canonical; the HTTPS outbox-publisher (outboxPublisher.*) is independent and may be
+enabled at the same time. Every missing or unsafe setting fails the render: an unpinned
+image, a missing Secret name, an empty or malformed broker list, plaintext outside local/ci,
+SASL without TLS, the airgap topology.
+*/ -}}
+{{- $kfEnabled := false -}}
+{{- $kf := dict -}}
+{{- $kfRaw := .Files.Get "values-fragments/kafka.yaml" -}}
+{{- if $kfRaw }}
+{{- $kfFragment := fromYaml $kfRaw -}}
+{{- if hasKey $kfFragment "Error" }}
+{{- fail "values-fragments/kafka.yaml is not valid YAML" }}
+{{- end }}
+{{- $kfExec := get $kfFragment "exec" | default dict -}}
+{{- $kfEvents := get $kfExec "events" | default dict -}}
+{{- $kf = get $kfEvents "kafka" | default dict -}}
+{{- $kfFlag := get $kf "enabled" -}}
+{{- if not (kindIs "bool" $kfFlag) }}
+{{- fail "values-fragments/kafka.yaml: exec.events.kafka.enabled must be a boolean" }}
+{{- end }}
+{{- $kfEnabled = $kfFlag -}}
+{{- end }}
+{{- if $kfEnabled }}
+{{- if eq .Values.topology "airgap" }}
+{{- fail "exec.events.kafka is not available on the airgap topology" }}
+{{- end }}
+{{- $kfImage := get $kf "image" -}}
+{{- if not (and (kindIs "string" $kfImage) (regexMatch `^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$` $kfImage)) }}
+{{- fail "exec.events.kafka.image must be digest-pinned (<ref>@sha256:<64 hex>)" }}
+{{- end }}
+{{- $kfSecret := get $kf "secretName" -}}
+{{- if not (and (kindIs "string" $kfSecret) (regexMatch `^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$` $kfSecret)) }}
+{{- fail "exec.events.kafka.secretName is required (Secret with tenant-id and database-url)" }}
+{{- end }}
+{{- $kfBrokers := get $kf "brokers" -}}
+{{- if not (and (kindIs "slice" $kfBrokers) (gt (len $kfBrokers) 0) (le (len $kfBrokers) 32)) }}
+{{- fail "exec.events.kafka.brokers must list 1 to 32 host:port brokers" }}
+{{- end }}
+{{- $kfPorts := dict -}}
+{{- range $kfBroker := $kfBrokers }}
+{{- if not (and (kindIs "string" $kfBroker) (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*:[1-9][0-9]{0,4}$` $kfBroker)) }}
+{{- fail "exec.events.kafka.brokers: every broker must be host:port (lower-case DNS name or IPv4 address, no scheme or credentials)" }}
+{{- end }}
+{{- $kfPort := last (splitList ":" $kfBroker) | int -}}
+{{- if gt $kfPort 65535 }}
+{{- fail "exec.events.kafka.brokers: port out of range" }}
+{{- end }}
+{{- $_ := set $kfPorts (printf "%05d" $kfPort) $kfPort -}}
+{{- end }}
+{{- $kfPrefix := get $kf "topicPrefix" | default "platform.events" -}}
+{{- if not (and (kindIs "string" $kfPrefix) (regexMatch `^[a-z]([a-z0-9.-]{0,126}[a-z0-9])?$` $kfPrefix)) }}
+{{- fail "exec.events.kafka.topicPrefix must match ^[a-z]([a-z0-9.-]{0,126}[a-z0-9])?$" }}
+{{- end }}
+{{- $kfTLS := get $kf "tls" -}}
+{{- if not (kindIs "bool" $kfTLS) }}
+{{- fail "values-fragments/kafka.yaml: exec.events.kafka.tls must be a boolean" }}
+{{- end }}
+{{- if and (not $kfTLS) (not (has .Values.topology (list "local" "ci"))) }}
+{{- fail "exec.events.kafka.tls: false is local/ci only; every other topology requires TLS to the brokers" }}
+{{- end }}
+{{- $kfSASL := get $kf "saslMechanism" | default "" -}}
+{{- if not (and (kindIs "string" $kfSASL) (has $kfSASL (list "" "PLAIN" "SCRAM-SHA-256" "SCRAM-SHA-512"))) }}
+{{- fail "exec.events.kafka.saslMechanism must be empty, PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512" }}
+{{- end }}
+{{- if and $kfSASL (not $kfTLS) }}
+{{- fail "exec.events.kafka.saslMechanism requires tls: true (credentials never cross a plaintext connection)" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-publisher
+  labels:
+    app.kubernetes.io/name: kafka-publisher
+    app.kubernetes.io/component: event-fanout
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kafka-publisher
+  template:
+    metadata:
+      labels:
+        app: kafka-publisher
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: publisher
+          image: {{ $kfImage | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KAFKA_PUBLISHER_ENABLED
+              value: "true"
+            - name: KAFKA_PUBLISHER_TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $kfSecret | quote }}
+                  key: tenant-id
+            - name: KAFKA_PUBLISHER_BROKERS
+              value: {{ join "," $kfBrokers | quote }}
+            - name: KAFKA_PUBLISHER_TOPIC_PREFIX
+              value: {{ $kfPrefix | quote }}
+            {{- if not $kfTLS }}
+            - name: KAFKA_PUBLISHER_PLAINTEXT
+              value: "true"
+            {{- end }}
+            {{- if $kfSASL }}
+            - name: KAFKA_PUBLISHER_SASL_MECHANISM
+              value: {{ $kfSASL | quote }}
+            {{- end }}
+            - name: KAFKA_PUBLISHER_SECRET_DIR
+              value: /var/run/secrets/kafka-publisher
+          volumeMounts:
+            - name: publisher-secrets
+              mountPath: /var/run/secrets/kafka-publisher
+              readOnly: true
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        # The whole Secret is projected (database-url, and when present sasl-username,
+        # sasl-password, ca.crt); the publisher reads a fixed allowlist of names only.
+        - name: publisher-secrets
+          secret:
+            secretName: {{ $kfSecret | quote }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-publisher
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: kafka-publisher
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    # Brokers are outside the release: any address, the configured broker ports only. The
+    # publisher itself refuses to dial anything but the configured host:port list.
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        {{- range $kfKey := keys $kfPorts | sortAlpha }}
+        - port: {{ get $kfPorts $kfKey }}
+          protocol: TCP
+        {{- end }}
+{{- end }}

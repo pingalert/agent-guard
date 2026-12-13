@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.agent.run.resumed.json",
+  "title": "agp.agent.run.resumed",
+  "description": "An agent run resumed after an approval.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.agent.run.resumed"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agent-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "purpose",
+        "environment",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Declared purpose of the run."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777772b",
+      "source": "urn:pingalert:agentguard:agp:agents",
+      "type": "agp.agent.run.resumed",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agent-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "running",
+        "purpose": "example",
+        "environment": "local",
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ]
+}

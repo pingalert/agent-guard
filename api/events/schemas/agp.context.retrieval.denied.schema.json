@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.context.retrieval.denied.json",
+  "title": "agp.context.retrieval.denied",
+  "description": "A context retrieval was refused.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.context.retrieval.denied"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/context-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "decision",
+        "reason",
+        "purpose",
+        "classification",
+        "destination_kind",
+        "destination_region",
+        "max_classification",
+        "injection_threshold",
+        "on_injection",
+        "policy_digest",
+        "acl_version",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "decision": {
+          "type": "string",
+          "description": "Decision taken."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Declared purpose of the run."
+        },
+        "classification": {
+          "type": "string",
+          "description": "Classification labels, comma separated."
+        },
+        "destination_kind": {
+          "type": "string",
+          "description": "Kind of destination."
+        },
+        "destination_region": {
+          "type": "string",
+          "description": "Destination region."
+        },
+        "max_classification": {
+          "type": "string",
+          "description": "Highest classification the source allows."
+        },
+        "injection_threshold": {
+          "type": "string",
+          "description": "Injection score threshold."
+        },
+        "on_injection": {
+          "type": "string",
+          "description": "Action on injection."
+        },
+        "policy_digest": {
+          "type": "string",
+          "description": "Digest of the policy."
+        },
+        "acl_version": {
+          "type": "string",
+          "description": "ACL version used."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777740",
+      "source": "urn:pingalert:agentguard:agp:context",
+      "type": "agp.context.retrieval.denied",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/context-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "decision": "deny",
+        "reason": "purpose_not_allowed",
+        "purpose": "support",
+        "classification": "internal",
+        "destination_kind": "model",
+        "destination_region": "eu",
+        "max_classification": "internal",
+        "injection_threshold": "50",
+        "on_injection": "deny",
+        "policy_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "acl_version": "1",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

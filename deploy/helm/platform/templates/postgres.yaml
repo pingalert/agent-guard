@@ -1,0 +1,162 @@
+{{- if .Values.postgres.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image | quote }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.secretName | quote }}
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-h", "127.0.0.1", "-p", "5432"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app: postgres
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: control-api
+        - podSelector:
+            matchLabels:
+              app: outbox-publisher
+        - podSelector:
+            matchLabels:
+              batch.kubernetes.io/job-name: platform-migrate
+        {{- if and .Values.localCredentials.enabled .Values.migrations.enabled }}
+        # the local tenancy_app login hook (templates/local-app-login.yaml).
+        - podSelector:
+            matchLabels:
+              batch.kubernetes.io/job-name: platform-local-app-login
+        {{- end }}
+        {{- if eq (include "platform.toolgw.renders" .) "true" }}
+        # tool-gw reads risk-context and registry rows, only where it renders.
+        - podSelector:
+            matchLabels:
+              app: tool-gw
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+  egress: []
+{{- end }}
+{{- if .Values.localCredentials.enabled }}
+{{- /* Local/CI only (schema-enforced): generated at install time, kept across upgrades, never committed.
+control-api connects as tenancy_app (NOSUPERUSER, NOBYPASSRLS); its password is the
+controlApi.secretName key tenancy-app-password, which templates/local-app-login.yaml sets as the role's
+LOGIN password. The superuser DSN is only in platform-migrate-credentials, which only the migrate Job
+mounts (values-local.yaml migrations.secretName). */}}
+{{- $password := randAlphaNum 32 }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace .Values.postgres.secretName }}
+{{- if $existing }}{{- if $existing.data }}{{- if hasKey $existing.data "password" }}
+{{- $password = index $existing.data "password" | b64dec }}
+{{- end }}{{- end }}{{- end }}
+{{- $app := randAlphaNum 32 }}
+{{- $existingApp := lookup "v1" "Secret" .Release.Namespace .Values.controlApi.secretName }}
+{{- if $existingApp }}{{- if $existingApp.data }}{{- if hasKey $existingApp.data "tenancy-app-password" }}
+{{- $app = index $existingApp.data "tenancy-app-password" | b64dec }}
+{{- end }}{{- end }}{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.postgres.secretName }}
+  annotations:
+    platform.agentguard.pingalert.io/generated: local-only
+type: Opaque
+data:
+  password: {{ $password | b64enc | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ .Values.controlApi.secretName }}
+  annotations:
+    platform.agentguard.pingalert.io/generated: local-only
+type: Opaque
+data:
+  database-url: {{ printf "postgres://tenancy_app:%s@postgres:5432/postgres?sslmode=disable" $app | b64enc | quote }}
+  tenancy-app-password: {{ $app | b64enc | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: platform-migrate-credentials
+  annotations:
+    platform.agentguard.pingalert.io/generated: local-only
+type: Opaque
+data:
+  database-url: {{ printf "postgres://postgres:%s@postgres:5432/postgres?sslmode=disable" $password | b64enc | quote }}
+{{- end }}

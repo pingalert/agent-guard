@@ -1,0 +1,21 @@
+# Fragment owned by (HITL tool approval; HITL is not maker-checker).
+# Composed and validated by scripts/helm/compose_p4_values.py and loaded verbatim by
+# templates/p4-values-fragments.yaml. values.schema.json is closed and admits no agp.*, so
+# this key stays in its fragment file (never written into values.yaml).
+#
+# The key is the spec's agp.identity.hitl.enabled: compose_p4_values.py lets this fragment
+# (and only this fragment) set leaves under agp.identity.hitl (the spire pattern);
+# the rest of agp.identity stays owned by values-fragments/agp-identity.yaml.
+#
+# agp.identity.hitl gates the HITL approval API (internal/modules/governance/hitl, which also needs
+# agp.identity and exec.temporal), the HITLApprovalWorkflow registration
+# (internal/exec/temporal/hitl, pack agp.identity) and the Tool Gateway ApprovalGate
+# (internal/exec/toolgw approval_register.go). Disabled (the default): no approval route
+# (an indistinguishable 404), no workflow starts, DesiredWorkloads counts no HITL
+# workflow, and the gateway keeps answering the risk approve band with 412
+# hitl_required. The governance control migration 0010_hitl_approvals still runs and
+# retained approval requests are never deleted.
+agp:
+  identity:
+    hitl:
+      enabled: false

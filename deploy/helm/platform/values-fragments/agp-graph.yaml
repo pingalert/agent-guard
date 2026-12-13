@@ -1,0 +1,25 @@
+# Fragment owned by (registered-only capability graph). Loaded since DEPLOY-1:
+# scripts/helm/compose_p3_values.py and the p3 template accept it as a named P3 fragment and the
+# platform-p3-values ConfigMap carries it; no service reads that ConfigMap key yet. values.schema.json
+# stays closed to the top-level agp key, as before.
+# and admits no agp.* key (same recorded limitation as agp-identity.yaml); this key is
+# therefore not composable into values.yaml today and is recorded in this change's evidence
+# blocked_by.
+#
+# agp.graph gates the capability-graph HTTP API
+# (internal/modules/governance/graph): GET /v1/agents/capability-graph, a read-only
+# composition of the already-registered agent, tool and delegation registries. It is
+# entitled by default alongside agp.core -- the graph is a view over data the agp.core
+# purchase already grants access to, not a separately sold capability -- so its default
+# should track agp.core.enabled rather than default independently to false; the entitlement
+# resolver that would encode that bundling rule (internal/shared/kernel /
+# internal/shared/entitlement) is out of this change's scope, so today this key simply
+# starts disabled like every other fragment here, and the bundling intent is recorded for
+# whichever task wires agp.* into the closed schema and the entitlement resolver. Disabled
+# means no capability-graph route, UI navigation, consumer, workflow or desired workload,
+# and every path under it is an indistinguishable 404. This module owns no migration (it is
+# a read-time composition over already-migrated agent/tool/delegation tables, never a new
+# source of truth), so there is no control migration to note running with the pack off.
+agp:
+  graph:
+    enabled: false

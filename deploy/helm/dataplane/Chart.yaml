@@ -1,0 +1,9 @@
+apiVersion: v2
+name: dataplane
+description: Hybrid split data-plane chart -- the customer-operated plane (tool-gw, context-fw, workers, optional Temporal, optional SPIRE agent) that pulls work from and pushes heartbeats to the SaaS control chart over mandatory mTLS, with payload-local as the default
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0 <1.38.0"
+annotations:
+  agentguard.pingalert.io/pack: agp.hybrid

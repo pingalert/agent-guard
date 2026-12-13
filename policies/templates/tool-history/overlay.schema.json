@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ent-harness:policy-template:tool-history:overlay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["capabilities"],
+  "properties": {
+    "capabilities": {
+      "description": "One rule per capability. A capability with no rule is denied.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability", "principal_types", "max_risk"],
+        "properties": {
+          "capability": {"$ref": "#/$defs/capability"},
+          "principal_types": {
+            "description": "The principal types that may call the capability.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {"enum": ["agent", "user", "service"]}
+          },
+          "max_risk": {
+            "description": "The highest risk level the capability is allowed at. Risk level HIGH is always denied.",
+            "enum": ["low", "medium"]
+          },
+          "environments": {
+            "description": "The environments the rule applies in. Omitted: every environment.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {"enum": ["local", "ci", "staging", "prod-saas", "dedicated", "hybrid-control", "hybrid-dp", "airgap"]}
+          }
+        }
+      }
+    },
+    "deny_capabilities": {
+      "description": "Capabilities denied for every caller. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/capability"}
+    },
+    "deny_agent_capabilities": {
+      "description": "One capability denied for one agent. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id", "capability"],
+        "properties": {
+          "agent_id": {"$ref": "#/$defs/agent_id"},
+          "capability": {"$ref": "#/$defs/capability"}
+        }
+      }
+    },
+    "sensitive_read_tools": {
+      "description": "Tools that read sensitive material (a secret, a credential store). Once the agent has called one of them within its recent history (any run, whatever that call's outcome), an egress tool is denied. The history is the agent's last actions (32 by default) within the last 24 hours by default, filled by its own calls: the rule slows an exfiltration, it does not guarantee to stop it.",
+      "type": "array",
+      "maxItems": 200,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/capability"}
+    },
+    "egress_tools": {
+      "description": "Tools that send data out of the tenant (a web request, a message, an upload). Denied after a sensitive read in the agent's recent history; otherwise decided by the rules.",
+      "type": "array",
+      "maxItems": 200,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/capability"}
+    },
+    "deny_egress_without_history": {
+      "description": "Deny an agent's call of an egress tool when the gateway has no history for it (no proven agent identity), so the sensitive-read rule cannot be applied. On unless set to false.",
+      "type": "boolean"
+    },
+    "pre_approvals": {
+      "description": "Capped pre-approvals: an agent may call a capability without a human hold up to max_per_day times a day. Read by the risk gate; the policy itself ignores them.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id", "capability", "max_per_day"],
+        "properties": {
+          "agent_id": {"$ref": "#/$defs/agent_id"},
+          "capability": {"$ref": "#/$defs/capability"},
+          "max_per_day": {"type": "integer", "minimum": 1, "maximum": 10000}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+  },
+  "default": {
+    "capabilities": []
+  }
+}

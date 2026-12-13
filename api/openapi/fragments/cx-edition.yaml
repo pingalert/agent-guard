@@ -1,0 +1,118 @@
+# editions and licensing. Fragment only: composed into api/openapi/platform-v1.yaml by the CX owner glob
+# (--glob 'api/openapi/fragments/cx-*.yaml'). Inline block-style schemas only.
+# Backed by internal/shared/edition (the signed offline licence) and cmd/control-api's edition gate
+# (docs/product/editions.md).
+paths:
+  /v1/edition:
+    get:
+      operationId: getEdition
+      security:
+        - sessionCookie: []
+      summary: The installation's edition, licence status and the state of each enterprise feature
+      description: >-
+        The installation-level edition every authenticated principal of a tenant may read. Without a licence
+        (PLATFORM_LICENCE_FILE unset) the edition and status are oss and every feature is off. A licence that
+        failed to load (missing, unreadable, oversized, malformed, wrongly signed, a development key outside
+        local and ci) runs as the open-source edition: the edition is oss, the status invalid and reason names
+        the fault. A verified licence adds its trust (production or development), licence id, licensee, window,
+        grace end and max_tenants; its status is not_yet_valid, active, grace (the 14 days after expires_at,
+        features still on) or expired. Each feature's enabled is judged at the request. The body carries no key
+        material and no other tenant's data. Cache-Control is no-store; nothing is read but the licence loaded at
+        start, so there is no 503.
+
+        Without its feature, a gated route answers the 403 EnterpriseLicenceRequiredV1 (code
+        ERROR_CODE_V1_PERMISSION_DENIED, reason_code enterprise_licence_required, details ["feature:<id>"]),
+        after authentication and before the pack check, on the human and the service listener. The gated route
+        groups are: the compliance report and its verify (evidence.signed_packs); the policy bundles
+        (hybrid.data_planes); the hybrid data-plane registry (hybrid.data_planes); the audit exports (siem.sinks);
+        the event-subscription stream and its resume (siem.sinks); and tenant creation, POST /api/v1/tenants
+        (tenancy.multi_tenant). A change request of kind break_glass or sod_matrix (oversight.maker_checker) and an
+        event subscription of format ocsf, sentinel or secops (siem.sinks) are refused at create with the same body.
+      responses:
+        '200':
+          description: The installation's edition and every feature's state, in a fixed order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edition, status, features]
+                properties:
+                  edition:
+                    type: string
+                    description: oss without a verified licence, else the licence's edition
+                    enum: [oss, enterprise, evaluation, development]
+                  status:
+                    type: string
+                    enum: [oss, invalid, not_yet_valid, active, grace, expired]
+                  reason:
+                    type: string
+                    description: Status invalid only
+                    enum: [unreadable, oversized, malformed, unknown_key, signature, dev_key, keyring]
+                  trust:
+                    type: string
+                    enum: [production, development]
+                  licence_id:
+                    type: string
+                    format: uuid
+                  licensee:
+                    type: string
+                    maxLength: 128
+                  not_before:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  grace_until:
+                    type: string
+                    format: date-time
+                  max_tenants:
+                    type: integer
+                    minimum: 0
+                    maximum: 100000
+                    description: 0 is no limit (not enforced yet)
+                  features:
+                    type: array
+                    minItems: 10
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [id, enabled]
+                      properties:
+                        id:
+                          type: string
+                          enum:
+                            - inventory.cross_vendor
+                            - identity.vendor_connectors
+                            - oversight.maker_checker
+                            - tenancy.multi_tenant
+                            - evidence.signed_packs
+                            - siem.sinks
+                            - audit.object_lock
+                            - hybrid.data_planes
+                            - ops.fleet_status
+                            - quota.editions
+                        enabled:
+                          type: boolean
+        '401':
+          description: Unauthenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+components:
+  responses:
+    EnterpriseLicenceRequiredV1:
+      description: >-
+        The installation's licence does not enable the feature this route or change needs
+        (docs/product/editions.md). The only detail is the feature id; nothing tenant-specific is disclosed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorV1'
+          example:
+            code: ERROR_CODE_V1_PERMISSION_DENIED
+            message: enterprise licence required
+            request_id: '01999999-0000-7000-8000-000000000000'
+            details: ['feature:siem.sinks']
+            reason_code: enterprise_licence_required

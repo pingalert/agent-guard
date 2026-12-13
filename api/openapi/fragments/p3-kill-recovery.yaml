@@ -1,0 +1,248 @@
+# operator kill recovery (ack / re-enable / view). Additive to the
+# always-on Shared Plane :kill API (p3-kill.yaml); served from
+# internal/shared/kill/recovery.go via kill.RegisterHTTP, never editing http.go. Composed
+# into api/openapi/platform-v1.yaml by scripts/openapi/compose_p3_platform_v1.py
+# (EXPECTED_FRAGMENTS already lists this file). Inline block-style schemas only.
+paths:
+  /v1/kill/{id}:
+    get:
+      operationId: getKillById
+      security:
+        - sessionCookie: []
+      summary: Read the recovery state of one engaged kill
+      description: >
+        Requires an authenticated operator or admin (RBAC kill.engage), same as the
+        engage route. Returns KillRecoveryViewV1 for the kill named by id, scoped to the
+        authenticated tenant; a foreign tenant's kill or an unknown id are a
+        byte-identical 404. Never mutates a kill; each successful read appends one audit.read
+        row (resource kill) with a digest of the id, never the record. The response
+        also carries `enforced_at`, the tenant's enforcement coverage per point, a hint.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Current recovery state
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - &killRecoveryView
+                    type: object
+                    required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      scope:
+                        type: string
+                        enum: [agent_version, agent, tool, purpose, tenant]
+                      scope_id:
+                        type: string
+                      reason:
+                        type: string
+                      expires_at:
+                        type: [string, 'null']
+                        format: date-time
+                      ack_at:
+                        type: [string, 'null']
+                        format: date-time
+                        description: Set once acknowledged; recovery's required step before re-enable
+                      reenabled_at:
+                        type: string
+                        format: date-time
+                        description: Present only once re-enabled
+                      mttk_ms:
+                        type: [integer, 'null']
+                        description: ack_at - engaged_at (created_at) in milliseconds; null before acknowledge
+                      audit_event_id:
+                        type: string
+                        description: Most recent recovery audit event (ack, then re-enable), the real internal/shared/audit event id; absent while merely engaged
+                      status:
+                        type: string
+                        enum: [engaged, acknowledged, reenabled, expired]
+                        description: >
+                          reenabled always wins once set; otherwise a kill whose expires_at has
+                          passed is expired, even if it was already acknowledged (expiry can
+                          follow acknowledge); expired is terminal -- neither acknowledge nor
+                          re-enable succeeds once expired.
+                  - type: object
+                    required: [enforced_at]
+                    properties:
+                      enforced_at:
+                        type: array
+                        description: >
+                          One entry per enforcement point, always in this order: toolgw, modelgw,
+                          contextfw, a2a, run_start, runtime, hitl: the tenant's coverage per point, whatever the
+                          kill's scope. applies is false where the point never enforces a kill of this kill's
+                          scope (a tool kill at modelgw, run_start and runtime; a purpose kill at a2a); the entry
+                          keeps its status and last_poll_at. last_poll_at is when the point last read the kills
+                          while deciding for this tenant, as the point reported it (a hint: informational,
+                          unsigned, never a decision input). current: within 60 seconds; stale: longer ago;
+                          never_reported: no usable report; unknown: the reports could not be read.
+                        items:
+                          type: object
+                          required: [point, applies, status, last_poll_at]
+                          properties:
+                            point: {type: string, enum: [toolgw, modelgw, contextfw, a2a, run_start, runtime, hitl]}
+                            applies: {type: boolean}
+                            status: {type: string, enum: [current, stale, never_reported, unknown]}
+                            last_poll_at: {type: [string, 'null'], format: date-time}
+        '401':
+          description: Missing tenant context or authenticated operator
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Authenticated role is not operator or admin
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown id or a kill belonging to another tenant; byte-identical to any missing resource
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Retryable dependency failure (Postgres), or the read audit row could not be written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/kill/{id}/ack:
+    post:
+      operationId: postKillByIdAck
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Acknowledge an engaged kill (required before re-enable)
+      description: >
+        Requires an authenticated operator or admin. The body is closed and empty
+        (acknowledgement carries no fields of its own; the operator identity comes from
+        the trusted, authenticated actor). First-write-wins and idempotent for repeats
+        against the SAME kill: a kill already acknowledged by this or any other operator
+        returns its original ack_at unchanged, still 200 -- there is no ack body to
+        conflict over. ack_at and the acknowledging principal, one redacted audit row
+        (kill.ack) and the platform.kill.acknowledged PlatformCloudEventV1 commit in one
+        transaction; the kill's original fields (scope, scope_id, reason, expires_at) are
+        never modified. An expired, never-acknowledged kill refuses acknowledge (412);
+        once acknowledged, a later expiry does not undo it and this route keeps replaying
+        200. 409 is reachable only if the caller's Idempotency-Key header (bound by the
+        control-API mount) was already used for a DIFFERENT kill's ack -- the shared
+        outbox's own idempotency-key uniqueness, not a conflict over this kill's state.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, unevaluatedProperties: false}
+            example: {}
+      responses:
+        '200':
+          description: Acknowledged now, or already acknowledged (idempotent replay)
+          content:
+            application/json:
+              schema: *killRecoveryView
+        '400':
+          description: Non-empty or malformed body, unknown field, or null
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing tenant context or authenticated operator
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Authenticated role is not operator or admin
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown id or a kill belonging to another tenant; byte-identical to any missing resource
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: The Idempotency-Key header was already used for a different kill's acknowledge
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The kill's expires_at has already passed and it was never acknowledged (expired is terminal)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Retryable dependency failure (Postgres); nothing is recorded, audited or published
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/kill/{id}/reenable:
+    post:
+      operationId: postKillByIdReenable
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Safely re-enable exactly the confirmed scope of an acknowledged kill
+      description: >
+        Requires an authenticated operator or admin, and that the kill was already
+        acknowledged (POST .../ack) -- an unacknowledged re-enable is 400, and an expired
+        kill refuses re-enable outright (412), acknowledged or not: expired is terminal.
+        scope and scope_id must confirm exactly the kill being addressed (a stale UI, or
+        any scope/scope_id that does not match, fails closed with 400: "re-enable of a
+        different scope fails closed" -- this route never silently un-kills a different
+        entry). evidence is an optional post-incident operator note; like reason, only
+        its digest is audited. A replay with the same scope/scope_id/evidence against an
+        already re-enabled kill returns the same result (200); a differing body against an
+        already re-enabled kill is 409 -- including when two operators race to re-enable
+        the same kill with different confirmations: exactly one succeeds and the other
+        gets 409, never a false 200. On success, reenabled_at and the re-enabling
+        principal, one redacted audit row (kill.reenable) and the
+        platform.kill.reenabled PlatformCloudEventV1 commit in one transaction; the
+        tenant's signed deny list is then rebuilt from Postgres so the gateway stops
+        denying only this scope (every other engaged kill for the tenant is unaffected).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              unevaluatedProperties: false
+              required: [scope, scope_id]
+              properties:
+                scope:
+                  type: string
+                  enum: [agent_version, agent, tool, purpose, tenant]
+                  description: Must equal the kill's own scope
+                scope_id:
+                  type: string
+                  maxLength: 128
+                  description: Must equal the kill's own scope_id
+                evidence:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: Optional post-incident note; only its digest is audited
+            example:
+              scope: agent
+              scope_id: 01999999-0000-7000-8000-0000000000a1
+              evidence: confirmed benign, root cause fixed
+      responses:
+        '200':
+          description: Re-enabled now, or an idempotent replay of the same confirmation
+          content:
+            application/json:
+              schema: *killRecoveryView
+        '400':
+          description: >
+            Missing/null/malformed field, unknown field, unknown scope, scope/scope_id
+            that does not match the kill's own scope (fails closed), or re-enable before
+            acknowledge on a kill that has not expired
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing tenant context or authenticated operator
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Authenticated role is not operator or admin
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown id or a kill belonging to another tenant; byte-identical to any missing resource
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Already re-enabled with a different scope/scope_id/evidence, including the loser of a concurrent re-enable with a different confirmation
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The kill's expires_at has already passed (expired is terminal, whether or not it was ever acknowledged)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Retryable dependency failure (Postgres); nothing is recorded, audited or published
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

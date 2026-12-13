@@ -1,0 +1,352 @@
+# resource-scoped role bindings and agent sets. Composed into api/openapi/platform-v1.yaml
+# by scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only; anchors are cxRoleBinding-prefixed.
+# Backed by internal/shared/rbac/binding (core RBAC, no pack).
+paths:
+  /v1/rbac/role-bindings:
+    post:
+      operationId: postRbacRoleBindings
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Bind a SCIM user or group to a role on an agent set (entitlement.manage; Idempotency-Key replay returns the same binding)
+      description: >-
+        A role binding is {subject: principal | group, role, scope: agent_set(owner group)}. Its subject is an active
+        SCIM user (kind principal) or an active SCIM group (kind group); its agent set is the agents whose sponsor is
+        a member of one active SCIM owner group. A binding confers only its role's scoped actions (approval.deny,
+        delegation.revoke and riskcontext.reject for agent-owner), and only to a caller whose own role is the
+        binding's role: a binding never widens a role. Only agent-owner may be bound, and only the agent_set scope
+        exists. A sponsor covers its own agents without a binding. The caller's SCIM user is the active SCIM user
+        whose externalId is the session's IdP subject. Only an admin (entitlement.manage) creates or revokes
+        bindings; each write is audited with a CloudEvent (platform.rbac.role-binding.created), whose data holds
+        kinds, the role and digests, never an id or a name. A body over 64 KiB is 400 (never 413). There is no cap
+        on bindings and no 429.
+      parameters:
+        - &cxRoleBindingIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, role, scope]
+              properties:
+                subject: &cxRoleBindingSubject
+                  type: object
+                  required: [kind, id]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [principal, group]
+                    id:
+                      type: string
+                      format: uuid
+                      description: The SCIM principal id of an active user (principal) or group (group)
+                role:
+                  type: string
+                  enum: [agent-owner]
+                scope: &cxRoleBindingScope
+                  type: object
+                  required: [kind, owner_group_id]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [agent_set]
+                    owner_group_id:
+                      type: string
+                      format: uuid
+                      description: The SCIM principal id of an active group; its members' sponsored agents are the set
+      responses:
+        '201':
+          description: The binding (on replay, in its current state, which may be revoked)
+          content:
+            application/json:
+              schema: &cxRoleBinding
+                type: object
+                required: [id, subject, role, scope, state, created_by, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  subject: *cxRoleBindingSubject
+                  role:
+                    type: string
+                    enum: [agent-owner]
+                  scope: *cxRoleBindingScope
+                  state:
+                    type: string
+                    enum: [active, revoked]
+                  created_by:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  revoked_by:
+                    type: string
+                    format: uuid
+                    description: Present only once revoked
+                  revoked_at:
+                    type: string
+                    format: date-time
+                    description: Present only once revoked
+        '400': &cxRoleBindingInvalid
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. An unknown JSON field, a body over 64 KiB, trailing data, an unknown or
+            repeated query parameter, a bad limit or cursor, an invalid binding (a role other than agent-owner, a
+            scope other than agent_set, a malformed id), an unknown or inactive subject or owner group, a subject of
+            the wrong kind, or a missing Idempotency-Key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxRoleBindingUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxRoleBindingForbidden
+          description: >-
+            ERROR_CODE_V1_PERMISSION_DENIED. Caller lacks the capability (entitlement.manage to write;
+            entitlement.manage or audit.read to read)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: >-
+            ERROR_CODE_V1_ALREADY_EXISTS. A live binding of the same subject, role and owner group exists, or the
+            Idempotency-Key was used with another body or by another caller
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxRoleBindingUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. Database unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getRbacRoleBindings
+      security:
+        - sessionCookie: []
+      summary: List the tenant's live role bindings by id, paged (entitlement.manage or audit.read)
+      description: >-
+        The live (not revoked) bindings of the caller's tenant, ordered by id. A binding whose subject or owner group
+        was deactivated grants nothing but is still listed active; revoke it. next_cursor is the last id of a full
+        page, null on the last page.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: One page of live bindings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: *cxRoleBinding
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400': *cxRoleBindingInvalid
+        '401': *cxRoleBindingUnauthenticated
+        '403': *cxRoleBindingForbidden
+        '503': *cxRoleBindingUnavailable
+  /v1/rbac/role-bindings/{id}:
+    get:
+      operationId: getRbacRoleBindingsById
+      security:
+        - sessionCookie: []
+      summary: Read one role binding of the tenant, live or revoked (entitlement.manage or audit.read)
+      parameters:
+        - &cxRoleBindingID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The binding
+          content:
+            application/json:
+              schema: *cxRoleBinding
+        '400': *cxRoleBindingInvalid
+        '401': *cxRoleBindingUnauthenticated
+        '403': *cxRoleBindingForbidden
+        '404': &cxRoleBindingNotFound
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown id, another tenant's, or an id that is not a canonical UUID
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxRoleBindingUnavailable
+    delete:
+      operationId: deleteRbacRoleBindingsById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Revoke a live role binding (entitlement.manage); the row is kept as revoked, and a replay of the Idempotency-Key is 204
+      description: >-
+        A revoke is one-way and takes effect at the next request. The audit row and the CloudEvent
+        platform.rbac.role-binding.revoked carry kinds, the role and digests, never an id or a name.
+      parameters:
+        - *cxRoleBindingID
+        - *cxRoleBindingIdempotency
+      responses:
+        '204':
+          description: Revoked
+        '400': *cxRoleBindingInvalid
+        '401': *cxRoleBindingUnauthenticated
+        '403': *cxRoleBindingForbidden
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown, foreign, malformed or already revoked binding
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: ERROR_CODE_V1_ALREADY_EXISTS. Idempotency-Key reused with another binding or by another caller
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxRoleBindingUnavailable
+  /v1/rbac/effective:
+    get:
+      operationId: getRbacEffective
+      security:
+        - sessionCookie: []
+      summary: Explain who may do what (self, any role; another principal, entitlement.manage or audit.read)
+      description: >-
+        Every action of rbac.matrix.v2 (or the one named by action) with its decision, from the same checks
+        the call sites make: allow (the role holds it tenant-wide; grant.scope tenant), scoped (the role holds it only
+        on covered agents; grant.scope covered_agents) or deny (reason not_granted). When a decision is scoped,
+        coverage lists what it holds on: agents whose sponsor is one of sponsors, and agents of the owner group of
+        each counted binding (live, the principal's own role, an active subject holding the principal's SCIM user,
+        an active owner group), at most 200 by id (truncated when more count). A resource that names no agent (a
+        blast-radius proposal) is never covered. A decision is the reviewed RBAC matrix's; pack entitlements,
+        separation-of-duties checks and module rules may still refuse a call. Without principal the caller is
+        explained in its session's role (role_source session); role is then refused. With principal (another
+        principal) the caller needs entitlement.manage or audit.read and must name role (role_source asserted): the
+        platform stores no principal's role, which the IdP's groups give at each login. Explain a person by their
+        SCIM user id; a login id lists no bindings; coverage.resolved says which (session for the caller, scim_user
+        when principal is this tenant's SCIM user, none otherwise). Another principal's SCIM self is its SCIM user's
+        externalId; agents sponsored by its login principal id are not counted as its own. A login id, an unknown
+        id, or another tenant's id is explained like any principal with no SCIM user here (resolved none). A
+        service identity gets 403 unless a deployment's service allowlist names the route; such a caller acts as
+        auditor, may explain any principal of its tenant, and every call is audited by the service guard. A
+        session caller's call is not audited; nothing is cached.
+      parameters:
+        - name: principal
+          in: query
+          required: false
+          description: Another principal, by its SCIM user id (a login id lists no bindings; coverage.resolved says which); absent, or the caller's own id, explains the caller
+          schema:
+            type: string
+            format: uuid
+        - name: role
+          in: query
+          required: false
+          description: A role of rbac.matrix.v2; required with principal, refused without it
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          description: One action of rbac.matrix.v2; absent explains every action
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The explanation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [matrix_version, bundle_id, principal, actions, coverage]
+                properties:
+                  matrix_version:
+                    type: string
+                  bundle_id:
+                    type: string
+                    description: rbac.matrix.v2:sha256:<digest of the reviewed matrix the decisions were made against>
+                  principal:
+                    type: object
+                    required: [id, role, role_source]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      role:
+                        type: string
+                      role_source:
+                        type: string
+                        enum: [session, asserted]
+                  actions:
+                    type: array
+                    items:
+                      type: object
+                      required: [action, decision]
+                      properties:
+                        action:
+                          type: string
+                        decision:
+                          type: string
+                          enum: [allow, scoped, deny]
+                        grant:
+                          type: object
+                          description: Present for allow and scoped
+                          required: [role, scope]
+                          properties:
+                            role:
+                              type: string
+                            scope:
+                              type: string
+                              enum: [tenant, covered_agents]
+                        reason:
+                          type: string
+                          enum: [not_granted]
+                          description: Present for deny
+                  coverage:
+                    type: [object, 'null']
+                    description: Null unless a decision is scoped
+                    required: [sponsors, bindings, truncated, resolved]
+                    properties:
+                      sponsors:
+                        type: array
+                        items:
+                          type: string
+                          format: uuid
+                      bindings:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, subject, scope]
+                          properties:
+                            id:
+                              type: string
+                              format: uuid
+                            subject: *cxRoleBindingSubject
+                            scope: *cxRoleBindingScope
+                      truncated:
+                        type: boolean
+                      resolved:
+                        type: string
+                        enum: [session, scim_user, none]
+                        description: >-
+                          How the principal was found: session (the caller), scim_user (this tenant's SCIM user with
+                          that id) or none (no SCIM user of this tenant, such as a login id: no binding can be listed)
+        '400':
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. A query that does not parse, an unknown, repeated or empty parameter, a
+            principal that is not a canonical lowercase UUID, an unknown role or action, role without another
+            principal, or another principal without role
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *cxRoleBindingUnauthenticated
+        '403':
+          description: >-
+            ERROR_CODE_V1_PERMISSION_DENIED. Another principal asked without entitlement.manage or audit.read, or a
+            caller without a matrix role
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxRoleBindingUnavailable

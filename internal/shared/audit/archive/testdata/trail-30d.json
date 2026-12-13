@@ -1,0 +1,612 @@
+{
+  "description": "Seeded 30-day agent trail: 60 audit events for one agent, two per day, anchored at window_end minus 30 days. Payload values are strings (audit_crypto.payload_safe).",
+  "tenant_id": "01999999-0000-7000-8000-00000000c001",
+  "foreign_tenant_id": "01999999-0000-7000-8000-00000000c002",
+  "agent_id": "01999999-0000-7000-8000-00000000a0a1",
+  "principal_id": "01999999-0000-7000-8000-00000000b001",
+  "window_end": "2026-09-28T00:00:00Z",
+  "window_days": 30,
+  "segment_size": 16,
+  "events": [
+    {
+      "offset_minutes": 60,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-00-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 660,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-00-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 1500,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-01-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 2100,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-01-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 2940,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-02-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 3540,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-02-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 4380,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-03-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 4980,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-03-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 5820,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-04-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 6420,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-04-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 7260,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-05-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 7860,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-05-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 8700,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-06-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 9300,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-06-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 10140,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-07-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 10740,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-07-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 11580,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-08-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 12180,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-08-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 13020,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-09-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 13620,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-09-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 14460,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-10-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 15060,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-10-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 15900,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-11-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 16500,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-11-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 17340,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-12-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 17940,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-12-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 18780,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-13-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 19380,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-13-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 20220,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-14-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 20820,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-14-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 21660,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-15-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 22260,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-15-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 23100,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-16-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 23700,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-16-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 24540,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-17-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 25140,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-17-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 25980,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-18-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 26580,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-18-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 27420,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-19-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 28020,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-19-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 28860,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-20-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 29460,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-20-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 30300,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-21-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 30900,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-21-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 31740,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-22-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 32340,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-22-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 33180,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-23-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 33780,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-23-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 34620,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-24-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 35220,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-24-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 36060,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-25-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 36660,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-25-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 37500,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-26-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 38100,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-26-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 38940,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-27-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 39540,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-27-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 40380,
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-28-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 40980,
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "payload": {
+        "step": "day-28-slot-1",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 41820,
+      "action": "policy.decision",
+      "resource": "policy",
+      "outcome": "denied",
+      "payload": {
+        "step": "day-29-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "offset_minutes": 42420,
+      "action": "agent.run.finish",
+      "resource": "agent_run",
+      "outcome": "success",
+      "payload": {
+        "step": "day-29-slot-1",
+        "summary": "redacted agent step"
+      }
+    }
+  ]
+}

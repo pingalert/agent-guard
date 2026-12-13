@@ -1,0 +1,46 @@
+name: attach-sdk-sample
+on:
+  pull_request:
+    paths:
+      - 'sdks/python/**'
+      - 'sdks/typescript/**'
+      - 'examples/attach-langgraph/**'
+      - '.github/workflows/attach-sdk-sample.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'sdks/python/**'
+      - 'sdks/typescript/**'
+      - 'examples/attach-langgraph/**'
+      - '.github/workflows/attach-sdk-sample.yml'
+jobs:
+  attach-sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Provision pinned Node and pnpm
+        run: bash scripts/provision_toolchain.sh
+      - name: Require pinned versions
+        run: |
+          export PATH="$VERSION_CHECK_HOME/bin:$VERSION_CHECK_HOME/node/bin:/usr/local/bin:/usr/bin:/bin"
+          test "$(node --version)" = v24.21.0
+          test "$(corepack pnpm --version)" = 12.4.2
+      # Unit: SDK unit with recorded server (plan command 1). Standard
+      # library only; no third-party Python package is installed.
+      - name: Python SDK recorded-server unit tests
+        run: python3 -m unittest discover -s sdks/python/tests -p 'test_recorded_server.py'
+      # Unit: SDK unit with recorded server (plan command 2). Only pinned
+      # devDependencies (typescript, vitest) are installed; no paid model
+      # API and no live gateway is ever dialed.
+      - name: TypeScript SDK recorded-server unit tests
+        run: |
+          export PATH="$VERSION_CHECK_HOME/bin:$VERSION_CHECK_HOME/node/bin:/usr/local/bin:/usr/bin:/bin"
+          corepack pnpm --dir sdks/typescript install --frozen-lockfile
+          corepack pnpm --dir sdks/typescript exec vitest run tests/recorded-server.test.ts
+      # Integration: sample LangGraph-attach script against a local gw
+      # (plan command 3). Replay only -- no live gateway, no langgraph
+      # package, no paid model API.
+      - name: LangGraph attach sample (replay only)
+        run: python3 examples/attach-langgraph/main.py --gateway http://127.0.0.1:18080 --recorded examples/attach-langgraph/testdata/local-gw.httprr

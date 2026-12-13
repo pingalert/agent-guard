@@ -1,0 +1,27 @@
+# Fragment owned by (agp.shadow). Loaded verbatim, skip-if-absent, by
+# templates/p6-values-fragments.yaml and validated by scripts/helm/compose_p6_values.py.
+# It is not merged into values.yaml while values.schema.json (closed) rejects the
+# top-level agp key; see the task evidence blocked_by.
+#
+# agp.shadow gates the observe-only shadow inventory API
+# (internal/modules/governance/shadow): authenticated inventory connectors create
+# origin=discovered agents with 0 percent coverage that can never QUALIFY; connectors
+# pull and normalize only and have no execute path. Disabled (the default) means no
+# shadow route, UI navigation, consumer, workflow or desired workload, and every shadow
+# path is an indistinguishable 404. The governance control migration
+# (migrations/modules/governance/0004_shadow_inventory) still runs with the pack off, and
+# retained observations are never deleted. Optional pack; not on the v1 core path.
+#
+# agp.shadow.cron is the optional scheduled pull (templates/shadow-inventory-cron.yaml):
+# CronJob platform-shadow-sync runs cmd/shadow-sync for every enabled connector of the tenant connector
+# registry. It defaults off; with modules.governance, the pack or the cron off the desired workload is
+# zero. Enabling it also needs agp.shadow.saas_inventory (enabled, egress_allowed_hosts, auth_secret_name)
+# and opsJobs.shadowSync in values (image, database Secret, principal). schedule: minute, then hour as a
+# star, a star-slash-N (N 1 to 12) or one fixed hour, then three stars; the alerts are sized from it.
+# docs/operator/shadow-inventory.md.
+agp:
+  shadow:
+    enabled: false
+    cron:
+      enabled: false
+      schedule: 17 */6 * * *

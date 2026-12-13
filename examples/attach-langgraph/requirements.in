@@ -1,0 +1,5 @@
+# The one third-party requirement of the demo agent image: LangGraph at one
+# exact version. Everything else in requirements.lock is what this line pulls in; nothing is added
+# by hand. Regenerate the lock with examples/attach-langgraph/lock.sh after changing it, and change
+# the LangGraph pin of deploy/toolchain.toml in the same commit (ci/version-check compares them).
+langgraph==1.2.14

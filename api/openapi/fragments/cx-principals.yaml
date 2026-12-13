@@ -1,0 +1,97 @@
+# tenant principal directory. Fragment only: composed into api/openapi/platform-v1.yaml by the
+# CX owner glob (--glob 'api/openapi/fragments/cx-*.yaml'). Inline block-style schemas only.
+# Backed by internal/shared/directory (the tenant's active SCIM users; active SCIM groups on request).
+paths:
+  /v1/principals:
+    get:
+      operationId: getPrincipals
+      security:
+        - sessionCookie: []
+      summary: List the tenant's people - active user principals, by principal id, paged (dataset.read)
+      description: >-
+        The people a governance form can name (an auditor, a grantor, a sponsor), so a picker need not
+        hard-code them. The tenant's active users are listed by default; with kind=group, its active SCIM
+        groups are listed instead (the owner groups that define agent sets and the group subjects
+        of role bindings), each as its principal id and display name, never its members. Deactivated users
+        and groups are never listed. A user item carries the principal id, the display name and, only for a role that holds
+        agent.manage, entitlement.manage or dataset.write, the user name (the login key), and nothing
+        else: no role, group, external id or member list. The tenant comes only from the verified identity and the
+        read is bound to it (forced row-level security and an explicit tenant predicate). Identity and
+        capability are checked before the parameters. A parameter given with an empty value is treated
+        as absent; an unknown or repeated parameter, a limit outside 1..200 or a cursor that is not a
+        principal id or a kind other than user and group is 400. next_cursor is the last principal id of the page, null on the last page.
+        Nothing is written. Cache-Control is no-store.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: kind
+          in: query
+          required: false
+          description: user (the default) lists active users; group lists active SCIM groups. Any other value is 400.
+          schema:
+            type: string
+            enum: [user, group]
+            default: user
+      responses:
+        '200':
+          description: One page of people
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [principal_id, display_name]
+                      properties:
+                        principal_id:
+                          type: string
+                          format: uuid
+                        user_name:
+                          type: string
+                          description: Users only, and only for a role that may see it; a group item never carries it
+                        display_name:
+                          type: string
+                          description: May be empty when the identity provider supplied none
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Unknown or repeated query parameter, or a bad limit, cursor or kind
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller lacks dataset.read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'

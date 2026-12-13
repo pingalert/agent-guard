@@ -1,0 +1,17 @@
+{
+  "agp.a2a": "enabled",
+  "agp.autonomy.l4": "enabled",
+  "agp.context": "enabled",
+  "agp.core": "enabled",
+  "agp.graph": "enabled",
+  "agp.hybrid": "enabled",
+  "agp.identity": "enabled",
+  "agp.marketplace": "enabled",
+  "agp.policy": "enabled",
+  "agp.shadow": "enabled",
+  "agp.shadow.saas_inventory": "enabled",
+  "agp.sre": "enabled",
+  "agp.tools": "enabled",
+  "exec.modelgw": "enabled",
+  "exec.temporal": "enabled"
+}

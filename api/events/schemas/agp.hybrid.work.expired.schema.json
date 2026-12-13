@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.hybrid.work.expired.json",
+  "title": "agp.hybrid.work.expired",
+  "description": "Produced work expired unclaimed; the subject is the data plane.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.hybrid.work.expired"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/hybrid-work-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "source_kind",
+        "source_id",
+        "dataplane_id",
+        "item_count",
+        "lease_until"
+      ],
+      "properties": {
+        "source_kind": {
+          "type": "string",
+          "description": "Kind of the producing source."
+        },
+        "source_id": {
+          "type": "string",
+          "description": "Identifier of the producing source."
+        },
+        "dataplane_id": {
+          "type": "string",
+          "description": "Data plane identifier."
+        },
+        "item_count": {
+          "type": "string",
+          "description": "Number of ledger items."
+        },
+        "lease_until": {
+          "type": "string",
+          "description": "RFC 3339 end of the lease."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777763",
+      "source": "urn:pingalert:agentguard:agp:hybrid",
+      "type": "agp.hybrid.work.expired",
+      "subject": "dp-1",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/hybrid-work-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "source_kind": "queue",
+        "source_id": "source-1",
+        "dataplane_id": "dp-1",
+        "item_count": "1",
+        "lease_until": "2026-11-30T09:00:00Z"
+      }
+    }
+  ]
+}

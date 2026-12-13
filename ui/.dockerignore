@@ -1,0 +1,15 @@
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/artifacts
+**/.superpowers
+**/.worktrees
+**/.git
+**/generated
+**/secrets
+**/dist
+/coverage
+**/__pycache__
+**/*.test.ts
+**/*.test.tsx

@@ -1,0 +1,20 @@
+# Fragment owned by (agp.a2a). Loaded verbatim, skip-if-absent, by
+# templates/p6-values-fragments.yaml and validated by scripts/helm/compose_p6_values.py.
+# It is not merged into values.yaml while values.schema.json (closed) rejects the
+# top-level agp key; see the task evidence blocked_by.
+#
+# agp.a2a gates peer agent calls: the A2A PeerCall API and coverage view
+# (internal/modules/governance/a2a, UI /a2a) and the Tool Gateway PeerCallGuard
+# (internal/exec/toolgw, process flag AGP_A2A_ENABLED). A PeerCall hands a callee a trust
+# tier (untrusted < internal < prod-write) no higher than the caller's own, at the caller's
+# depth + 1 (cap 3; depth 4 is 412). Disabled (the default) means no A2A route, UI
+# navigation, consumer, workflow or desired workload, every A2A path is an
+# indistinguishable 404, and the gateway skips the guard (the P3/P4 pipeline is unchanged).
+# Enabled, every agent-to-agent tool call must be proven by a live PeerCall and a live source
+# grant chain (deny-closed). agp.a2a requires agp.identity (agp.identity.enabled): with a2a on
+# and identity off the gateway denies every agent-principal call (412 a2a_requires_identity).
+# The governance control migration (migrations/modules/governance/0007_a2a) still runs with
+# the pack off, and retained peer calls are never deleted. Optional pack; not v1 core path.
+agp:
+  a2a:
+    enabled: false

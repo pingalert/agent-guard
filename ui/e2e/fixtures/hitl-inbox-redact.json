@@ -1,0 +1,74 @@
+{
+  "description": "Approval review view: the args binding and the risk breakdown (the inbox shows no related gold). recorded_item is one GET /v1/approvals item in the public wire shape of internal/modules/governance/hitl ApprovalRequest (ui/e2e/approval-inbox.spec.ts asserts the live harness item has exactly this key set). The public API never returns argument content; injected simulates a server that later adds argument, envelope or credential data next to the allowlisted fields. Every sentinel matches token|secret|password|api_key and must never reach the DOM, component props or logs. smuggled lists allowlisted fields carrying a secret-shaped value: each must make the item unverifiable (fail closed), never render. The live e2e files the refund invocation of hitl-refund-approve.json (the harness accepts only that refused call), whose arguments rf_1001/amount_minor must not render either.",
+  "base_fixture": "hitl-refund-approve.json",
+  "sentinels": [
+    "api_key_live_SENTINEL_7f3a91",
+    "password-SENTINEL-hunter2",
+    "secret_SENTINEL_q9Zx",
+    "token_SENTINEL_eyJhbGciOiJIUzI1NiJ9",
+    "Bearer token_SENTINEL_hdr"
+  ],
+  "recorded_item": {
+    "id": "01999999-0000-7000-8000-00000000a001",
+    "tenant_id": "01999999-0000-7000-8000-000000000001",
+    "kind": "tool_invoke",
+    "agent_run_id": "01999999-0000-7000-8000-00000000e501",
+    "capability": "payments.refund.execute",
+    "tool_version": 1,
+    "resource": {"type": "refund", "id": "01999999-0000-7000-8000-00000000d501"},
+    "environment": "staging",
+    "args_ref": "tenants/01999999-0000-7000-8000-000000000001/hitl/approvals/01999999-0000-7000-8000-00000000a001/invocation.json",
+    "args_sha256": "5d41402abc4b2a76b9719d911017c592ae2f8d4e6b1c3a9f0e7d6c5b4a392817",
+    "risk_score": 85,
+    "risk_breakdown": [
+      {"factor": "base_risk", "points": 12},
+      {"factor": "environment", "points": 15},
+      {"factor": "blast_radius", "points": 0},
+      {"factor": "reversibility", "points": 25},
+      {"factor": "trust", "points": 2},
+      {"factor": "chain_depth", "points": 16},
+      {"factor": "labels", "points": 15}
+    ],
+    "state": "pending",
+    "requester_principal_id": "01999999-0000-7000-8000-0000000000f7",
+    "decider_principal_id": null,
+    "created_at": "2026-09-30T12:00:01Z",
+    "expires_at": "2026-09-30T13:00:01Z",
+    "decided_at": null,
+    "token_state": "none",
+    "resume_state": "waiting",
+    "resumed_at": null
+  },
+  "injected": {
+    "arguments": {"refund_id": "rf_1001", "api_key": "api_key_live_SENTINEL_7f3a91", "password": "password-SENTINEL-hunter2", "nested": {"client_secret": "secret_SENTINEL_q9Zx"}},
+    "invocation": {"arguments": {"token": "token_SENTINEL_eyJhbGciOiJIUzI1NiJ9"}},
+    "envelope": {"labels": {"authorization": "Bearer token_SENTINEL_hdr"}},
+    "capability_token": "token_SENTINEL_eyJhbGciOiJIUzI1NiJ9",
+    "args": "api_key=api_key_live_SENTINEL_7f3a91&password=password-SENTINEL-hunter2"
+  },
+  "smuggled": [
+    {"field": "args_ref", "value": "tenants/01999999-0000-7000-8000-000000000001/hitl/approvals/01999999-0000-7000-8000-00000000a001/invocation.json?api_key=api_key_live_SENTINEL_7f3a91"},
+    {"field": "args_sha256", "value": "secret_SENTINEL_q9Zx"},
+    {"field": "environment", "value": "password-SENTINEL-hunter2"},
+    {"field": "resource", "value": {"type": "refund", "id": "01999999-0000-7000-8000-00000000d501", "token": "token_SENTINEL_eyJhbGciOiJIUzI1NiJ9"}},
+    {"field": "resource", "value": {"type": "Bearer token_SENTINEL_hdr", "id": "01999999-0000-7000-8000-00000000d501"}},
+    {"field": "capability", "value": "api_key_live_SENTINEL_7f3a91"},
+    {"field": "kind", "value": "secret_SENTINEL_q9Zx"},
+    {"field": "risk_breakdown", "value": [{"factor": "base_risk", "points": 12, "note": "password-SENTINEL-hunter2"}]},
+    {"field": "risk_breakdown", "value": [{"factor": "secret_SENTINEL_q9Zx", "points": 12}]}
+  ],
+  "expect": {
+    "risk_score": 85,
+    "factor_labels": {
+      "base_risk": "Tool base risk",
+      "environment": "Environment",
+      "blast_radius": "Blast radius",
+      "reversibility": "Irreversible action",
+      "trust": "Agent trust",
+      "chain_depth": "Delegation depth",
+      "labels": "Sensitive labels"
+    },
+    "argument_values": ["rf_1001", "amount_minor"],
+    "denied_state": "denied"
+  }
+}

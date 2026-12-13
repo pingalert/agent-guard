@@ -1,0 +1,76 @@
+PingAlert Agent Guard Enterprise Licence (DRAFT — requires legal review before use)
+This draft is not an offer of a licence, and grants no rights, until it has been reviewed and issued by the Licensor.
+
+1. Definitions
+
+"Licensor" means PingAlert.IO.
+
+"Software" means the PingAlert Agent Guard source code and the binaries built from it, as distributed by the Licensor.
+
+"Enterprise Software" means the files in the ee/ directory of the Software and every path listed in the file
+ee/PATHS, including any modification of them. A file entry in ee/PATHS covers that file; a directory entry covers
+everything below it.
+
+"Licence Key" means a licence document signed by the Licensor that names the licensee, the enterprise features it
+covers and its term, and that the Software verifies at start.
+
+"Production Use" means any use of the Software to process real data of an organisation, or to provide a service to
+anyone, other than Evaluation Use.
+
+"Evaluation Use" means use of the Software for evaluation, development, testing or demonstration, with no real data
+of an organisation and no service provided to others.
+
+"You" means the individual or legal entity exercising rights under this licence.
+
+2. Use
+
+You may run the Software, including the Enterprise Software compiled into it, for any purpose. The enterprise
+features that the Enterprise Software implements may be used in Production Use only under a valid Licence Key that
+lists them, and only within that Licence Key's term. Evaluation Use of the enterprise features needs no Licence Key.
+
+3. Source
+
+The source of the Enterprise Software is visible. You may read it, and you may modify it for Evaluation Use and for
+developing changes to the Software. Any modification of the Enterprise Software, and any work you derive from it,
+stays under this licence.
+
+4. No circumvention
+
+You may not disable, bypass, alter or remove the Licence Key check, the feature gates of the Software or this notice,
+and you may not use a development trust root, a development key or a development licence for Production Use, nor
+help anyone else do any of these.
+
+5. No sublicensing or separate distribution
+
+You may not sublicense, sell, rent or lease the Enterprise Software, and you may not distribute the Enterprise
+Software, or any modification of it, apart from the Software it belongs to.
+
+6. Apache-2.0 parts
+
+Every part of the Software outside the Enterprise Software stays licensed under the Apache License, Version 2.0 (see
+LICENSE). Nothing in this licence limits your rights under that licence for those parts.
+
+7. Contributions
+
+If you submit a contribution to the Enterprise Software, you grant the Licensor a perpetual, worldwide,
+non-exclusive, royalty-free, irrevocable licence to use, modify, distribute and sublicense it as part of the
+Software, under this licence or any other.
+
+8. Termination
+
+This licence ends automatically if you breach it. On termination you must stop Production Use of the enterprise
+features. Clauses 4, 5, 9, 10 and 11 survive termination.
+
+9. No warranty
+
+THE SOFTWARE, INCLUDING THE ENTERPRISE SOFTWARE, IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+10. Limitation of liability
+
+TO THE EXTENT THE LAW ALLOWS, THE LICENSOR IS NOT LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL, INCIDENTAL OR
+CONSEQUENTIAL DAMAGES ARISING FROM THE SOFTWARE OR ITS USE, EVEN IF ADVISED OF THEIR POSSIBILITY.
+
+11. Governing law
+
+This licence is governed by the laws of [GOVERNING LAW].

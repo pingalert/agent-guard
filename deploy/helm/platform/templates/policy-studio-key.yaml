@@ -1,0 +1,36 @@
+{{- /*
+the Policy Studio's keys. Renders nothing; platform.policyStudio resolves and validates the
+values for templates/control-api.yaml, templates/tool-gw.yaml and templates/worker-temporal.yaml.
+
+  policyStudio.publicKeySecretName   operator Secret, item public-keys.pem: one to eight PKIX
+                                     "PUBLIC KEY" PEM blocks (ECDSA P-256), the public half of the
+                                     worker's signing key. Mounted read-only into control-api
+                                     (CONTROL_API_POLICY_PUBLIC_KEY_FILE), into the platform
+                                     tool-gw (TOOLGW_POLICY_PUBLIC_KEY_FILE) and, with a signing
+                                     key, into worker-temporal (WORKER_POLICY_PUBLIC_KEY_FILE,
+                                     it must hold the signing key's public half).
+  policyStudio.signingKeySecretName  operator Secret, item private-key.pem: the P-256 key
+                                     worker-temporal signs a published version with
+                                     (WORKER_POLICY_SIGNING_KEY_FILE); worker-temporal only.
+
+A gateway without the public key refuses every tenant that has a published version (fail closed
+by design), so the first hosted publish would stop that tenant's tool calls. The render therefore
+fails:
+  - policyStudio.enabled outside topology local without publicKeySecretName;
+  - a signingKeySecretName without publicKeySecretName (the worker would sign versions no
+    gateway can verify), or without policyStudio.enabled.
+Rotation is a key added to public-keys.pem first, then the signing key replaced; the gateway reads
+the file at boot, so rotation needs a restart.
+*/ -}}
+{{- define "platform.policyStudio" -}}
+{{- $ps := get (.Values | toYaml | fromYaml) "policyStudio" | default dict -}}
+{{- $public := toString ($ps.publicKeySecretName | default "") -}}
+{{- $signing := toString ($ps.signingKeySecretName | default "") -}}
+{{- $enabled := $ps.enabled | default false -}}
+{{- if and $public (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $public)) }}{{ fail "policyStudio.publicKeySecretName must name a Secret (DNS label)" }}{{ end -}}
+{{- if and $signing (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $signing)) }}{{ fail "policyStudio.signingKeySecretName must name a Secret (DNS label)" }}{{ end -}}
+{{- if and $enabled (not $public) (ne .Values.topology "local") }}{{ fail "policyStudio.enabled outside topology local needs policyStudio.publicKeySecretName: a gateway without the policy public key refuses every tenant that has a published version" }}{{ end -}}
+{{- if and $signing (not $public) }}{{ fail "policyStudio.signingKeySecretName needs policyStudio.publicKeySecretName: no gateway could verify the versions the worker signs" }}{{ end -}}
+{{- if and $signing (not $enabled) }}{{ fail "policyStudio.signingKeySecretName needs policyStudio.enabled" }}{{ end -}}
+{{- dict "enabled" $enabled "publicKeySecret" $public "signingKeySecret" $signing | toYaml -}}
+{{- end -}}

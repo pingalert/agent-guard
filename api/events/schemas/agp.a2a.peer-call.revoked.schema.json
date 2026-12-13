@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.a2a.peer-call.revoked.json",
+  "title": "agp.a2a.peer-call.revoked",
+  "description": "A peer-call grant was revoked.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.a2a.peer-call.revoked"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/a2a-peer-call-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "trust_tier",
+        "chain_depth",
+        "capability",
+        "environment",
+        "expires_at",
+        "source",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "trust_tier": {
+          "type": "string",
+          "description": "Trust tier."
+        },
+        "chain_depth": {
+          "type": "string",
+          "description": "Delegation chain depth."
+        },
+        "capability": {
+          "type": "string",
+          "description": "Tool capability name."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "source": {
+          "type": "string",
+          "description": "Source of the record."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777738",
+      "source": "urn:pingalert:agentguard:agp:a2a",
+      "type": "agp.a2a.peer-call.revoked",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/a2a-peer-call-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "revoked",
+        "trust_tier": "internal",
+        "chain_depth": "1",
+        "capability": "tool.example.read",
+        "environment": "local",
+        "expires_at": "2026-11-30T09:00:00Z",
+        "source": "delegation",
+        "request_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

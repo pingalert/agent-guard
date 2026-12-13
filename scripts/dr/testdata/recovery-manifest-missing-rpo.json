@@ -1,0 +1,28 @@
+{
+  "digest": "sha256:44dc150f7f06565c369a8047cdd6d900fac1ec7930e62f83be4f1a158720c28e",
+  "object_backup": {
+    "bucket": "tenant-objects",
+    "format": "minio-data-dir",
+    "kms_key_ref": "secret/dr/object-store-kms",
+    "object_count": 6,
+    "tenant_prefix": "tenants/",
+    "tree_path": "objects",
+    "tree_sha256": "15d5f55d253d49e21aae26fe0a497206d3e3bdd461b297e8b0377bcbbab6649e"
+  },
+  "postgres_backup": {
+    "database": "platform",
+    "dump_path": "postgres/platform.dump",
+    "dump_sha256": "59001944f7848e54944255c2f63fe11415cc62170cf9284b3cea23bb59532323",
+    "format": "pg_dump-custom",
+    "globals_path": "postgres/globals.sql",
+    "globals_sha256": "57b2effffd48e32d86a82f1c3f53b7d5d16171eefe2153412960f99bdf79468f",
+    "migration_ledger": {
+      "dataeval": 1,
+      "shared": 6
+    },
+    "server_version": "18.6"
+  },
+  "rto_s": 14400,
+  "taken_at": "2026-09-29T10:00:00Z",
+  "topology": "staging"
+}

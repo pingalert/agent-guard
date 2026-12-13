@@ -1,0 +1,12 @@
+[
+  "2026-09-29T00:00:00Z INFO request handled tenant_id=t_01FAKE method=POST path=/v1/datasets status=201 latency_ms=42",
+  "2026-09-29T00:00:01Z INFO auth header received authorization=[REDACTED]",
+  "2026-09-29T00:00:02Z INFO upstream call provider=modelgw api_key=[REDACTED] outcome=ok",
+  "2026-09-29T00:00:03Z WARN token refresh scheduled token=[REDACTED] expires_in=3600",
+  "2026-09-29T00:00:04Z INFO webhook delivered target=https://hooks.example.com/callback status=204",
+  "2026-09-29T00:00:05Z INFO credential rotation completed credential=[REDACTED] rotated_by=svc-rotator",
+  "2026-09-29T00:00:06Z DEBUG password field present on request but stripped before logging password=[REDACTED]",
+  "2026-09-29T00:00:07Z INFO tls handshake ok issuer=example-ca serial=0123456789ABCDEF",
+  "2026-09-29T00:00:08Z INFO signed url issued for object object_key=exports/report.csv expires_at=2026-09-30T00:00:00Z",
+  "2026-09-29T00:00:09Z INFO access_token exchange completed access_token=[REDACTED] token_type=Bearer"
+]

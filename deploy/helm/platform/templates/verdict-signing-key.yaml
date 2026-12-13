@@ -1,0 +1,72 @@
+{{- /*
+Signed verdicts: the Ed25519 verdict signing key. tool-gw signs every decision row with it and
+control-api serves its public half, verifies rows and signs compliance reports with it; both read the same
+seed (64 lowercase hex digits, or 32 raw bytes) from a read-only Secret mount named by
+CONTROL_API_VERDICT_SIGNING_KEY_FILE / TOOLGW_VERDICT_SIGNING_KEY_FILE. It is never the
+qualification attestation key (control-api refuses boot when it is).
+
+Rotation: the verdict public keyring (JSON {"keys":[{key_id, public_key, status: active|retired,
+not_after?}]}) is mounted read-only beside the seed from the operator Secret
+verdictSigning.publicKeyringSecret (item publicKeyringKey, default keyring.json) and named by
+CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE / TOOLGW_VERDICT_PUBLIC_KEYRING_FILE. The binaries resolve a
+row's key_id against it (a retired key's rows still verify) and refuse to boot unless the seed is
+one of its active keys; it is required wherever the seed is mounted (the render fails without it).
+The chart never renders it: it holds public keys only, but it decides which signatures verify, so it
+needs the same access control as the seed Secret; the operator rotates it with the seed
+(docs/operator/policy-decisions.md: the new key active beside the old one first, retire the old
+key only after every signer runs on the new seed).
+
+platform.verdictSigning renders {secretName, key, keyringSecret, keyringKey} for
+templates/control-api.yaml and templates/tool-gw.yaml, or nothing:
+  - verdictSigning.seed set: this file renders the chart-managed Secret
+    platform-verdict-signing-key (key seed) from it, and that Secret is mounted (existingSecret
+    is then not used). The chart never generates or defaults a seed.
+  - otherwise verdictSigning.existingSecret names the operator's Secret (item
+    verdictSigning.secretKey, default seed); values.yaml names verdict-signing-key, which the
+    operator creates before installing. A pod whose Secret is missing does not start.
+  - neither: where control-api or tool-gw renders, the render fails outside topology local, as
+    the binaries refuse to boot there without the key (fail closed; ci included: the kind setups
+    create a throwaway verdict-signing-key and verdict-public-keyring); local renders without it
+    (airgap renders neither workload here).
+*/ -}}
+{{- define "platform.verdictSigning" -}}
+{{- $vs := get (.Values | toYaml | fromYaml) "verdictSigning" | default dict -}}
+{{- $existing := toString ($vs.existingSecret | default "") -}}
+{{- $seed := toString ($vs.seed | default "") -}}
+{{- $item := toString ($vs.secretKey | default "seed") -}}
+{{- $ring := toString ($vs.publicKeyringSecret | default "") -}}
+{{- $ringItem := toString ($vs.publicKeyringKey | default "keyring.json") -}}
+{{- if and $ring (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $ring)) }}{{ fail "verdictSigning.publicKeyringSecret must name a Secret (DNS subdomain)" }}{{ end -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $ringItem) }}{{ fail "verdictSigning.publicKeyringKey must be a Secret item name" }}{{ end -}}
+{{- if and (or $seed $existing) (not $ring) }}{{ fail "verdictSigning.publicKeyringSecret is required with the verdict signing key: control-api and tool-gw refuse to boot without the verdict public keyring (CONTROL_API_VERDICT_PUBLIC_KEYRING_FILE, TOOLGW_VERDICT_PUBLIC_KEYRING_FILE)" }}{{ end -}}
+{{- if and $seed (not (regexMatch "^[0-9a-f]{64}$" $seed)) }}{{ fail "verdictSigning.seed must be the Ed25519 verdict seed as 64 lowercase hex digits" }}{{ end -}}
+{{- if and $existing (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $existing)) }}{{ fail "verdictSigning.existingSecret must name a Secret (DNS subdomain)" }}{{ end -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $item) }}{{ fail "verdictSigning.secretKey must be a Secret item name" }}{{ end -}}
+{{- if $seed }}
+secretName: platform-verdict-signing-key
+key: seed
+keyringSecret: {{ $ring | quote }}
+keyringKey: {{ $ringItem | quote }}
+{{- else if $existing }}
+secretName: {{ $existing | quote }}
+key: {{ $item | quote }}
+keyringSecret: {{ $ring | quote }}
+keyringKey: {{ $ringItem | quote }}
+{{- else if ne (toString .Values.topology) "local" }}
+{{- fail (printf "verdictSigning.existingSecret (or verdictSigning.seed) is required in topology %s: control-api and tool-gw refuse to boot outside local without the verdict signing key (CONTROL_API_VERDICT_SIGNING_KEY_FILE, TOOLGW_VERDICT_SIGNING_KEY_FILE)" (toString .Values.topology)) }}
+{{- end }}
+{{- end }}
+{{- $vs := get (.Values | toYaml | fromYaml) "verdictSigning" | default dict }}
+{{- if $vs.seed }}
+{{- $_ := include "platform.verdictSigning" . }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: platform-verdict-signing-key
+  labels:
+    app.kubernetes.io/name: platform-verdict-signing-key
+    app.kubernetes.io/component: verdict-signing
+type: Opaque
+data:
+  seed: {{ $vs.seed | toString | b64enc | quote }}
+{{- end }}

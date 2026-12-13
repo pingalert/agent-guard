@@ -1,0 +1,113 @@
+{{- /* the demo identity is local-only (the schema refuses it elsewhere too). */}}
+{{- $localTenant := toString (.Values.ui.localTenantID | default "") }}
+{{- $localPrincipal := toString (.Values.ui.localPrincipalID | default "") }}
+{{- if and $localTenant (ne .Values.topology "local") }}{{ fail "ui.localTenantID is allowed only in topology local" }}{{ end }}
+{{- if and $localPrincipal (ne .Values.topology "local") }}{{ fail "ui.localPrincipalID is allowed only in topology local" }}{{ end }}
+{{- if ne .Values.topology "airgap" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ui
+  labels:
+    app.kubernetes.io/name: ui
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ui
+  template:
+    metadata:
+      labels:
+        app: ui
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ui
+          image: {{ .Values.ui.image | quote }}
+          env:
+            # Session auth against control-api's in-cluster Service: an origin with no path
+            # the egress rule below already admits it.
+            - name: APP_AUTH_MODE
+              value: session
+            - name: CONTROL_API_ORIGIN
+              value: "http://control-api:8080"
+            {{- if and $localTenant $localPrincipal }}
+            - name: APP_LOCAL_TENANT_ID
+              value: {{ $localTenant | quote }}
+            - name: APP_LOCAL_PRINCIPAL_ID
+              value: {{ $localPrincipal | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          resources:
+{{ toYaml .Values.ui.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ui
+  labels:
+    app: ui
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: ui
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ui
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: ui
+  policyTypes: [Ingress, Egress]
+  {{- $controller := include "platform.ingressControllerPeer" (dict "port" 3000 "Values" .Values) }}
+  {{- if $controller }}
+  ingress:
+    {{- $controller | nindent 4 }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- if .Values.telemetry.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: platform-otel-collector
+      ports:
+        - port: 4318
+          protocol: TCP
+    {{- end }}
+{{- end }}

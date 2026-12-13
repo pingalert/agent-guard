@@ -1,0 +1,375 @@
+# P0 golden-signal alert rules.
+#
+# Plain Prometheus rule-group format (github.com/prometheus/prometheus rule
+# file schema: `groups: [{name, rules: [{alert, expr, for, labels,
+# annotations}]}]`), consumed directly by:
+#   - scripts/monitoring/validate_alerts.py (structural + label-safety +
+#     runbook-link validation; plan command 1)
+#   - scripts/test_alerts.sh (loaded into a local Prometheus container for
+#     the synthetic-alert integration test; plan command 2)
+#   - deploy/helm/platform/templates/prometheusrules.yaml, which mirrors
+#     this same rule content into a monitoring.coreos.com/v1 PrometheusRule
+#     custom resource for staging/prod-saas clusters that run the
+#     Prometheus Operator. The two files are kept in sync by hand; Helm's
+#     `.Files.Get` cannot read outside the chart directory
+#     (deploy/helm/platform/), so this repository does not have a single
+#     source of truth file for both consumers.
+#
+# PromQL mirrors the existing panels in deploy/grafana/p0-golden-signals.json
+# and only queries metrics genuinely emitted by
+# internal/shared/telemetry/otel.go: control_api_http_requests_total,
+# control_api_http_request_duration_seconds_bucket,
+# control_api_telemetry_dropped_spans_total, control_api_dependency_ready.
+# Two dashboard panels are deliberately NOT alerted on here:
+#   - "Request rate" (control_api_http_requests_total on its own): no
+#     defensible generic absolute-floor threshold; raw traffic-level paging
+#     is dashboard-only pending a per-environment SLO baseline.
+#   - "Outbox backlog" (outbox_pending_events): grep across the Go tree
+#     confirms nothing emits this metric yet, so no rule may reference it
+#     (an alert on an absent metric would never fire, silently violating
+#     the "alert rules must reference metrics that are actually emitted"
+#     requirement). Revisit once an outbox-depth gauge exists.
+#
+# Labels: every rule sets only `service` and `severity`, which are inside
+# the allowed alert label set (service, environment, severity, pack, and a
+# telemetry-safe tenant key only).
+# `environment` is deliberately left for the
+# Prometheus server's own `global.external_labels` (one static value per
+# Prometheus instance, e.g. `environment: staging`) rather than being
+# forged in PromQL, since none of these metrics carry an environment label
+# today. `pack` is omitted: these are Shared Fabric / control-api platform
+# signals, not pack-scoped. No rule ever queries or emits a tenant
+# identifier.
+#
+# Every rule additionally sets a `signal` label (error_rate | latency |
+# dependency_readiness | saturation). This is a deliberate, disclosed
+# reading of the spec's label list: without a bounded, low-cardinality
+# differentiator, four independent conditions all firing as the exact same
+# `alertname` with an otherwise-identical label set collide onto a single
+# Alertmanager fingerprint (whichever breach fires second is folded into
+# the first instead of paging separately) once PromQL aggregation drops
+# every other distinguishing series label. `signal` has a fixed 4-value
+# enum, carries no tenant/customer data, and is not unbounded cardinality —
+# see scripts/monitoring/validate_alerts.py's ALLOWED_LABEL_KEYS. Flagged
+# as a concern in the task report for review.
+#
+# annotations.runbook_url is the exact RunbookV1 frontmatter
+# `url` value from docs/runbooks/paging.md, so this rule file, that runbook,
+# and scripts/runbooks/check_links.py all agree on one URL.
+groups:
+  - name: p0-golden-signals
+    rules:
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (
+            sum(rate(control_api_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(control_api_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: control-api
+          signal: error_rate
+        annotations:
+          summary: "control-api 5xx error rate above 5% for 5m"
+          description: >-
+            sum(rate(control_api_http_requests_total{status_class="5xx"}[5m])) /
+            sum(rate(control_api_http_requests_total[5m])) has stayed above 0.05
+            for at least 5 minutes.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          histogram_quantile(0.99, sum by (le) (rate(control_api_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+          service: control-api
+          signal: latency
+        annotations:
+          summary: "control-api p99 request latency above 1s for 5m"
+          description: >-
+            histogram_quantile(0.99, sum by (le) (rate(control_api_http_request_duration_seconds_bucket[5m])))
+            has stayed above 1 second for at least 5 minutes.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: control_api_dependency_ready == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: control-api
+          signal: dependency_readiness
+        annotations:
+          summary: "a required control-api dependency has been unready for 1m"
+          description: >-
+            control_api_dependency_ready{dependency="{{ $labels.dependency }}"} has
+            reported 0 (unavailable) for at least 1 minute.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: rate(control_api_telemetry_dropped_spans_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: control-api
+          signal: saturation
+        annotations:
+          summary: "control-api telemetry exporter is dropping spans"
+          description: >-
+            rate(control_api_telemetry_dropped_spans_total[5m]) has stayed above 0
+            for at least 5 minutes, indicating the bounded span-export queue is
+            saturated.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+  - name: p0-gateway-freshness
+    rules:
+      - alert: P0GoldenSignalBreach
+        expr: sum(rate(toolgw_kill_fetch_total{result!="stored"}[2m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: kill_fetch
+        annotations:
+          summary: "tool-gw kill snapshot fetches are failing"
+          description: >-
+            sum(rate(toolgw_kill_fetch_total{result!="stored"}[2m])) has stayed above 0 for at least 1 minute: the data plane is not storing verified kill snapshots; see the result label on the series.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: max(toolgw_kill_snapshot_age_seconds) > 30
+        for: 30s
+        labels:
+          severity: critical
+          service: tool-gw
+          signal: kill_snapshot_age
+        annotations:
+          summary: "tool-gw newest kill snapshot is older than 30s"
+          description: >-
+            max(toolgw_kill_snapshot_age_seconds) has stayed above 30 seconds (one full TTL) for at least 30 seconds; a gateway denies every call once its snapshot is older than TTL plus skew (35 seconds by default).
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: max(toolgw_bundle_cache_age_seconds) > 180
+        for: 2m
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: bundle_age
+        annotations:
+          summary: "tool-gw is serving a cached policy bundle older than 3 refresh intervals"
+          description: >-
+            max(toolgw_bundle_cache_age_seconds) has stayed above 180 seconds (three 60 second refresh intervals) for at least 2 minutes: the control plane has not answered a bundle fetch.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+  - name: p0-slo-burn-rate
+    rules:
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[1h])) / sum(rate(toolgw_invocations_total[1h])) > 0.0144)
+          and
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[5m])) / sum(rate(toolgw_invocations_total[5m])) > 0.0144)
+        for: 2m
+        labels:
+          severity: critical
+          service: tool-gw
+          signal: gateway_availability_burn_1h
+        annotations:
+          summary: "tool-gw call availability: error budget burning at 14.4x over 1h and 5m"
+          description: "Tool calls answered 503 unavailable are using the 30 day error budget of the 99.9% objective at 14.4 times the sustainable rate over both 1h and 5m; at this pace the budget is gone in about 2 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[6h])) / sum(rate(toolgw_invocations_total[6h])) > 0.006)
+          and
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[30m])) / sum(rate(toolgw_invocations_total[30m])) > 0.006)
+        for: 15m
+        labels:
+          severity: critical
+          service: tool-gw
+          signal: gateway_availability_burn_6h
+        annotations:
+          summary: "tool-gw call availability: error budget burning at 6x over 6h and 30m"
+          description: "Tool calls answered 503 unavailable are using the 30 day error budget of the 99.9% objective at 6 times the sustainable rate over both 6h and 30m; at this pace the budget is gone in about 5 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[1d])) / sum(rate(toolgw_invocations_total[1d])) > 0.003)
+          and
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[2h])) / sum(rate(toolgw_invocations_total[2h])) > 0.003)
+        for: 1h
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_availability_burn_1d
+        annotations:
+          summary: "tool-gw call availability: error budget burning at 3x over 1d and 2h"
+          description: "Tool calls answered 503 unavailable are using the 30 day error budget of the 99.9% objective at 3 times the sustainable rate over both 1d and 2h; at this pace the budget is gone in about 10 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[3d])) / sum(rate(toolgw_invocations_total[3d])) > 0.001)
+          and
+          (sum(rate(toolgw_invocations_total{result="unavailable"}[6h])) / sum(rate(toolgw_invocations_total[6h])) > 0.001)
+        for: 3h
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_availability_burn_3d
+        annotations:
+          summary: "tool-gw call availability: error budget burning at 1x over 3d and 6h"
+          description: "Tool calls answered 503 unavailable are using the 30 day error budget of the 99.9% objective at 1 times the sustainable rate over both 3d and 6h; at this pace the budget is gone in about 30 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[1h])) / sum(rate(toolgw_invocation_duration_seconds_count[1h])) > 0.144)
+          and
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[5m])) / sum(rate(toolgw_invocation_duration_seconds_count[5m])) > 0.144)
+        for: 2m
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_latency_burn_1h
+        annotations:
+          summary: "tool-gw call latency: error budget burning at 14.4x over 1h and 5m"
+          description: "Tool calls slower than 1 second are using the 30 day error budget of the 99% objective at 14.4 times the sustainable rate over both 1h and 5m; at this pace the budget is gone in about 2 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[6h])) / sum(rate(toolgw_invocation_duration_seconds_count[6h])) > 0.06)
+          and
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[30m])) / sum(rate(toolgw_invocation_duration_seconds_count[30m])) > 0.06)
+        for: 15m
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_latency_burn_6h
+        annotations:
+          summary: "tool-gw call latency: error budget burning at 6x over 6h and 30m"
+          description: "Tool calls slower than 1 second are using the 30 day error budget of the 99% objective at 6 times the sustainable rate over both 6h and 30m; at this pace the budget is gone in about 5 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[1d])) / sum(rate(toolgw_invocation_duration_seconds_count[1d])) > 0.03)
+          and
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[2h])) / sum(rate(toolgw_invocation_duration_seconds_count[2h])) > 0.03)
+        for: 1h
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_latency_burn_1d
+        annotations:
+          summary: "tool-gw call latency: error budget burning at 3x over 1d and 2h"
+          description: "Tool calls slower than 1 second are using the 30 day error budget of the 99% objective at 3 times the sustainable rate over both 1d and 2h; at this pace the budget is gone in about 10 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[3d])) / sum(rate(toolgw_invocation_duration_seconds_count[3d])) > 0.01)
+          and
+          (1 - sum(rate(toolgw_invocation_duration_seconds_bucket{le="1"}[6h])) / sum(rate(toolgw_invocation_duration_seconds_count[6h])) > 0.01)
+        for: 3h
+        labels:
+          severity: warning
+          service: tool-gw
+          signal: gateway_latency_burn_3d
+        annotations:
+          summary: "tool-gw call latency: error budget burning at 1x over 3d and 6h"
+          description: "Tool calls slower than 1 second are using the 30 day error budget of the 99% objective at 1 times the sustainable rate over both 3d and 6h; at this pace the budget is gone in about 30 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[1h])) / sum(rate(control_api_http_requests_total[1h])) > 0.0144)
+          and
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[5m])) / sum(rate(control_api_http_requests_total[5m])) > 0.0144)
+        for: 2m
+        labels:
+          severity: critical
+          service: control-api
+          signal: control_api_availability_burn_1h
+        annotations:
+          summary: "control-api request availability: error budget burning at 14.4x over 1h and 5m"
+          description: "Requests answered with a 5xx status are using the 30 day error budget of the 99.9% objective at 14.4 times the sustainable rate over both 1h and 5m; at this pace the budget is gone in about 2 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[6h])) / sum(rate(control_api_http_requests_total[6h])) > 0.006)
+          and
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[30m])) / sum(rate(control_api_http_requests_total[30m])) > 0.006)
+        for: 15m
+        labels:
+          severity: critical
+          service: control-api
+          signal: control_api_availability_burn_6h
+        annotations:
+          summary: "control-api request availability: error budget burning at 6x over 6h and 30m"
+          description: "Requests answered with a 5xx status are using the 30 day error budget of the 99.9% objective at 6 times the sustainable rate over both 6h and 30m; at this pace the budget is gone in about 5 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[1d])) / sum(rate(control_api_http_requests_total[1d])) > 0.003)
+          and
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[2h])) / sum(rate(control_api_http_requests_total[2h])) > 0.003)
+        for: 1h
+        labels:
+          severity: warning
+          service: control-api
+          signal: control_api_availability_burn_1d
+        annotations:
+          summary: "control-api request availability: error budget burning at 3x over 1d and 2h"
+          description: "Requests answered with a 5xx status are using the 30 day error budget of the 99.9% objective at 3 times the sustainable rate over both 1d and 2h; at this pace the budget is gone in about 10 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: >-
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[3d])) / sum(rate(control_api_http_requests_total[3d])) > 0.001)
+          and
+          (sum(rate(control_api_http_requests_total{status_class="5xx"}[6h])) / sum(rate(control_api_http_requests_total[6h])) > 0.001)
+        for: 3h
+        labels:
+          severity: warning
+          service: control-api
+          signal: control_api_availability_burn_3d
+        annotations:
+          summary: "control-api request availability: error budget burning at 1x over 3d and 6h"
+          description: "Requests answered with a 5xx status are using the 30 day error budget of the 99.9% objective at 1 times the sustainable rate over both 3d and 6h; at this pace the budget is gone in about 30 days."
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+  - name: p0-kill-containment
+    rules:
+      - alert: P0GoldenSignalBreach
+        expr: sum(increase(control_api_kill_containment_total{kind="pass",result="done"}[2m])) < 1
+        for: 3m
+        labels:
+          severity: warning
+          service: control-api
+          signal: kill_containment_stalled
+        annotations:
+          summary: "control-api kill containment has finished no pass for 5 minutes"
+          description: >-
+            sum(increase(control_api_kill_containment_total{kind="pass",result="done"}[2m])) has stayed below 1 for at least 3 minutes: no control-api replica has finished a containment pass, so approval requests and runs a newly engaged kill covers may still be open; the enforcement points still refuse their actions.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+      - alert: P0GoldenSignalBreach
+        expr: sum(increase(control_api_kill_containment_total{result="failed"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: control-api
+          signal: kill_containment_failed
+        annotations:
+          summary: "control-api kill containment steps keep failing"
+          description: >-
+            sum(increase(control_api_kill_containment_total{result="failed"}[10m])) has stayed above 0 for at least 10 minutes: containment passes keep failing a step (the kind label, and the stage of control-api.kill_contain_failed), so covered approval requests or runs may stay open.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"

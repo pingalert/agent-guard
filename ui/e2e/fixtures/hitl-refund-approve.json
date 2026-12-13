@@ -1,0 +1,70 @@
+{
+  "description": "HITL approve path. Alice (human) delegated payments.refund.execute in staging to her support agent; the agent's refund call scores 85 with the real Go scorer (base_risk low, staging, blast radius 0, trust 90, irreversible, chain depth 2, payments label) and lands in the risk_map.rego approve band, so the Tool Gateway refuses it with 412 hitl_required and executes nothing. The agent files an ApprovalRequest for exactly that invocation; Alice approves it in the /approvals inbox; HITLApprovalWorkflow wakes, mints one capability token and resumes the call at the Tool Gateway, which executes it once; replaying the consumed token is 403 approval_reused and executes nothing. Shared by internal/modules/governance/hitl (TestApproveResumesRun, TestDenyEmitsPolicyDenied, and the TestMain Playwright backend) and ui/e2e/approval-approve.spec.ts.",
+  "tenant_id": "01999999-0000-7000-8000-000000000001",
+  "other_tenant_id": "01999999-0000-7000-8000-000000000002",
+  "approver_principal_id": "01999999-0000-7000-8000-0000000000b0",
+  "second_approver_principal_id": "01999999-0000-7000-8000-0000000000b1",
+  "requester_principal_id": "01999999-0000-7000-8000-0000000000f7",
+  "sponsor_principal_id": "01999999-0000-7000-8000-0000000000b5",
+  "grant_id": "01999999-0000-7000-8000-00000000d401",
+  "tool": {
+    "name": "payments.refund.execute",
+    "description": "Execute a customer refund",
+    "json_schema": {"type": "object", "required": ["refund_id", "amount_minor"], "properties": {"refund_id": {"type": "string", "minLength": 1}, "amount_minor": {"type": "integer", "minimum": 1}}, "additionalProperties": false},
+    "base_risk": "low",
+    "reversibility": "irreversible",
+    "environments": ["staging", "prod-saas"]
+  },
+  "risk_context": {"blast_radius": 0, "trust_score": 90},
+  "create": {
+    "invocation": {
+      "envelope": {
+        "version": "1",
+        "action_id": "01999999-0000-7000-8000-00000000c501",
+        "tenant_id": "01999999-0000-7000-8000-000000000001",
+        "principal": {"id": "01999999-0000-7000-8000-0000000000f7", "type": "PRINCIPAL_TYPE_V1_AGENT"},
+        "delegation_chain": [{"id": "01999999-0000-7000-8000-0000000000b0", "type": "PRINCIPAL_TYPE_V1_USER"}],
+        "purpose": "support.refund",
+        "capability": "payments.refund.execute",
+        "resource": {"type": "refund", "id": "01999999-0000-7000-8000-00000000d501"},
+        "environment": "staging",
+        "classification": ["internal"],
+        "labels": {"team": "support", "agent_run_id": "01999999-0000-7000-8000-00000000e501"},
+        "risk": {"level": "RISK_LEVEL_V1_LOW", "score": 0},
+        "policy": {"bundle_id": "platform-authz", "version": "platform-authz-v1", "digest": "sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6"},
+        "trace": {"trace_id": "0123456789abcdef0123456789abcdef", "span_id": "0123456789abcdef"},
+        "occurred_at": "2026-09-30T12:00:00Z",
+        "idempotency_key": "refund-rf-1001"
+      },
+      "tool_version": 1,
+      "arguments": {"refund_id": "rf_1001", "amount_minor": 4200}
+    },
+    "risk_score": 85,
+    "risk_breakdown": [
+      {"factor": "base_risk", "points": 12},
+      {"factor": "environment", "points": 15},
+      {"factor": "blast_radius", "points": 0},
+      {"factor": "reversibility", "points": 25},
+      {"factor": "trust", "points": 2},
+      {"factor": "chain_depth", "points": 16},
+      {"factor": "labels", "points": 15}
+    ]
+  },
+  "expect": {
+    "refused_status": 412,
+    "refused_code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+    "created_state": "pending",
+    "approved_state": "approved",
+    "approved_resume_state_in_response": "waiting",
+    "final_resume_state": "resumed",
+    "final_token_state": "consumed",
+    "workflow_outcome": "resumed",
+    "executions_after_approve": 1,
+    "reuse_status": 403,
+    "reuse_code": "ERROR_CODE_V1_PERMISSION_DENIED",
+    "reuse_audit_reason": "approval_reused",
+    "denied_state": "denied",
+    "denied_event": "policy.denied",
+    "denied_reason": "hitl_denied"
+  }
+}

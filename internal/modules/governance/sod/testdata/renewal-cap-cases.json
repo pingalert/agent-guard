@@ -1,0 +1,822 @@
+{
+ "comment": "Break-glass renewal cap golden cases. One table for every reader: sod matrix.go (TestBreakGlassRenewalCap, TestBreakGlassChainDerived), maker_checker.rego (TestBreakGlassCapParity evaluates it) and dataeval qualification (TestBreakGlassCapParity in that package). Grants are the subject's earlier grants sorted by start; renewal is the number this grant would be on the active chain (0: a new chain).",
+ "cases": [
+  {
+   "name": "first_grant",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [],
+   "now": "2026-01-01T00:00:00Z",
+   "requested_end": "2026-01-08T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "first_renewal",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "second_renewal_at_21d",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-13T00:00:00Z",
+   "requested_end": "2026-01-22T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 2,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "total_21d_plus_1s",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-13T00:00:00Z",
+   "requested_end": "2026-01-22T00:00:01Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 2,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "third_without_security_lead",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-19T00:00:00Z",
+   "requested_end": "2026-01-21T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "omitted_renewal_of",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-09T00:00:00Z",
+   "requested_end": "2026-01-15T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "lapse_and_reissue",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-25T00:00:00Z",
+   "requested_end": "2026-01-26T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "lapse_just_inside_gap",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-26T23:59:59Z",
+   "requested_end": "2026-01-28T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "after_gap",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-27T00:00:00Z",
+   "requested_end": "2026-02-03T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "chain_reset_starts_new_chain",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-25T00:00:00Z",
+     "end": "2026-02-01T00:00:00Z",
+     "reset": true
+    }
+   ],
+   "now": "2026-01-31T00:00:00Z",
+   "requested_end": "2026-02-07T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "chain_reset_then_cap_again",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-13T00:00:00Z",
+     "end": "2026-01-20T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-25T00:00:00Z",
+     "end": "2026-02-01T00:00:00Z",
+     "reset": true
+    },
+    {
+     "start": "2026-01-31T00:00:00Z",
+     "end": "2026-02-07T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-02-06T00:00:00Z",
+     "end": "2026-02-13T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-02-12T00:00:00Z",
+   "requested_end": "2026-02-15T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_zero_renewals",
+   "config": {
+    "max_renewals": 0,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_negative_total",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": -1,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_non_integer",
+   "config": {
+    "max_renewals": 2.5,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_string",
+   "config": {
+    "max_renewals": "2",
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_missing",
+   "config": {
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_invalid_gap_uses_default",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 0
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "config_invalid_fresh_grant",
+   "config": {
+    "max_renewals": 0,
+    "max_total_days": 0,
+    "chain_gap_days": 0
+   },
+   "grants": [],
+   "now": "2026-01-01T00:00:00Z",
+   "requested_end": "2026-01-08T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "configured_1_14_3_renewal_ok",
+   "config": {
+    "max_renewals": 1,
+    "max_total_days": 14,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-14T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "configured_1_14_3_second_renewal",
+   "config": {
+    "max_renewals": 1,
+    "max_total_days": 14,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2026-01-07T00:00:00Z",
+     "end": "2026-01-14T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-13T00:00:00Z",
+   "requested_end": "2026-01-15T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 2,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "configured_1_14_3_total_plus_1s",
+   "config": {
+    "max_renewals": 1,
+    "max_total_days": 14,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-07T00:00:00Z",
+   "requested_end": "2026-01-15T00:00:01Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "configured_1_14_3_after_gap",
+   "config": {
+    "max_renewals": 1,
+    "max_total_days": 14,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2026-01-01T00:00:00Z",
+     "end": "2026-01-08T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2026-01-11T00:00:00Z",
+   "requested_end": "2026-01-18T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "overlap_shorter_grants_keep_frontier",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T12:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-10T00:00:00Z",
+   "requested_end": "2030-01-17T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "overlap_second_renewal",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-02T12:00:00Z",
+   "requested_end": "2030-01-03T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 2,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "overlap_exact_frontier_gap",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T12:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-15T00:00:00Z",
+   "requested_end": "2030-01-22T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "overlap_gap_inside_frontier",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T12:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-10T00:00:00Z",
+     "end": "2030-01-11T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-12T00:00:00Z",
+   "requested_end": "2030-01-19T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 4,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "overlap_configured_gap",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T12:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-10T00:00:00Z",
+   "requested_end": "2030-01-17T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 3,
+    "requires_security_lead": true
+   }
+  },
+  {
+   "name": "overlap_configured_exact_gap",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 3
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T12:00:00Z",
+     "end": "2030-01-03T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-11T00:00:00Z",
+   "requested_end": "2030-01-18T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "reset_discards_old_long_frontier",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-02T12:00:00Z",
+     "reset": true
+    }
+   ],
+   "now": "2030-01-10T00:00:00Z",
+   "requested_end": "2030-01-17T00:00:00Z",
+   "want": {
+    "active_chain": false,
+    "renewal": 0,
+    "requires_security_lead": false
+   }
+  },
+  {
+   "name": "reset_gap_uses_new_frontier",
+   "config": {
+    "max_renewals": 2,
+    "max_total_days": 21,
+    "chain_gap_days": 7
+   },
+   "grants": [
+    {
+     "start": "2030-01-01T00:00:00Z",
+     "end": "2030-01-08T00:00:00Z",
+     "reset": false
+    },
+    {
+     "start": "2030-01-02T00:00:00Z",
+     "end": "2030-01-02T12:00:00Z",
+     "reset": true
+    },
+    {
+     "start": "2030-01-09T12:00:00Z",
+     "end": "2030-01-10T00:00:00Z",
+     "reset": false
+    }
+   ],
+   "now": "2030-01-10T00:00:00Z",
+   "requested_end": "2030-01-17T00:00:00Z",
+   "want": {
+    "active_chain": true,
+    "renewal": 1,
+    "requires_security_lead": false
+   }
+  }
+ ]
+}

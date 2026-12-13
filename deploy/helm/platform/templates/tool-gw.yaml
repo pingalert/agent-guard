@@ -1,0 +1,781 @@
+{{- /*
+the platform-chart Tool Gateway for the hosted topologies
+(staging, prod-saas, dedicated). In hybrid-control the gateway lives in the data-plane chart;
+local, ci and airgap render nothing here (local uses compose).
+
+It renders only when ALL of these hold:
+  - agp.tools.enabled is true in values-fragments/agp-tools.yaml (read with .Files.Get; the
+    fragment is authoritative, C5-D2);
+  - modules.governance.enabled is true;
+  - .Values.topology is staging, prod-saas or dedicated.
+
+With the pack on, the render fails (deny closed) when the gateway could not serve:
+  - agp.tools.gateway.image is not pinned by sha256 digest, or replicas is not 1..10;
+  - agp.identity.enabled is false (the gateway would stay RejectAll, 401 to everything);
+  - identity is on but SPIRE does not render in this topology (platform.spire.enabled);
+  - agp.tools.gateway.riskMapConfigMap is empty (identity on needs the risk map);
+  - agp.tools.gateway.hitlEnabled differs from agp.identity.hitl.enabled;
+  - valkey.secretName is empty (the kill poller and, with HITL on, the token store need the
+    Valkey password);
+  - kill.enabled is false, kill.signing.keyId or kill.signing.publicKeySecretName is empty,
+    or kill.ttlSeconds / kill.skewSeconds is outside 1..30 (values-fragments/kill.yaml, the
+    same checks as kill-fallback.yaml): without them every call would be 503.
+
+The verdict signing key Secret platform.verdictSigning names (templates/verdict-signing-key.yaml;
+the render fails without one in these topologies) is mounted read-only and named by
+TOOLGW_VERDICT_SIGNING_KEY_FILE, and beside it the verdict public keyring Secret
+(verdictSigning.publicKeyringSecret) named by TOOLGW_VERDICT_PUBLIC_KEYRING_FILE: identity is always
+on here, so tool-gw refuses to boot without them (and unless the key is an active keyring key).
+
+with runToken.existingSecret (templates/run-token-key.yaml) the run-token public keyring Secret is
+mounted read-only and named by TOOLGW_RUN_TOKEN_KEYRING_FILE (public keys only: tool-gw verifies run tokens
+and never issues one), and TOOLGW_REQUIRE_RUN_TOKEN renders runToken.require.
+
+S3 model path: with agp.tools.gateway.injection.enabled (values-fragments/agp-tools.yaml) the
+gateway also scores untrusted instruction segments with the control API's model. The render then
+needs controlApi.injectionModel and fails without it; it adds TOOLGW_INJECTION_MODEL
+(https://control-api:8444, the control API's X.509-SVID mutual-TLS service listener),
+TOOLGW_INJECTION_CREDENTIAL=spiffe (this pod's own SVID from the SPIRE socket it already mounts, no
+extra key material), TOOLGW_INJECTION_SERVER_ID (the control API's exact SPIFFE ID),
+TOOLGW_INJECTION_CLASSIFY_TIMEOUT and TOOLGW_GUARDRAIL_FAIL_MODE (: injection.failMode, closed or
+open, default closed), a NetworkPolicy egress rule to control-api:8444, and (in control-api.yaml) the
+allowlist group injection-classify with this gateway's SPIFFE ID as role
+injection-classifier plus the matching ingress rule. Off (the default) none of it renders and
+the gateway scores with the heuristic alone. The tenant's exec.modelgw pack is separate and per tenant.
+
+ run taint: the gateway reads the run taint control-api starts for every created run
+(control-api.yaml sets CONTROL_API_RUN_TAINT=enabled exactly where this gateway renders) from the same
+Valkey and Secret as the kill poller (TOOLGW_RUN_TAINT_VALKEY_ADDR, TOOLGW_RUN_TAINT_VALKEY_PASSWORD), at
+every agent call that names a run. require_run_binding (an agent call must name a run) defaults on from
+TOOLGW_ENVIRONMENT in staging, prod-saas and dedicated; agp.tools.gateway.runBinding.exceptTenants
+(lowercase UUIDv7 tenant ids, distinct, at most 256; the render fails otherwise) renders
+TOOLGW_REQUIRE_RUN_BINDING_EXCEPT, the tenants that get the opposite.
+
+ output taint: tool-gw enforces the output taint stamp and the taint flow rule by default outside local
+(TOOLGW_ENVIRONMENT), so every tenant of every topology this chart renders tool-gw in enforces.
+agp.tools.gateway.outputTaint.enforce (empty, the default, renders nothing; true or false renders
+TOOLGW_OUTPUT_TAINT_ENFORCE) sets the default for every tenant, and outputTaint.exceptTenants (lowercase
+UUIDv7 tenant ids, distinct, at most 256; the render fails otherwise) renders
+TOOLGW_OUTPUT_TAINT_ENFORCE_EXCEPT, the tenants that get the opposite. Before upgrading, see
+docs/operator/tool-output-taint.md.
+
+Operator-provided objects (never chart values): Secret tool-gw-db (key database-url), the kill
+public key Secret kill.signing.publicKeySecretName (key public-key.pem), the risk-map ConfigMap
+(key risk_map.rego), and with HITL on Secret tool-gw-hitl-token-key (key capability-token-key,
+>= 32 bytes). Listeners: TOOLGW_ADDR 0.0.0.0:8443 is the SPIFFE mTLS listener (client
+X.509-SVID required) behind the Service; TOOLGW_HEALTH_ADDR 0.0.0.0:8081 is plain HTTP serving
+only /healthz, /readyz and /metrics for kubelet probes and scraping, reachable from the release
+namespace only and never exposed by the Service.
+*/ -}}
+{{- define "platform.toolgw.fragment" -}}
+{{- $raw := .root.Files.Get (printf "values-fragments/%s" .file) -}}
+{{- if not $raw }}{{ fail (printf "values-fragments/%s is missing" .file) }}{{ end -}}
+{{- $doc := fromYaml $raw -}}
+{{- if hasKey $doc "Error" }}{{ fail (printf "values-fragments/%s is not valid YAML" .file) }}{{ end -}}
+{{- if and (eq .file "agp-tools.yaml") (kindIs "map" (get (.root.Values.agp | default dict) "tools")) -}}
+{{- $agp := get $doc "agp" | default dict -}}
+{{- $_ := set $agp "tools" (include "platform.overlay" (dict "base" (get $agp "tools" | default dict) "over" .root.Values.agp.tools) | fromJson) -}}
+{{- $_ = set $doc "agp" $agp -}}
+{{- end -}}
+{{- toYaml $doc -}}
+{{- end }}
+{{- /*
+platform.overlay deep-merges the map "over" onto a copy of "base" (over wins, including false,
+0 and empty lists, which sprig's mergeOverwrite would drop) and returns JSON. It gives agp.tools a
+precedence: an operator value (a topology values file, -f or --set under agp.tools) overrides
+the chart fragment values-fragments/agp-tools.yaml, which stays the default. Unset keys keep the fragment.
+*/ -}}
+{{- define "platform.overlay" -}}
+{{- $out := deepCopy .base -}}
+{{- range $k, $v := .over }}
+{{- if and (kindIs "map" $v) (kindIs "map" (get $out $k)) }}
+{{- $_ := set $out $k (include "platform.overlay" (dict "base" (get $out $k) "over" $v) | fromJson) }}
+{{- else }}
+{{- $_ := set $out $k $v }}
+{{- end }}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+{{- /*
+platform.toolgw.renders is "true" exactly when the tool-gw objects below render: agp.tools.enabled
+is boolean true in values-fragments/agp-tools.yaml, modules.governance.enabled is true and the topology is
+staging, prod-saas or dedicated. templates/postgres.yaml and templates/valkey.yaml reuse it to admit tool-gw.
+*/ -}}
+{{- define "platform.toolgw.renders" -}}
+{{- $toolsDoc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
+{{- $tools := get (get $toolsDoc "agp" | default dict) "tools" | default dict -}}
+{{- $packOn := get $tools "enabled" -}}
+{{- if not (kindIs "bool" $packOn) }}{{ fail "values-fragments/agp-tools.yaml: agp.tools.enabled must be a boolean" }}{{ end -}}
+{{- $hosted := has (toString .Values.topology) (list "staging" "prod-saas" "dedicated") -}}
+{{- if and $packOn .Values.modules.governance.enabled $hosted }}true{{ end -}}
+{{- end }}
+{{- /*
+S3 model path: platform.toolgw.injection is {enabled, timeout, failMode} as YAML: enabled only when tool-gw
+renders and agp.tools.gateway.injection.enabled is true in values-fragments/agp-tools.yaml. It is read by
+this file and by control-api.yaml (the allowlist entry and the network rule), so the two sides cannot disagree.
+*/ -}}
+{{- define "platform.toolgw.injection" -}}
+{{- $out := dict "enabled" false "timeout" "10s" "failMode" "closed" -}}
+{{- if eq (include "platform.toolgw.renders" .) "true" -}}
+{{- $doc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
+{{- $gw := get (get (get $doc "agp" | default dict) "tools" | default dict) "gateway" | default dict -}}
+{{- $inj := get $gw "injection" | default dict -}}
+{{- if and (hasKey $inj "enabled") (not (kindIs "bool" (get $inj "enabled"))) }}{{ fail "agp.tools.gateway.injection.enabled must be a boolean" }}{{ end -}}
+{{- if get $inj "enabled" -}}
+{{- $timeout := get $inj "classifyTimeout" | default "10s" | toString -}}
+{{- if not (regexMatch "^([1-9]|[12][0-9]|30)s$" $timeout) }}{{ fail "agp.tools.gateway.injection.classifyTimeout must be whole seconds 1s..30s" }}{{ end -}}
+{{- if not (toString (.Values.controlApi.injectionModel | default "")) }}{{ fail "agp.tools.gateway.injection.enabled requires controlApi.injectionModel (CONTROL_API_INJECTION_MODEL): without it the classify route answers 503 and every call would say model_unavailable" }}{{ end -}}
+{{- $_ := set $out "enabled" true -}}
+{{- $_ = set $out "timeout" $timeout -}}
+{{- $failMode := "closed" -}}
+{{- if hasKey $inj "failMode" }}{{ $failMode = get $inj "failMode" }}{{ end -}}
+{{- if not (and (kindIs "string" $failMode) (has $failMode (list "closed" "open"))) }}{{ fail "agp.tools.gateway.injection.failMode must be closed or open" }}{{ end -}}
+{{- $_ = set $out "failMode" $failMode -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end }}
+{{- /*
+platform.toolgw.runRelay is {enabled, perMinute, timeout} as YAML: enabled only when tool-gw
+renders and agp.tools.gateway.runRelay.enabled is true in values-fragments/agp-tools.yaml. It is read by this
+file (the TOOLGW_RUN_RELAY* variables, the egress rule) and by control-api.yaml (the allowlist group
+agent-run-relay, the service listener and its ingress rule), so the two sides cannot disagree. It fails the
+render when agp.identity is off: tool-gw refuses TOOLGW_RUN_RELAY without AGP_IDENTITY_ENABLED=true.
+*/ -}}
+{{- define "platform.toolgw.runRelay" -}}
+{{- $out := dict "enabled" false "perMinute" "30" "timeout" "5s" -}}
+{{- if eq (include "platform.toolgw.renders" .) "true" -}}
+{{- $doc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
+{{- $gw := get (get (get $doc "agp" | default dict) "tools" | default dict) "gateway" | default dict -}}
+{{- $relay := get $gw "runRelay" | default dict -}}
+{{- if and (hasKey $relay "enabled") (not (kindIs "bool" (get $relay "enabled"))) }}{{ fail "agp.tools.gateway.runRelay.enabled must be a boolean" }}{{ end -}}
+{{- if get $relay "enabled" -}}
+{{- $identityDoc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-identity.yaml") | fromYaml -}}
+{{- $identityOn := get (get (get $identityDoc "agp" | default dict) "identity" | default dict) "enabled" -}}
+{{- if not (and (kindIs "bool" $identityOn) $identityOn) }}{{ fail "agp.tools.gateway.runRelay.enabled requires agp.identity.enabled: tool-gw refuses TOOLGW_RUN_RELAY without AGP_IDENTITY_ENABLED=true" }}{{ end -}}
+{{- $perMinute := "30" -}}
+{{- if hasKey $relay "perMinute" }}{{ $perMinute = toString (get $relay "perMinute") }}{{ end -}}
+{{- if not (regexMatch "^([1-9][0-9]{0,2})$" $perMinute) }}{{ fail "agp.tools.gateway.runRelay.perMinute must be a whole number 1..600" }}{{ end -}}
+{{- if gt (atoi $perMinute) 600 }}{{ fail "agp.tools.gateway.runRelay.perMinute must be a whole number 1..600" }}{{ end -}}
+{{- $timeout := "5s" -}}
+{{- if hasKey $relay "timeout" }}{{ $timeout = toString (get $relay "timeout") }}{{ end -}}
+{{- if not (regexMatch "^([1-9]|10)s$" $timeout) }}{{ fail "agp.tools.gateway.runRelay.timeout must be whole seconds 1s..10s" }}{{ end -}}
+{{- $_ := set $out "enabled" true -}}
+{{- $_ = set $out "perMinute" $perMinute -}}
+{{- $_ = set $out "timeout" $timeout -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end }}
+{{- $toolsDoc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
+{{- $tools := get (get $toolsDoc "agp" | default dict) "tools" | default dict -}}
+{{- $packOn := get $tools "enabled" -}}
+{{- if not (kindIs "bool" $packOn) }}{{ fail "values-fragments/agp-tools.yaml: agp.tools.enabled must be a boolean" }}{{ end -}}
+{{- if eq (include "platform.toolgw.renders" .) "true" }}
+{{- $gw := get $tools "gateway" | default dict -}}
+{{- $injection := include "platform.toolgw.injection" . | fromYaml -}}
+{{- $runRelay := include "platform.toolgw.runRelay" . | fromYaml -}}
+{{- $verdictKey := include "platform.verdictSigning" . | fromYaml -}}
+{{- $runToken := include "platform.runToken" . | fromYaml -}}
+{{- $policyStudio := include "platform.policyStudio" . | fromYaml -}}
+{{- if not $verdictKey.secretName }}{{ fail "tool-gw requires verdictSigning.existingSecret or verdictSigning.seed: every decision it records is signed" }}{{ end -}}
+{{- /* image and replicas */ -}}
+{{- $image := get $gw "image" | default "" -}}
+{{- if not (and (kindIs "string" $image) (regexMatch "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$" $image)) }}
+{{- fail "agp.tools.gateway.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- $replicas := 2 -}}
+{{- if hasKey $gw "replicas" }}{{ $replicas = get $gw "replicas" }}{{ end -}}
+{{- if not (or (kindIs "int" $replicas) (kindIs "int64" $replicas) (kindIs "float64" $replicas)) }}{{ fail "agp.tools.gateway.replicas must be an integer in 1..10" }}{{ end -}}
+{{- if or (lt (float64 $replicas) 1.0) (gt (float64 $replicas) 10.0) (ne (float64 $replicas) (float64 (int $replicas))) }}{{ fail "agp.tools.gateway.replicas must be an integer in 1..10" }}{{ end -}}
+{{- $namespaces := get $gw "ingressNamespaces" | default list -}}
+{{- if not (kindIs "slice" $namespaces) }}{{ fail "agp.tools.gateway.ingressNamespaces must be DNS labels" }}{{ end -}}
+{{- range $namespaces }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" .)) }}{{ fail "agp.tools.gateway.ingressNamespaces must be DNS labels" }}{{ end -}}
+{{- end }}
+{{- /* identity, SPIRE, risk map, HITL */ -}}
+{{- $identityDoc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-identity.yaml") | fromYaml -}}
+{{- $identityOn := get (get (get $identityDoc "agp" | default dict) "identity" | default dict) "enabled" -}}
+{{- if not (and (kindIs "bool" $identityOn) $identityOn) }}{{ fail "agp.tools requires agp.identity.enabled: without identity tool-gw answers 401 to every call" }}{{ end -}}
+{{- if ne (include "platform.spire.enabled" .) "true" }}{{ fail (printf "agp.tools with agp.identity requires SPIRE in this topology (%s)" .Values.topology) }}{{ end -}}
+{{- $spire := include "platform.spire.fragment" . | fromYaml -}}
+{{- $trustDomain := get $spire "trustDomain" | default "" -}}
+{{- $jwtIssuer := get $spire "jwtIssuer" | default "" -}}
+{{- if not (and (kindIs "string" $trustDomain) $trustDomain (kindIs "string" $jwtIssuer) $jwtIssuer) }}{{ fail "values-fragments/spire.yaml: trustDomain and jwtIssuer are required" }}{{ end -}}
+{{- $riskMap := get $gw "riskMapConfigMap" | default "" -}}
+{{- if not (and (kindIs "string" $riskMap) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $riskMap)) }}{{ fail "agp.tools.gateway.riskMapConfigMap is required with agp.identity on" }}{{ end -}}
+{{- $hitlDoc := include "platform.toolgw.fragment" (dict "root" . "file" "hitl.yaml") | fromYaml -}}
+{{- $hitlFragment := get (get (get (get $hitlDoc "agp" | default dict) "identity" | default dict) "hitl" | default dict) "enabled" -}}
+{{- $hitl := get $gw "hitlEnabled" | default false -}}
+{{- if not (and (kindIs "bool" $hitl) (kindIs "bool" $hitlFragment) (eq $hitl $hitlFragment)) }}{{ fail "agp.tools.gateway.hitlEnabled must equal agp.identity.hitl.enabled" }}{{ end -}}
+{{- /* agp.autonomy.l4.enabled (values-fragments/autonomy-l4.yaml) is the tool-gw
+autonomy switch AGP_AUTONOMY_L4_ENABLED. On, the existing policy bundle ConfigMap must
+contain autonomy.rego; the required projection prevents startup if that key is missing. */ -}}
+{{- $autonomyDoc := include "platform.toolgw.fragment" (dict "root" . "file" "autonomy-l4.yaml") | fromYaml -}}
+{{- $autonomy := get (get (get (get $autonomyDoc "agp" | default dict) "autonomy" | default dict) "l4" | default dict) "enabled" | default false -}}
+{{- if not (kindIs "bool" $autonomy) }}{{ fail "agp.autonomy.l4.enabled must be a boolean" }}{{ end -}}
+{{- /* Valkey (rate limiter, kill snapshots, HITL tokens) */ -}}
+{{- $valkeySecret := .Values.valkey.secretName | default "" | toString | trim -}}
+{{- if not $valkeySecret }}{{ fail "valkey.secretName is required with agp.tools on (kill poller and HITL token store password)" }}{{ end -}}
+{{- $valkeyHost := "valkey" -}}
+{{- if not .Values.valkey.enabled }}{{ $valkeyHost = .Values.valkey.externalHost | toString | trim }}{{ end -}}
+{{- if not $valkeyHost }}{{ fail "agp.tools requires valkey.enabled or valkey.externalHost" }}{{ end -}}
+{{- $valkeyPort := ternary 6379 (int (.Values.valkey.externalPort | default 6379)) .Values.valkey.enabled -}}
+{{- $valkeyAddr := printf "%s:%d" $valkeyHost $valkeyPort -}}
+{{- /* gateway quota: the most restrictive edition (values-fragments/limits.yaml) */ -}}
+{{- $limitsDoc := include "platform.toolgw.fragment" (dict "root" . "file" "limits.yaml") | fromYaml -}}
+{{- $quota := 0 -}}
+{{- range $name, $edition := (get (get $limitsDoc "ratelimit" | default dict) "editions" | default dict) }}
+{{- $q := int (get $edition "gatewayPerMinute" | default 0) -}}
+{{- if and (gt $q 0) (or (eq $quota 0) (lt $q $quota)) }}{{ $quota = $q }}{{ end -}}
+{{- end }}
+{{- if le $quota 0 }}{{ fail "values-fragments/limits.yaml: no edition gatewayPerMinute for the tool-gw quota" }}{{ end -}}
+{{- /* kill (values-fragments/kill.yaml, the same checks as kill-fallback.yaml) */ -}}
+{{- $killDoc := include "platform.toolgw.fragment" (dict "root" . "file" "kill.yaml") | fromYaml -}}
+{{- $kill := get $killDoc "kill" | default dict -}}
+{{- if not (and (kindIs "bool" (get $kill "enabled")) (get $kill "enabled")) }}{{ fail "agp.tools requires kill.enabled must be true: without the kill poller every call is 503" }}{{ end -}}
+{{- $signing := get $kill "signing" | default dict -}}
+{{- $killKeyID := get $signing "keyId" | default "" | toString | trim -}}
+{{- if not $killKeyID }}{{ fail "agp.tools: kill.signing.keyId is required" }}{{ end -}}
+{{- $killKeySecret := get $signing "publicKeySecretName" | default "" | toString | trim -}}
+{{- if not $killKeySecret }}{{ fail "agp.tools: kill.signing.publicKeySecretName is required" }}{{ end -}}
+{{- $ttl := 30 -}}
+{{- if hasKey $kill "ttlSeconds" }}{{ $ttl = int (get $kill "ttlSeconds") }}{{ end -}}
+{{- if or (lt $ttl 1) (gt $ttl 30) }}{{ fail "kill.ttlSeconds must be within 1..30" }}{{ end -}}
+{{- $skew := 5 -}}
+{{- if hasKey $kill "skewSeconds" }}{{ $skew = int (get $kill "skewSeconds") }}{{ end -}}
+{{- if or (lt $skew 1) (gt $skew 30) }}{{ fail "kill.skewSeconds must be within 1..30" }}{{ end -}}
+{{- $fallback := get $kill "fallback" | default dict -}}
+{{- $fallbackName := get $fallback "configMapName" | default "platform-kill-fallback" -}}
+{{- $fallbackPath := get $fallback "mountPath" | default "/etc/agent-guard/kill-fallback" -}}
+{{- /* require_run_binding exceptions (agp.tools.gateway.runBinding.exceptTenants) */ -}}
+{{- $runBindingExcept := get (get $gw "runBinding" | default dict) "exceptTenants" | default list -}}
+{{- if not (kindIs "slice" $runBindingExcept) }}{{ fail "agp.tools.gateway.runBinding.exceptTenants must be a list of tenant ids" }}{{ end -}}
+{{- if gt (len $runBindingExcept) 256 }}{{ fail "agp.tools.gateway.runBinding.exceptTenants lists at most 256 tenants" }}{{ end -}}
+{{- range $runBindingExcept }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" .)) }}{{ fail "agp.tools.gateway.runBinding.exceptTenants entries must be lowercase UUIDv7 tenant ids" }}{{ end -}}
+{{- end }}
+{{- if ne (len $runBindingExcept) (len (uniq $runBindingExcept)) }}{{ fail "agp.tools.gateway.runBinding.exceptTenants entries must be distinct" }}{{ end -}}
+{{- /* the output taint and the taint flow rule (agp.tools.gateway.outputTaint) */ -}}
+{{- $outputTaint := get $gw "outputTaint" | default dict -}}
+{{- $outputTaintEnforce := get $outputTaint "enforce" -}}
+{{- if not (or (kindIs "bool" $outputTaintEnforce) (eq (toString $outputTaintEnforce) "")) }}{{ fail "agp.tools.gateway.outputTaint.enforce must be true, false or empty" }}{{ end -}}
+{{- $outputTaintExcept := get $outputTaint "exceptTenants" | default list -}}
+{{- if not (kindIs "slice" $outputTaintExcept) }}{{ fail "agp.tools.gateway.outputTaint.exceptTenants must be a list of tenant ids" }}{{ end -}}
+{{- if gt (len $outputTaintExcept) 256 }}{{ fail "agp.tools.gateway.outputTaint.exceptTenants lists at most 256 tenants" }}{{ end -}}
+{{- range $outputTaintExcept }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" .)) }}{{ fail "agp.tools.gateway.outputTaint.exceptTenants entries must be lowercase UUIDv7 tenant ids" }}{{ end -}}
+{{- end }}
+{{- if ne (len $outputTaintExcept) (len (uniq $outputTaintExcept)) }}{{ fail "agp.tools.gateway.outputTaint.exceptTenants entries must be distinct" }}{{ end -}}
+{{- /* webhook executor (values-fragments/tool-executor.yaml) */ -}}
+{{- $execDoc := include "platform.toolgw.fragment" (dict "root" . "file" "tool-executor.yaml") | fromYaml -}}
+{{- $exec := get $execDoc "toolExecutor" | default dict -}}
+{{- $execOn := and (kindIs "bool" (get $exec "enabled")) (get $exec "enabled") -}}
+{{- $execPorts := list -}}
+{{- $caSecret := "" -}}
+{{- $caPath := "" -}}
+{{- if $execOn }}
+{{- range (get $exec "allowedHosts" | default list) }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[A-Za-z0-9.-]+:[0-9]{1,5}$" .)) }}{{ fail "toolExecutor.allowedHosts entries must be host:port" }}{{ end -}}
+{{- $execPorts = append $execPorts (int (last (splitList ":" .))) | uniq -}}
+{{- end }}
+{{- $ca := get $exec "caBundle" | default dict -}}
+{{- $caSecret = get $ca "secretName" | default "" | toString | trim -}}
+{{- $caPath = get $ca "mountPath" | default "/etc/agent-guard/tool-executor-ca" -}}
+{{- end }}
+{{- /* OTLP exporter target: the origin of telemetry.egressEndpoint (telemetry.ValidateEndpoint refuses a path) */ -}}
+{{- $otlp := "" -}}
+{{- $otlpHost := "" -}}
+{{- if .Values.telemetry.enabled }}
+{{- $otlp = regexFind "^https://[a-z0-9.-]+(:[0-9]{1,5})?" (.Values.telemetry.egressEndpoint | default "" | toString) -}}
+{{- if not $otlp }}{{ fail "telemetry.egressEndpoint must be an https URL for the tool-gw OTLP exporter" }}{{ end -}}
+{{- $otlpHost = regexReplaceAll ":[0-9]+$" (trimPrefix "https://" $otlp) "" -}}
+{{- end }}
+{{- $retry := get $exec "retry" | default dict -}}
+{{- $breaker := get $exec "breaker" | default dict -}}
+{{- $mint := get $exec "credentialMint" | default dict -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tool-gw
+  labels:
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-gw
+  labels:
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ int $replicas }}
+  selector:
+    matchLabels:
+      app: tool-gw
+  template:
+    metadata:
+      labels:
+        app: tool-gw
+        app.kubernetes.io/name: tool-gw
+        app.kubernetes.io/component: tool-gateway
+        {{- include "platform.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8081"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: tool-gw
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tool-gw
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+            - name: metrics
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: TOOLGW_ADDR
+              value: "0.0.0.0:8443"
+            - name: TOOLGW_HEALTH_ADDR
+              value: "0.0.0.0:8081"
+            - name: AGP_TOOLS_ENABLED
+              value: "true"
+            - name: AGP_IDENTITY_ENABLED
+              value: {{ $identityOn | toString | quote }}
+            - name: AGP_IDENTITY_HITL_ENABLED
+              value: {{ $hitl | toString | quote }}
+            - name: AGP_AUTONOMY_L4_ENABLED
+              value: {{ $autonomy | toString | quote }}
+            - name: TOOLGW_ENVIRONMENT
+              value: {{ .Values.topology | quote }}
+            - name: TOOLGW_TLS
+              value: spiffe
+            - name: TOOLGW_SPIFFE_TRUST_DOMAIN
+              value: {{ $trustDomain | quote }}
+            - name: TOOLGW_SPIFFE_JWT_ISSUER
+              value: {{ $jwtIssuer | quote }}
+            - name: TOOLGW_SPIFFE_ENDPOINT_SOCKET
+              value: unix:///run/spire/agent-sockets/spire-agent.sock
+            - name: TOOLGW_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: tool-gw-db
+                  key: database-url
+            {{- if $policyStudio.publicKeySecret }}
+            - name: TOOLGW_POLICY_PUBLIC_KEY_FILE
+              value: /etc/agent-guard/policy-public/public-keys.pem
+            {{- end }}
+            - name: TOOLGW_VERDICT_SIGNING_KEY_FILE
+              value: /etc/agent-guard/verdict-signing/seed
+            - name: TOOLGW_VERDICT_PUBLIC_KEYRING_FILE
+              value: /etc/agent-guard/verdict-keyring/keyring.json
+            {{- if $runToken.secretName }}
+            - name: TOOLGW_RUN_TOKEN_KEYRING_FILE
+              value: /etc/agent-guard/run-token-keyring/keyring.json
+            - name: TOOLGW_REQUIRE_RUN_TOKEN
+              value: {{ $runToken.require | toString | quote }}
+            {{- end }}
+            {{- if $injection.enabled }}
+            # S3 model path: the control API's mutual-TLS service listener; this pod presents its own
+            # SPIRE X.509-SVID and accepts only the control API's exact SPIFFE ID.
+            - name: TOOLGW_INJECTION_MODEL
+              value: "https://control-api:8444"
+            - name: TOOLGW_INJECTION_CREDENTIAL
+              value: spiffe
+            - name: TOOLGW_INJECTION_SERVER_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/control-api" $trustDomain .Release.Namespace | quote }}
+            - name: TOOLGW_INJECTION_CLASSIFY_TIMEOUT
+              value: {{ $injection.timeout | quote }}
+            - name: TOOLGW_GUARDRAIL_FAIL_MODE
+              value: {{ $injection.failMode | quote }}
+            {{- end }}
+            {{- if $runRelay.enabled }}
+            # the hosted run relay, to the same service listener with this pod's own SVID.
+            - name: TOOLGW_RUN_RELAY
+              value: "https://control-api:8444"
+            - name: TOOLGW_RUN_RELAY_SERVER_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/control-api" $trustDomain .Release.Namespace | quote }}
+            - name: TOOLGW_RUN_RELAY_PER_MINUTE
+              value: {{ $runRelay.perMinute | quote }}
+            - name: TOOLGW_RUN_RELAY_TIMEOUT
+              value: {{ $runRelay.timeout | quote }}
+            {{- end }}
+            - name: TOOLGW_POLICY_FILE
+              value: /etc/agent-guard/policy/authz.rego
+            {{- if $autonomy }}
+            - name: TOOLGW_AUTONOMY_POLICY_FILE
+              value: /etc/agent-guard/policy/autonomy.rego
+            {{- end }}
+            - name: TOOLGW_POLICY_VERSION
+              value: {{ .Values.policy.bundle.version | quote }}
+            - name: TOOLGW_RISK_MAP_FILE
+              value: /etc/agent-guard/risk-map/risk_map.rego
+            # identity is always on where tool-gw renders; unset would score every call worst case.
+            - name: AGP_RISK_CONTEXT
+              value: enabled
+            {{- if .Values.telemetry.enabled }}
+            - name: TOOLGW_OTEL_ENDPOINT
+              value: {{ $otlp | quote }}
+            - name: TOOLGW_OTEL_ALLOWED_HOST
+              value: {{ $otlpHost | quote }}
+            {{- end }}
+            - name: TOOLGW_VALKEY_ADDR
+              value: {{ $valkeyAddr | quote }}
+            - name: TOOLGW_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $valkeySecret | quote }}
+                  key: password
+            - name: TOOLGW_GATEWAY_PER_MINUTE
+              value: {{ $quota | toString | quote }}
+            {{- if $hitl }}
+            - name: TOOLGW_SECRET_DIR
+              value: /etc/agent-guard/secrets
+            - name: TOOLGW_HITL_VALKEY_ADDR
+              value: {{ $valkeyAddr | quote }}
+            - name: TOOLGW_HITL_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $valkeySecret | quote }}
+                  key: password
+            {{- end }}
+            - name: TOOLGW_KILL_VALKEY_ADDR
+              value: {{ $valkeyAddr | quote }}
+            - name: TOOLGW_KILL_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $valkeySecret | quote }}
+                  key: password
+            - name: TOOLGW_KILL_KEY_ID
+              value: {{ $killKeyID | quote }}
+            - name: TOOLGW_KILL_PUBLIC_KEY_FILE
+              value: /etc/agent-guard/kill-key/public-key.pem
+            - name: TOOLGW_KILL_TTL_SECONDS
+              value: {{ $ttl | toString | quote }}
+            - name: TOOLGW_KILL_SKEW_SECONDS
+              value: {{ $skew | toString | quote }}
+            - name: TOOLGW_KILL_FALLBACK_DIR
+              value: {{ $fallbackPath | quote }}
+            # the run taint control-api starts in this Valkey for every created run
+            # (CONTROL_API_RUN_TAINT), read at every agent call that names a run. require_run_binding comes
+            # from TOOLGW_ENVIRONMENT (required in staging, prod-saas and dedicated, the topologies this chart renders
+            # tool-gw in); listed tenants get the opposite.
+            - name: TOOLGW_RUN_TAINT_VALKEY_ADDR
+              value: {{ $valkeyAddr | quote }}
+            - name: TOOLGW_RUN_TAINT_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $valkeySecret | quote }}
+                  key: password
+            {{- if or .Values.valkey.username (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.env" (dict "prefix" "TOOLGW_" "root" $) | nindent 12 }}
+            {{- end }}
+            {{- if $runBindingExcept }}
+            - name: TOOLGW_REQUIRE_RUN_BINDING_EXCEPT
+              value: {{ join "," $runBindingExcept | quote }}
+            {{- end }}
+            # the output taint and the taint flow rule are enforced by default outside local
+            # (TOOLGW_ENVIRONMENT); agp.tools.gateway.outputTaint overrides the default and lists exceptions.
+            {{- if kindIs "bool" $outputTaintEnforce }}
+            - name: TOOLGW_OUTPUT_TAINT_ENFORCE
+              value: {{ $outputTaintEnforce | toString | quote }}
+            {{- end }}
+            {{- if $outputTaintExcept }}
+            - name: TOOLGW_OUTPUT_TAINT_ENFORCE_EXCEPT
+              value: {{ join "," $outputTaintExcept | quote }}
+            {{- end }}
+            {{- if $execOn }}
+            - name: TOOLGW_WEBHOOK_ALLOWED_HOSTS
+              value: {{ join "," (get $exec "allowedHosts" | default list) | quote }}
+            - name: TOOLGW_WEBHOOK_TIMEOUT_SECONDS
+              value: {{ get $exec "timeoutSeconds" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_MAX_ATTEMPTS
+              value: {{ get $retry "maxAttempts" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_BACKOFF_MILLIS
+              value: {{ get $retry "baseBackoffMillis" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_MAX_BACKOFF_MILLIS
+              value: {{ get $retry "maxBackoffMillis" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_RETRY_BUDGET_SECONDS
+              value: {{ get $retry "budgetSeconds" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_BREAKER_FAILURES
+              value: {{ get $breaker "failureThreshold" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_BREAKER_COOLDOWN_SECONDS
+              value: {{ get $breaker "cooldownSeconds" | int | toString | quote }}
+            - name: TOOLGW_WEBHOOK_MINT_TTL_SECONDS
+              value: {{ get $mint "ttlSeconds" | int | toString | quote }}
+            {{- if $caSecret }}
+            - name: TOOLGW_WEBHOOK_CA_FILE
+              value: {{ printf "%s/ca.pem" $caPath | quote }}
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+              scheme: HTTP
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+              scheme: HTTP
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: spire-agent-socket
+              mountPath: /run/spire/agent-sockets
+              readOnly: true
+            - name: policy
+              mountPath: /etc/agent-guard/policy
+              readOnly: true
+            - name: risk-map
+              mountPath: /etc/agent-guard/risk-map
+              readOnly: true
+            - name: kill-fallback
+              mountPath: {{ $fallbackPath | quote }}
+              readOnly: true
+            - name: kill-key
+              mountPath: /etc/agent-guard/kill-key
+              readOnly: true
+            {{- if $policyStudio.publicKeySecret }}
+            - name: policy-public
+              mountPath: /etc/agent-guard/policy-public
+              readOnly: true
+            {{- end }}
+            - name: verdict-signing
+              mountPath: /etc/agent-guard/verdict-signing
+              readOnly: true
+            - name: verdict-keyring
+              mountPath: /etc/agent-guard/verdict-keyring
+              readOnly: true
+            {{- if $runToken.secretName }}
+            - name: run-token-keyring
+              mountPath: /etc/agent-guard/run-token-keyring
+              readOnly: true
+            {{- end }}
+            {{- if $hitl }}
+            - name: secret-dir
+              mountPath: /etc/agent-guard/secrets
+              readOnly: true
+            {{- end }}
+            {{- if and $execOn $caSecret }}
+            - name: webhook-ca
+              mountPath: {{ $caPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.caMount" . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: spire-agent-socket
+          hostPath:
+            path: /run/spire/agent-sockets
+            type: Directory
+        - name: policy
+          configMap:
+            name: {{ .Values.policy.bundle.name | quote }}
+            items:
+              - key: authz.rego
+                path: authz.rego
+              {{- if $autonomy }}
+              - key: autonomy.rego
+                path: autonomy.rego
+              {{- end }}
+        - name: risk-map
+          configMap:
+            name: {{ $riskMap | quote }}
+            items:
+              - key: risk_map.rego
+                path: risk_map.rego
+        - name: kill-fallback
+          configMap:
+            name: {{ $fallbackName | quote }}
+        - name: kill-key
+          secret:
+            secretName: {{ $killKeySecret | quote }}
+            items:
+              - key: public-key.pem
+                path: public-key.pem
+        {{- if $policyStudio.publicKeySecret }}
+        - name: policy-public
+          secret:
+            secretName: {{ $policyStudio.publicKeySecret | quote }}
+            items:
+              - key: public-keys.pem
+                path: public-keys.pem
+        {{- end }}
+        - name: verdict-signing
+          secret:
+            secretName: {{ $verdictKey.secretName | quote }}
+            items:
+              - key: {{ $verdictKey.key | quote }}
+                path: seed
+        - name: verdict-keyring
+          secret:
+            secretName: {{ $verdictKey.keyringSecret | quote }}
+            items:
+              - key: {{ $verdictKey.keyringKey | quote }}
+                path: keyring.json
+        {{- if $runToken.secretName }}
+        - name: run-token-keyring
+          secret:
+            secretName: {{ $runToken.keyringSecret | quote }}
+            items:
+              - key: {{ $runToken.keyringKey | quote }}
+                path: keyring.json
+        {{- end }}
+        {{- if $hitl }}
+        - name: secret-dir
+          projected:
+            sources:
+              - secret:
+                  name: tool-gw-hitl-token-key
+                  optional: false
+                  items:
+                    - key: capability-token-key
+                      path: hitl/capability-token-key
+        {{- end }}
+        {{- if and $execOn $caSecret }}
+        - name: webhook-ca
+          secret:
+            secretName: {{ $caSecret | quote }}
+            items:
+              - key: ca.pem
+                path: ca.pem
+        {{- end }}
+        {{- if (.Values.valkey.tls | default dict).enabled }}
+        {{- include "platform.valkey.caVolume" . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-gw
+  labels:
+    app: tool-gw
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: tool-gw
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-gw
+  labels:
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: tool-gw
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # mTLS gateway: agent runtime namespaces and the release namespace only.
+    - from:
+        {{- range (concat $namespaces (list .Release.Namespace) | uniq) }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 8443
+          protocol: TCP
+    # Plain health listener (healthz, readyz, metrics): the release namespace only.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+      ports:
+        - port: 8081
+          protocol: TCP
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- if .Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app: postgres
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    - to:
+        {{- if .Values.valkey.enabled }}
+        - podSelector:
+            matchLabels:
+              app: valkey
+        {{- else }}
+        {{- include "platform.anyPeer" . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ ternary 6379 (int (.Values.valkey.externalPort | default 6379)) .Values.valkey.enabled }}
+          protocol: TCP
+    {{- if or $injection.enabled $runRelay.enabled }}
+    # S3 model path and the run relay: the control API's mutual-TLS service listener, nothing else of it.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 8444
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.telemetry.enabled }}
+    # TLS OTLP exporter straight to the operator's endpoint (telemetry.egressEndpoint): one port, any peer.
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" $otlp }}
+          protocol: TCP
+    {{- end }}
+    {{- range $execPorts }}
+    - to:
+        {{- include "platform.anyPeer" $ | nindent 8 }}
+      ports:
+        - port: {{ . }}
+          protocol: TCP
+    {{- end }}
+{{- end }}

@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package platform.v1;
+
+option go_package = "github.com/pingalert/agent-guard/gen/go/platform/v1;platformv1";
+
+enum PrincipalTypeV1 {
+  PRINCIPAL_TYPE_V1_UNSPECIFIED = 0;
+  PRINCIPAL_TYPE_V1_USER = 1;
+  PRINCIPAL_TYPE_V1_SERVICE = 2;
+  PRINCIPAL_TYPE_V1_AGENT = 3;
+}
+
+enum RiskLevelV1 {
+  RISK_LEVEL_V1_UNSPECIFIED = 0;
+  RISK_LEVEL_V1_LOW = 1;
+  RISK_LEVEL_V1_MEDIUM = 2;
+  RISK_LEVEL_V1_HIGH = 3;
+}
+
+message PrincipalRefV1 {
+  string id = 1;
+  PrincipalTypeV1 type = 2;
+}
+
+message ResourceRefV1 {
+  string type = 1;
+  string id = 2;
+}
+
+message PolicyRefV1 {
+  string bundle_id = 1 [json_name = "bundle_id"];
+  string version = 2;
+  string digest = 3;
+}
+
+message TraceContextV1 {
+  string trace_id = 1 [json_name = "trace_id"];
+  string span_id = 2 [json_name = "span_id"];
+}
+
+message RiskRefV1 {
+  RiskLevelV1 level = 1;
+  optional uint32 score = 2;
+}
+
+message ActionEnvelopeV1 {
+  string version = 1;
+  string action_id = 2 [json_name = "action_id"];
+  string tenant_id = 3 [json_name = "tenant_id"];
+  PrincipalRefV1 principal = 4;
+  repeated PrincipalRefV1 delegation_chain = 5 [json_name = "delegation_chain"];
+  string purpose = 6;
+  string capability = 7;
+  ResourceRefV1 resource = 8;
+  string environment = 9;
+  repeated string classification = 10;
+  map<string, string> labels = 11;
+  RiskRefV1 risk = 12;
+  PolicyRefV1 policy = 13;
+  TraceContextV1 trace = 14;
+  string occurred_at = 15 [json_name = "occurred_at"];
+  string idempotency_key = 16 [json_name = "idempotency_key"];
+}

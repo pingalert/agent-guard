@@ -1,0 +1,23 @@
+{
+  "id": "chatcmpl-recorded-fixture-0001",
+  "object": "chat.completion",
+  "created": 1764633600,
+  "model": "gpt-test-upstream-2026-11-01",
+  "system_fingerprint": "fp_fixture",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "upstream_extra": {"annotations": []},
+        "tool_calls": [
+          {"id": "call_fixture_1", "type": "function", "function": {"name": "refund", "arguments": "{\"id\":42}"}}
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {"prompt_tokens": 57, "completion_tokens": 21, "total_tokens": 78}
+}

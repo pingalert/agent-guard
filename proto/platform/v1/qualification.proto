@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package platform.v1;
+
+option go_package = "github.com/pingalert/agent-guard/gen/go/platform/v1;platformv1";
+
+// the canonical Qualification evidence envelope. The wire form is canonical
+// JSON (internal/shared/qualification/canonical.go): object members sorted by key, no
+// insignificant whitespace, timestamps UTC with exactly six fractional digits ("Z"),
+// grader_versions sorted ascending. Field order here mirrors the Go wire types
+// (TestProtoMatchesEnvelope).
+message EvidenceEnvelopeV1 {
+  // "sha256:" + 64 lowercase hex: the agent version's artifact digest.
+  string subject_digest = 1;
+  // The agent version's config digest.
+  string config_digest = 2;
+  string model_digest = 3;
+  string prompt_digest = 4;
+  string tool_digest = 5;
+  string policy_digest = 6;
+  // ^[a-z][a-z0-9_.-]{0,63}$, the AGP run-start purpose vocabulary.
+  string purpose = 7;
+  // Canonical topology: local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp, airgap.
+  string environment = 8;
+  // full | partial.
+  string coverage_mode = 9;
+  string benchmark_version_id = 10;
+  string dataset_version_id = 11;
+  string rubric_version_id = 12;
+  // Benchmark-pinned grader names, optionally "@<version>"; sorted, unique, 1..32.
+  repeated string grader_versions = 13;
+  // URN of the attesting issuer (DEP: urn:ent-harness:dep:qualification).
+  string issuer = 14;
+  string issued_at = 15;
+  string expires_at = 16;
+  // urn:ent-harness:dep:attestation:<64 hex>; carried by agent.version.qualified|blocked events.
+  string attestation_ref = 17;
+  // Subject fingerprint: sha256 over the six subject digests.
+  string fingerprint = 18;
+}
+
+// The signed payload: the envelope bound to one qualification row. Signature: Ed25519 over
+// "ent-harness/qualification-attestation/v1\n" + canonical JSON of this message.
+message QualificationAttestationStatementV1 {
+  // qualification-attestation.v1
+  string schema = 1;
+  string qualification_id = 2;
+  string tenant_id = 3;
+  string agent_version_id = 4;
+  // QUALIFIED | BLOCKED
+  string state = 5;
+  EvidenceEnvelopeV1 envelope = 6;
+}

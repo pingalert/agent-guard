@@ -1,0 +1,37 @@
+# Enterprise paths outside ee/ (ee/README.md).
+#
+# Everything in this repository is licensed under the Apache License, Version 2.0, except the ee/ directory and
+# every path listed below, which are licensed under the PingAlert Agent Guard Enterprise Licence (ee/LICENSE).
+#
+# Format: one repository-relative path per line, sorted bytewise, unique, no glob, none under ee/. A file entry
+# covers that file only; a directory entry ends with / and covers everything below it.
+cmd/control-api/dataplane_mtls.go
+cmd/control-api/hybrid_retention.go
+cmd/control-api/hybrid_worker.go
+cmd/control-api/mount_dataplane.go
+cmd/control-api/siem_export.go
+cmd/control-api/status_fleet.go
+internal/adapters/siemsink/
+internal/exec/hybrid/
+internal/exec/temporal/hybridretention/
+internal/exec/toolgw/bundle_archive.go
+internal/exec/toolgw/bundle_fetch.go
+internal/exec/toolgw/bundle_register.go
+internal/exec/toolgw/hybridhooks.go
+internal/exec/toolgw/hybridregister.go
+internal/modules/governance/bundle/
+internal/modules/governance/compliance/
+internal/modules/governance/eventsub/sink.go
+internal/modules/governance/eventsub/stream.go
+internal/modules/governance/eventsub/stream_service.go
+internal/modules/governance/eventsub/stream_store.go
+internal/modules/governance/hybrid/
+internal/modules/governance/sod/tenant_matrix.go
+internal/shared/airgap/
+internal/shared/audit/archive/exports.go
+internal/shared/audit/archive/exports_http.go
+internal/shared/audit/archive/exports_worker.go
+internal/shared/audit/archive/objectlock.go
+internal/shared/audit/archive/ocsf.go
+internal/shared/audit/archive/segment_sweep.go
+internal/shared/govsnapshot/

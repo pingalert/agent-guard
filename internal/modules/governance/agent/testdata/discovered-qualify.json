@@ -1,0 +1,51 @@
+{
+  "description": "Discovered agents cannot QUALIFY: every case is rejected with FAILED_PRECONDITION before any agent, audit, outbox or qualification write.",
+  "create": {
+    "request": {
+      "name": "shadow-helpdesk-bot",
+      "origin": "discovered",
+      "attachment_mode": "discovered",
+      "control_mode": "observe",
+      "observation_traces": "optional",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true
+    },
+    "status": 412,
+    "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+    "message": "discovered agents cannot qualify"
+  },
+  "patch": {
+    "seed": {
+      "name": "shadow-helpdesk-bot",
+      "origin": "discovered",
+      "attachment_mode": "discovered",
+      "control_mode": "observe",
+      "observation_traces": "optional",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa"
+    },
+    "request": {
+      "name": "shadow-helpdesk-bot",
+      "attachment_mode": "discovered",
+      "control_mode": "observe",
+      "observation_traces": "optional",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true
+    },
+    "status": 412,
+    "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+    "message": "discovered agents cannot qualify"
+  },
+  "unknown_attachment_mode": {
+    "request": {
+      "name": "mystery-agent",
+      "origin": "hosted",
+      "attachment_mode": "sidecar",
+      "control_mode": "enforce",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa"
+    },
+    "status": 400,
+    "code": "ERROR_CODE_V1_INVALID_ARGUMENT",
+    "message": "invalid request"
+  }
+}

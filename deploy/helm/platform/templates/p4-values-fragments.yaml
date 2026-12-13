@@ -1,0 +1,49 @@
+{{- /*
+ owns the P4 values-fragment load. Each P4 fragment is a chart file owned by
+its task, not .Values (values.schema.json is closed, so agp.* cannot live in values.yaml):
+
+  values-fragments/agp-identity.yaml    agp.identity
+  values-fragments/spire.yaml          P4 workload identity (provisional)
+  values-fragments/hitl.yaml           P4 HITL tool approval (provisional)
+  values-fragments/maker-checker.yaml  P4 maker-checker (provisional)
+  values-fragments/autonomy-l4.yaml     agp.autonomy.l4
+
+Each is skip-if-absent: a missing file renders nothing, a present one is carried verbatim.
+scripts/helm/compose_p4_values.py validates the same five files, overlays them onto
+values.yaml for helm/CI, and rejects agp.identity.enabled without modules.governance.enabled.
+*/ -}}
+{{- $agpIdentity := .Files.Get "values-fragments/agp-identity.yaml" -}}
+{{- $spire := .Files.Get "values-fragments/spire.yaml" -}}
+{{- $hitl := .Files.Get "values-fragments/hitl.yaml" -}}
+{{- $makerChecker := .Files.Get "values-fragments/maker-checker.yaml" -}}
+{{- $autonomyL4 := .Files.Get "values-fragments/autonomy-l4.yaml" -}}
+{{- if or $agpIdentity $spire $hitl $makerChecker $autonomyL4 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-p4-values
+  labels:
+    app.kubernetes.io/name: platform-p4-values
+    app.kubernetes.io/component: p4-config
+data:
+{{- if $agpIdentity }}
+  agp-identity.yaml: |
+{{ $agpIdentity | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $spire }}
+  spire.yaml: |
+{{ $spire | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $hitl }}
+  hitl.yaml: |
+{{ $hitl | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $makerChecker }}
+  maker-checker.yaml: |
+{{ $makerChecker | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $autonomyL4 }}
+  autonomy-l4.yaml: |
+{{ $autonomyL4 | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}

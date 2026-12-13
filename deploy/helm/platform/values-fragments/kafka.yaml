@@ -1,0 +1,29 @@
+# Fragment owned by (exec.events.kafka). Loaded verbatim,
+# skip-if-absent, by templates/p6-values-fragments.yaml, read with .Files.Get by
+# templates/kafka-publisher.yaml and validated by scripts/helm/compose_p6_values.py against
+# the closed values.schema.json. The fragment file is authoritative: values.yaml is never
+# written and an operator -f value under exec.events does not change rendering.
+#
+# exec.events.kafka is the optional Kafka fan-out pack: a separate kafka-publisher workload
+# (cmd/kafka-publisher) reads the committed outbox events of one tenant and produces them to
+# that tenant's topic <topicPrefix>.<tenantid>. The transactional outbox stays canonical and
+# the HTTPS outbox publisher (outboxPublisher.*) is independent of it; both may be enabled.
+# Disabled (the default) means no kafka-publisher Deployment or NetworkPolicy in any
+# topology, no consumer and no socket. Optional pack; not on the v1 core path.
+#
+# When enabled the render requires: a digest-pinned image; secretName, a Secret holding
+# tenant-id and database-url (and sasl-username, sasl-password when saslMechanism is set;
+# optional ca.crt); brokers, every host:port the cluster advertises (the publisher refuses to
+# dial anything else, and the NetworkPolicy opens only these ports). tls: false is admitted
+# for topology local/ci only and never together with a SASL mechanism. Shared migration
+# outbox_sink_deliveries must be applied first.
+exec:
+  events:
+    kafka:
+      enabled: false
+      image: ""
+      secretName: ""
+      brokers: []
+      topicPrefix: platform.events
+      tls: true
+      saslMechanism: ""

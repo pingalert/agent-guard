@@ -1,0 +1,17 @@
+{
+  "uid": "p0-control-api-golden-signals",
+  "title": "P0 Control API Golden Signals",
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {"list": [{"name": "DS_PROMETHEUS", "type": "datasource", "query": "prometheus", "current": {"text": "Prometheus", "value": "Prometheus"}}]},
+  "panels": [
+    {"id": 1, "title": "Request rate", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum(rate(control_api_http_requests_total[5m]))", "legendFormat": "requests/s"}]},
+    {"id": 2, "title": "Error rate", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum(rate(control_api_http_requests_total{status_class=~\"5xx\"}[5m])) / clamp_min(sum(rate(control_api_http_requests_total[5m])), 0.001)", "legendFormat": "5xx fraction"}]},
+    {"id": 3, "title": "Latency p95", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(control_api_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p95 seconds"}]},
+    {"id": 4, "title": "Telemetry saturation / dropped spans", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum(rate(control_api_telemetry_dropped_spans_total[5m]))", "legendFormat": "dropped/s"}]},
+    {"id": 5, "title": "Required dependency readiness", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "control_api_dependency_ready", "legendFormat": "{{dependency}}"}]},
+    {"id": 6, "title": "Outbox backlog", "type": "timeseries", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16}, "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "targets": [{"refId": "A", "expr": "sum(outbox_pending_events)", "legendFormat": "pending events"}]}
+  ]
+}

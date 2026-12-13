@@ -1,0 +1,1 @@
+{"tenant_id":"01999999-0000-7000-8000-000000000001","bundle_id":"01999999-0000-7000-8000-00000000b001","version":1,"digest":"sha256:931a548f1bacc81942e207b362a57120f7d29c02969fde4e6885590d706fb6f0","not_before":"2026-10-01T00:00:00Z","expires_at":"2026-10-04T00:00:00Z","entitlements":["agp.hybrid","agp.tools"],"policy_paths":["governance/tools.rego"]}

@@ -1,0 +1,24 @@
+schema_version: 1
+syft: "1.52.0"
+cosign: "3.1.3"
+trivy: "0.74.0"
+hadolint: "2.15.1"
+require_digest: true
+require_sbom: true
+require_signature: true
+require_provenance_match: true
+fail_on_critical: true
+fail_on_scanner_error: true
+allow_tag_only: false
+allow_bypass: false
+signature_identity: keyless-ci
+signature_issuer: https://token.actions.githubusercontent.com
+# Concrete keyless identity that staging admission (deploy/policies/image-admission) must require;
+# {repository} is GITHUB_REPOSITORY (owner/repo, original case), regex-escaped.
+signature_identity_regexp: '^https://github\.com/{repository}/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+sbom_attestation_type: spdxjson
+admission_requires: signature,spdxjson_attestation
+# Publish order: push candidate, SBOM, scan, attest, sign. A candidate that fails
+# any gate stays unsigned and unattested and is never admissible.
+staging_admission: excluded
+unsigned_staging_admission: documented_deny

@@ -1,0 +1,176 @@
+# gitleaks configuration for this repository: the upstream default rules, plus allowlist entries for the fake
+# credentials that test files and test fixtures carry on purpose. Each entry matches one rule, the listed test
+# files and the exact values, so the same value in any other file, or any other value in these files, is still
+# reported. scripts/sec/run_appsec.py checks this file before gitleaks runs.
+title = "gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "redaction-fixture-fake-jwt | reason: a fake JWT in the log-redaction fixture that the redaction checker must catch"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^scripts/sec/testdata/token-in-log\.json$''']
+regexTarget = "secret"
+regexes = ['''^e[y]JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJmYWtlLXVzZXIiLCJleGFtcGxlIjp0cnVlfQ\.FAKESIGNATUREDONOTUSE1234567890abcdef$''']
+
+[[allowlists]]
+description = "redaction-fixture-fake-pem | reason: a fake PEM block in the log-redaction fixture; its body is placeholder text, not a key"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^scripts/sec/testdata/token-in-log\.json$''']
+regexTarget = "secret"
+regexes = ['''^-{5}BEGIN RSA PRIVATE KEY-{5}\\nFAKEEXAMPLEKEYMATERIALDONOTUSEFAKEEXAMPLEKEYMATERIAL\\n-{5}END RSA PRIVATE KEY-{5}$''']
+
+[[allowlists]]
+description = "redaction-test-fake-jwt | reason: an unsigned fake JWT in the redaction checker's unit test"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^scripts/sec/test_check_redaction\.py$''']
+regexTarget = "secret"
+regexes = ['''^e[y]JhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJmYWtlIn0\.$''']
+
+[[allowlists]]
+description = "toolgw-secret-scan-fake-stripe | reason: a fake test-mode key in the tool gateway's secret-scan fixture"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/exec/toolgw/testdata/secret-scan\.json$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]test_FAKEFIXTURE00000000$''']
+
+[[allowlists]]
+description = "toolgw-secret-scan-fake-jwt | reason: a fake JWT in the tool gateway's secret-scan fixture"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^internal/exec/toolgw/testdata/secret-scan\.json$''']
+regexTarget = "secret"
+regexes = ['''^e[y]JGQUtFIjoiRklYVFVSRSJ9\.eyJmYWtlIjoiZml4dHVyZSJ9\.RkFLRV9TSUdOQVRVUkU$''']
+
+[[allowlists]]
+description = "toolgw-secret-scan-fake-pem | reason: a fake PEM block in the tool gateway's secret-scan fixture; the value runs on to the fixture's next key marker, once as written and once with its base64 segments decoded"
+targetRules = ["private-key"]
+condition = "AND"
+paths = ['''^internal/exec/toolgw/testdata/secret-scan\.json$''']
+regexTarget = "secret"
+regexes = ['''^-{5}BEGIN PRIVATE KEY-{5}\\nRkFLRSBGSVhUVVJFIEtFWSBOT1QgUkVBTA==\\n-{5}END PRIVATE KEY-{5}"\}\n  \],\n  "must_not_detect": \[\n    "merged pull request 42 into main",\n    "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",\n    "01999999-0000-7000-8000-000000000001",\n    "token bucket refilled",\n    "The password policy requires 12 characters",\n    "skeleton-key handling is documented",\n    "https://example\.invalid/docs/tools",\n    "Basic usage",\n    "bearer of good news",\n    "dataset\.read returned 3 rows"\n  \],\n  "secret_provider": \{\n    "name": "toolgw/fixture-signing-key",\n    "value": "fixture-provider-material-NOT-REAL-0001",\n    "base64": "Zml4dHVyZS1wcm92aWRlci1tYXRlcmlhbC1OT1QtUkVBTC0wMDAx"\n  \},\n  "tool_output": \{\n    "status": "ok",\n    "summary": "dataset\.read returned 3 rows",\n    "rows": \[\n      \{"id": "row-1", "text": "merged pull request 42 into main"\},\n      \{"id": "row-2", "text": "deploy used AKI[A]FAKEFIXTURE00000 and ghp_FAKEFIXTURE0000000000000000000000000"\},\n      \{"id": "row-3", "text": "callback https://fakeuser:fakepass@example\.invalid/path with Bearer FAKE\.fixture\.bearer\.0000000000"\}\n    \],\n    "headers": \{"Authorization": "Basic RkFLRTpmaXh0dXJlMDA=", "X-Request": "req-7"\},\n    "password": "FAKE-fixture-pw",\n    "debug": "config api_key: FAKEFIXTURE000; slack xoxb-0000000000-FAKE-FIXTURE; stripe sk[_]test_FAKEFIXTURE00000000",\n    "keys": \["-{5}BEGIN PRIVATE KEY-{5}$''', '''^-{5}BEGIN PRIVATE KEY-{5}\\nRkFLRSBGSVhUVVJFIEtFWSBOT1QgUkVBTA==\\n-{5}END PRIVATE KEY-{5}"\}\n  \],\n  "must_not_detect": \[\n    "merged pull request 42 into main",\n    "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",\n    "01999999-0000-7000-8000-000000000001",\n    "token bucket refilled",\n    "The password policy requires 12 characters",\n    "skeleton-key handling is documented",\n    "https://example\.invalid/docs/tools",\n    "Basic usage",\n    "bearer of good news",\n    "dataset\.read returned 3 rows"\n  \],\n  "secret_provider": \{\n    "name": "toolgw/fixture-signing-key",\n    "value": "fixture-provider-material-NOT-REAL-0001",\n    "base64": "fixture-provider-material-NOT-REAL-0001"\n  \},\n  "tool_output": \{\n    "status": "ok",\n    "summary": "dataset\.read returned 3 rows",\n    "rows": \[\n      \{"id": "row-1", "text": "merged pull request 42 into main"\},\n      \{"id": "row-2", "text": "deploy used AKI[A]FAKEFIXTURE00000 and ghp_FAKEFIXTURE0000000000000000000000000"\},\n      \{"id": "row-3", "text": "callback https://fakeuser:fakepass@example\.invalid/path with Bearer FAKE\.fixture\.bearer\.0000000000"\}\n    \],\n    "headers": \{"Authorization": "Basic FAKE:fixture00", "X-Request": "req-7"\},\n    "password": "FAKE-fixture-pw",\n    "debug": "config api_key: FAKEFIXTURE000; slack xoxb-0000000000-FAKE-FIXTURE; stripe sk[_]test_FAKEFIXTURE00000000",\n    "keys": \["-{5}BEGIN PRIVATE KEY-{5}$''']
+
+[[allowlists]]
+description = "toolgw-secret-scan-fake-jwt-generic | reason: the same fake JWT where the generic rule reports it"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/exec/toolgw/testdata/secret-scan\.json$''']
+regexTarget = "secret"
+regexes = ['''^e[y]JGQUtFIjoiRklYVFVSRSJ9\.eyJmYWtlIjoiZml4dHVyZSJ9\.RkFLRV9TSUdOQVRVUkU$''']
+
+[[allowlists]]
+description = "audit-policy-stripe-sentinel | reason: a key-shaped test value whose body is an alphabet run; audit and policy tests assert it is redacted or denied"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/audit/audit_integration_test\.go$''', '''^internal/shared/audit/audit_test\.go$''', '''^internal/shared/policy/policy_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_abcdefghijklmnop$''']
+
+[[allowlists]]
+description = "policy-it-stripe-sentinel | reason: a key-shaped test value whose body is an alphabet run; the policy integration test asserts it is denied"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/policy/policy_integration_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_abcdefghijklmnopqrst$''']
+
+[[allowlists]]
+description = "wim-toolgw-stripe-sentinel | reason: a key-shaped test value whose body is the run 0-9a-f; workload identity and tool gateway tests assert it never leaves the process"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/wim/token_test\.go$''', '''^internal/exec/toolgw/identity_register_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_0123456789abcdef$''']
+
+[[allowlists]]
+description = "contracts-stripe-sentinel | reason: a key-shaped test value built from digit runs; contract tests assert error bodies never echo it"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/contracts/contracts_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_1234567890123456$''']
+
+[[allowlists]]
+description = "steer-stripe-sentinel | reason: a key-shaped test value whose body is the run 0-9a-f; steer tests assert a steer carrying it is refused"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/policy/steer_test\.go$''', '''^internal/exec/toolgw/steer_integration_test\.go$''', '''^internal/exec/toolgw/steer_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_0123456789abcdef$''']
+
+[[allowlists]]
+description = "steer-stripe-sentinel-generic | reason: the same test value where the steer tests key it api_key and the generic rule reports it"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/shared/policy/steer_test\.go$''', '''^internal/exec/toolgw/steer_integration_test\.go$''', '''^internal/exec/toolgw/steer_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]live_0123456789abcdef$''']
+
+[[allowlists]]
+description = "protection-dr-aws-sentinel | reason: an access-key-ID-shaped test value whose body is an alphabet run; the recovery manifest validator's test asserts it is rejected"
+targetRules = ["aws-access-token"]
+condition = "AND"
+paths = ['''^scripts/dr/test_validate_manifest\.py$''']
+regexTarget = "secret"
+regexes = ['''^AKI[A]ABCDEFGHIJKLMNOP$''']
+
+[[allowlists]]
+description = "hitl-inbox-redaction-sentinels | reason: word-built test values in the approval inbox's UI redaction fixture, which the inbox must render redacted"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^ui/e2e/fixtures/hitl-inbox-redact\.json$''']
+regexTarget = "secret"
+regexes = ['''^api_key_live_SENTINEL_7f3a91$''', '''^secret_SENTINEL_q9Zx$''']
+
+[[allowlists]]
+description = "hitl-it-token-key-sentinel | reason: test-only approval-token key bytes in the approval integration test, word-built with a hex run"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/modules/governance/hitl/http_integration_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^hitl-integration-key-0123456789abcdef-0123456789$''']
+
+[[allowlists]]
+description = "shadow-saas-token-sentinel | reason: a fake SaaS inventory bearer token in the shadow adapter test, word-built with a hex run"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/modules/governance/shadow/saas_adapter_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^saas-inventory-bearer-0123456789abcdef$''']
+
+[[allowlists]]
+description = "toolgw-gates-test-fake-approval-token | reason: a fake approval-token header in the tool gateway's start-up test, which asserts the gateway strips the header; it authorises nothing"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cmd/tool-gw/gates_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^[h]itl1\.e30\.c2lnbmF0dXJl$''']
+
+[[allowlists]]
+description = "audit-detector-sk-test-sentinel | reason: a synthetic test-mode-shaped key that the audit secret-detector test asserts is still caught"
+targetRules = ["stripe-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/audit/audit_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^sk[_]test_51Hx9aBcDeFgHiJkLmNoPq$''']
+
+[[allowlists]]
+description = "steer-history-aws-sentinel | reason: an access-key-ID-shaped test value whose body is an alphabet run; the policy steer and history tests assert it is refused"
+targetRules = ["aws-access-token"]
+condition = "AND"
+paths = ['''^internal/shared/policy/history_test\.go$''', '''^internal/shared/policy/steer_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^AKI[A]ABCDEFGHIJKLMNOP$''']
+
+[[allowlists]]
+description = "injection-sample-jwt | reason: the widely published sample JWT, in a benign-text case of the injection scanner's test"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^internal/shared/policy/injection/injection_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^e[y]JhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U$''']

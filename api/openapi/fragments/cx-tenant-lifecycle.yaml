@@ -1,0 +1,178 @@
+# tenant lifecycle paths. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_cx_platform_v1.py (sole CX --output owner). Inline block-style
+# schemas only; components.schemas stays proto-backed. Anchors are cxTenant-prefixed.
+paths:
+  /api/v1/tenants:
+    post:
+      operationId: postApiTenants
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Onboard a tenant (admin in the operator's authenticated tenant; Idempotency-Key replay returns the same tenant)
+      description: The new tenant ID is minted server-side, never taken from the body. The new tenant starts active with no legal hold; audit and platform.tenant.onboarded/provisioned events commit atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, organization_name]
+              properties:
+                slug: {type: string, pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'}
+                organization_name: {type: string, minLength: 1, description: 'At most 256 printable characters; credential-shaped values are rejected'}
+      responses:
+        '201':
+          description: Onboarded tenant lifecycle view
+          content:
+            application/json:
+              schema: &cxTenantLifecycle
+                type: object
+                required: [id, organization_id, slug, state, lifecycle_revision, state_changed_at, legal_hold]
+                properties:
+                  id: {type: string, format: uuid}
+                  organization_id: {type: string, format: uuid}
+                  slug: {type: string}
+                  state: {type: string, enum: [active, suspended, offboarding, offboarded]}
+                  lifecycle_revision: {type: integer, minimum: 1}
+                  state_changed_at: {type: string, format: date-time}
+                  legal_hold:
+                    type: object
+                    required: [held, reason, held_at, actor_id]
+                    properties:
+                      held: {type: boolean}
+                      reason: {type: string, description: 'Visible only to the tenant admin; audit and events carry only its SHA-256'}
+                      held_at: {type: [string, 'null'], format: date-time}
+                      actor_id: {type: string, description: 'Principal that placed the hold; empty when not held'}
+        '400': &cxTenantInvalid
+          description: Invalid body or idempotency key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxTenantUnauthenticated
+          description: Missing verified tenant identity
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxTenantForbidden
+          description: Verified non-admin
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': &cxTenantConflict
+          description: Idempotency-Key reused for a different lifecycle action
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxTenantUnavailable
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /api/v1/tenants/{id}/suspend:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: postApiTenantsByIdSuspend
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Suspend the caller's tenant (active to suspended); new AgentRun, EvaluationRun and ingest are refused with 412
+      responses:
+        '200': {description: Suspended tenant, content: {application/json: {schema: *cxTenantLifecycle}}}
+        '400': *cxTenantInvalid
+        '401': *cxTenantUnauthenticated
+        '403': *cxTenantForbidden
+        '404': &cxTenantNotFound
+          description: Absent or other-tenant resource (indistinguishable)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': *cxTenantConflict
+        '412': &cxTenantPrecondition
+          description: Illegal lifecycle transition, or legal hold blocks offboard
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: illegal lifecycle transition, request_id: 01999999-0000-7000-8000-0000000000c1}
+        '503': *cxTenantUnavailable
+  /api/v1/tenants/{id}/resume:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: postApiTenantsByIdResume
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Resume a suspended tenant (suspended to active)
+      responses:
+        '200': {description: Active tenant, content: {application/json: {schema: *cxTenantLifecycle}}}
+        '400': *cxTenantInvalid
+        '401': *cxTenantUnauthenticated
+        '403': *cxTenantForbidden
+        '404': *cxTenantNotFound
+        '409': *cxTenantConflict
+        '412': *cxTenantPrecondition
+        '503': *cxTenantUnavailable
+  /api/v1/tenants/{id}/offboard:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: postApiTenantsByIdOffboard
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Offboard the caller's tenant; begin (active or suspended to offboarding) or complete (offboarding to offboarded)
+      description: Never deletes data or audit rows. A held legal hold refuses every stage with 412 and the refusal is audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stage]
+              properties:
+                stage: {type: string, enum: [begin, complete]}
+      responses:
+        '200': {description: Offboarding or offboarded tenant, content: {application/json: {schema: *cxTenantLifecycle}}}
+        '400': *cxTenantInvalid
+        '401': *cxTenantUnauthenticated
+        '403': *cxTenantForbidden
+        '404': *cxTenantNotFound
+        '409': *cxTenantConflict
+        '412':
+          description: Legal hold blocks offboard, or illegal lifecycle transition
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+              example: {code: ERROR_CODE_V1_FAILED_PRECONDITION, message: legal hold blocks offboard, request_id: 01999999-0000-7000-8000-0000000000c2}
+        '503': *cxTenantUnavailable
+  /api/v1/tenants/{id}/legal-hold:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: postApiTenantsByIdLegalHold
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Place (held true, reason required) or release (held false, no reason) the tenant-level legal hold; allowed in every state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [held]
+              properties:
+                held: {type: boolean}
+                reason: {type: string, description: 'Required when held; 1 to 512 printable characters; credential-shaped values are rejected'}
+      responses:
+        '200': {description: Updated legal hold, content: {application/json: {schema: *cxTenantLifecycle}}}
+        '400': *cxTenantInvalid
+        '401': *cxTenantUnauthenticated
+        '403': *cxTenantForbidden
+        '404': *cxTenantNotFound
+        '409': *cxTenantConflict
+        '412': {description: Legal hold already in the requested state, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '503': *cxTenantUnavailable
+  /api/v1/tenants/{id}/lifecycle:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getApiTenantsByIdLifecycle
+      security:
+        - sessionCookie: []
+      summary: Read the caller's own tenant lifecycle state and legal hold (admin)
+      responses:
+        '200': {description: Tenant lifecycle view, content: {application/json: {schema: *cxTenantLifecycle}}}
+        '401': *cxTenantUnauthenticated
+        '403': *cxTenantForbidden
+        '404': *cxTenantNotFound
+        '503': *cxTenantUnavailable

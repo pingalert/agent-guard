@@ -1,0 +1,16 @@
+# Unsigned release fixture: release repository and digest, but no signature or attestation. Must be denied.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unsigned-release
+  namespace: agent-guard-staging
+  labels:
+    app.kubernetes.io/name: control-api
+    agentguard.pingalert.io/admission-fixture: unsigned
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+    - name: control-api
+      image: ghcr.io/repository-unset.invalid/agent-guard/control-api@sha256:1111111111111111111111111111111111111111111111111111111111111111

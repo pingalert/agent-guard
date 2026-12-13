@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ent-harness:policy-template:tool-steer:overlay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["capabilities"],
+  "properties": {
+    "capabilities": {
+      "description": "One rule per capability. A capability with no rule is denied.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability", "principal_types", "max_risk"],
+        "properties": {
+          "capability": {"$ref": "#/$defs/capability"},
+          "principal_types": {
+            "description": "The principal types that may call the capability.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {"enum": ["agent", "user", "service"]}
+          },
+          "max_risk": {
+            "description": "The highest risk level the capability is allowed at. Risk level HIGH is always denied.",
+            "enum": ["low", "medium"]
+          },
+          "environments": {
+            "description": "The environments the rule applies in. Omitted: every environment.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {"enum": ["local", "ci", "staging", "prod-saas", "dedicated", "hybrid-control", "hybrid-dp", "airgap"]}
+          }
+        }
+      }
+    },
+    "deny_capabilities": {
+      "description": "Capabilities denied for every caller. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/capability"}
+    },
+    "deny_agent_capabilities": {
+      "description": "One capability denied for one agent. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id", "capability"],
+        "properties": {
+          "agent_id": {"$ref": "#/$defs/agent_id"},
+          "capability": {"$ref": "#/$defs/capability"}
+        }
+      }
+    },
+    "steers": {
+      "description": "Steers: a call of the capability is answered steer with an approved alternative tool instead of allowed or denied. The alternative must be a tool the calling agent is entitled to in the call's environment and, where the identity pack checks delegations, one its delegation covers, or the call is denied. The tool, reason and args are handed to the agent and are screened: a steer whose tool, reason or args contain a sensitive word (secret, token, password, credential, authorization, api_key, private_key and the like) or a credential shape is denied, so a tool such as auth.token_refresh or an argument such as max_tokens cannot be part of a steer. An explicit deny wins over a steer.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability", "tool", "reason"],
+        "properties": {
+          "capability": {"$ref": "#/$defs/capability"},
+          "tool": {"$ref": "#/$defs/capability"},
+          "reason": {
+            "description": "Why the caller is steered, shown to the caller and the agent. Screened for sensitive words; one that has any makes the whole steer denied.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "args": {
+            "description": "Replacement arguments for the alternative tool. Omitted: the caller chooses them. Names and values are screened for sensitive words like the reason.",
+            "type": "object",
+            "maxProperties": 32
+          }
+        }
+      }
+    },
+    "pre_approvals": {
+      "description": "Capped pre-approvals: an agent may call a capability without a human hold up to max_per_day times a day. Read by the risk gate; the policy itself ignores them.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id", "capability", "max_per_day"],
+        "properties": {
+          "agent_id": {"$ref": "#/$defs/agent_id"},
+          "capability": {"$ref": "#/$defs/capability"},
+          "max_per_day": {"type": "integer", "minimum": 1, "maximum": 10000}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+  },
+  "default": {
+    "capabilities": []
+  }
+}

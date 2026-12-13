@@ -1,0 +1,96 @@
+# Fragment owned by (agp.sre agent SRE pack: SLOs, runaway detector, cost
+# hierarchy). Composed into api/openapi/platform-v1.yaml only by
+# scripts/openapi/compose_p5_platform_v1.py's owner (--output) and its
+# follow-on --check-only verify; this change never runs compose --output or --check-only
+# itself. Inline block-style schemas only: components.schemas stays proto-backed.
+#
+# This change's module placement (internal/modules/governance/sre: slo.go, runaway.go,
+# cost.go, recommend.go) is pure Go detector/library code — no HTTP handler is in this PR's
+# boundary. This one read-only path is the durable public contract for CostRollup, backed
+# by a real query, internal/modules/governance/sre.Store.TotalByRunID, an exact SUM under
+# tenant RLS keyed by run_id alone (this path supplies only
+# run_id, never agent_id, so the earlier reference to Store.RunTotal — which requires both
+# — could not actually be satisfied by this route; TotalByRunID exists precisely so the
+# documented route is implementable as written. An agent run belongs to exactly one agent,
+# so a follow-on handler resolves the response's agent_id from the same ledger rows
+# TotalByRunID sums, with no separate lookup mechanism to design). Wiring a live handler
+# that serves this path is a follow-on task's job, exactly as workforce.yaml's compose
+# ownership and handler ownership are already two separate concerns in this repo. Until
+# that handler exists this path is unreachable regardless of the agp.sre pack state; once
+# wired, agp.sre off means an indistinguishable 404 (same as any other disabled pack), and
+# a cross-tenant or unknown id is also a 404.
+#
+# mounts the handler (internal/modules/governance/sre.NewCostRollupHandler) and
+# adds the statuses it answers: 400 (a query string), 401 (no session), 403 (neither agent.manage
+# nor audit.read) and 503 (storage unavailable, or a run the ledger attributes to two agents).
+#
+# A GET /v1/sre/recommendations/{agent_run_id} path was removed from this
+# fragment. Recommendations (internal/modules/governance/sre.KillRecommendation) are never
+# persisted as a queryable-by-run-id resource: RecordRecommendation writes only a redacted
+# audit row (run id never appears in its payload) and a one-shot outbox event (subject =
+# agent id, not run id). There is no store this change owns that a "read the latest
+# recommendation for this run" handler could query; a follow-on task that wants this path
+# must first add that store. RunawayDetector never calls POST /v1/kill: a recommendation
+# only names the kill scope (internal/shared/kill.Scope) an operator would engage
+# separately.
+paths:
+  /v1/sre/cost-rollups/{run_id}:
+    parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: getSreCostRollupsByRunId
+      security:
+        - sessionCookie: []
+      summary: Read the org->agent->run cost rollup for one agent run (agp.sre)
+      responses:
+        '200':
+          description: Cost rollup
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org_id, agent_id, run_id, micros]
+                properties:
+                  org_id:
+                    type: string
+                    format: uuid
+                    description: The tenant; this platform has no separate org concept above tenant
+                  agent_id:
+                    type: string
+                    format: uuid
+                  run_id:
+                    type: string
+                    format: uuid
+                  micros:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Exact integer cost in micros, summed from the run's cost ledger
+        '400':
+          description: A query string or a request body (the route takes none)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '401':
+          description: No authenticated session
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '403':
+          description: The caller holds neither agent.manage nor audit.read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '404':
+          description: Unknown run, another tenant's run, or agp.sre disabled (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '503':
+          description: Cost ledger unavailable, or the run cannot be attributed to one agent
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}

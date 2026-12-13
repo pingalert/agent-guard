@@ -1,0 +1,16 @@
+{{- with .Values.telemetry }}
+{{- if and .enabled ($.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor") }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: control-api
+spec:
+  selector:
+    matchLabels:
+      app: control-api
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+{{- end }}
+{{- end }}

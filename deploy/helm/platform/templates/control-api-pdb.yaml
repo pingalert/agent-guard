@@ -1,0 +1,24 @@
+{{- /*
+control-api's PodDisruptionBudget. It renders only when more than one replica can run (replicas of 2 or
+more, or the HPA on), never for the single replica of local, ci and staging (a budget that allows 0 or 1 disruptions of 1 pod
+only blocks a node drain), and never in airgap, which renders no control-api. maxUnavailable 1 (not minAvailable) so the
+budget still lets a drain proceed one pod at a time when the HPA has scaled out.
+*/ -}}
+{{- if ne .Values.topology "airgap" }}
+{{- $ca := .Values.controlApi }}
+{{- $hpaOn := dig "autoscaling" "enabled" false ($ca | toYaml | fromYaml) }}
+{{- if or $hpaOn (ge (int (get $ca "replicas" | default 1)) 2) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: control-api
+  labels:
+    app.kubernetes.io/name: control-api
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: control-api
+{{- end }}
+{{- end }}

@@ -1,0 +1,29 @@
+{
+  "registryRecords": [
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry01/record/SalesAgent01",
+      "recordId": "SalesAgent01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry01",
+      "name": "sales-assistant",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Sales assistant"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry01/record/QuoteAgent01",
+      "recordId": "QuoteAgent01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry01",
+      "name": "quote-builder",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Quote builder"
+    }
+  ],
+  "nextToken": "p2"
+}

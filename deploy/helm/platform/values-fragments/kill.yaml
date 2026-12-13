@@ -1,0 +1,42 @@
+# Fragment owned by (kill switch v0). Loaded by
+# templates/p3-values-fragments.yaml and templates/kill-fallback.yaml with .Files.Get;
+# not merged into values.yaml (values.schema.json is closed; wiring these keys into the
+# schema and the tool-gw Deployment is recorded as blocked_by in the task evidence).
+#
+# The kill fabric is always-on Shared Plane: the signed per-tenant deny list lives in
+# Valkey key kill:{tenant_id} with a signed file fallback {tenant_id}.json. tool-gw polls
+# it with ttlSeconds (1..30) through the TOOLGW_KILL_* environment:
+#   TOOLGW_KILL_VALKEY_ADDR / TOOLGW_KILL_VALKEY_PASSWORD  Valkey holding kill:{tenant_id}
+#   TOOLGW_KILL_KEY_ID / TOOLGW_KILL_PUBLIC_KEY_FILE       signing key id + P-256 public key PEM
+#   TOOLGW_KILL_FALLBACK_DIR                               fallback.mountPath
+#   TOOLGW_KILL_TTL_SECONDS                                ttlSeconds
+#   TOOLGW_KILL_SKEW_SECONDS                               skewSeconds
+# With agp.tools on and this configuration missing, tool-gw denies every call (503).
+#
+# Freshness: a gateway accepts a snapshot from Valkey or a fallback file
+# only while now - ttl - skew <= issued_at <= now + skew. The publisher is control-api
+# (the process hosting POST /v1/kill): it rebuilds every tenant's snapshot
+# from Postgres kill_records and re-signs it every ttl/3; if it is down longer than
+# ttl + skew, gateways deny every call. The private signing key is never a chart value:
+# control-api (CONTROL_API_KILL_*) and worker-temporal read it from the operator Secret
+# named by signingKeySecretName (key private-key.pem; docs/operator/kill-publisher.md).
+kill:
+  enabled: false
+  ttlSeconds: 30
+  skewSeconds: 5
+  valkeyKeyPrefix: "kill:"
+  signingKeySecretName: ""
+  signing:
+    keyId: ""
+    publicKeySecretName: ""
+  fallback:
+    configMapName: platform-kill-fallback
+    mountPath: /etc/agent-guard/kill-fallback
+    # tenant_id (UUIDv7) -> signed KillSnapshotV1 JSON string. A snapshot rendered here is
+    # accepted only while fresh (issued_at within ttlSeconds + skewSeconds), so a static
+    # chart value goes stale within seconds and gateways then deny that tenant's calls; in
+    # practice the fallback directory must be the heartbeat-written one. An unsigned,
+    # stale, future-dated or older-than-seen snapshot is rejected (deny). A fresh, validly
+    # signed snapshot is authoritative: it can omit a kill, so the signing key is what
+    # protects kills — keep it in the SecretProvider only.
+    snapshots: {}

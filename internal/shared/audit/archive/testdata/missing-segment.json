@@ -1,0 +1,7 @@
+{
+  "description": "Delete one archived segment object from the WORM prefix; the verifier must report it missing instead of verifying ok.",
+  "segment_index": 2,
+  "expect_ok": false,
+  "expect_broken_at": "segment:2",
+  "expect_reason": "missing segment object"
+}

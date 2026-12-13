@@ -1,0 +1,389 @@
+{{- /*
+Data-plane tool-gw workload: the same Tool Gateway binary/image as
+deploy/helm/tool-gw, running in the customer's own cluster so privileged
+tool execution never crosses to the control chart. This chart never rewrites
+deploy/helm/tool-gw or cmd/tool-gw/main.go. The agp.hybrid BundleGuard
+(internal/exec/toolgw/hybridhooks.go) denies a privileged call closed unless the signed-bundle
+guard is installed from the env below.
+
+the bundle loader env (TOOLGW_BUNDLE_*),
+the mTLS client identity it and the kill fetcher use (HYBRID_TENANT_ID, HYBRID_MTLS_*: the
+same Secret and names the hybrid workers use), the kill switch env (TOOLGW_KILL_*, snapshots
+delivered from the control plane into an emptyDir fallback) and, only with spire.enabled, the
+workload-identity env and the risk map (§10 #12a, R4-A). Both source URLs are exactly
+hybrid.controlEndpoint; tool-gw appends the fixed route paths. Any missing key setting fails
+the render; any invalid one makes tool-gw deny privileged calls closed (503).
+
+Signed verdicts, per-plane key: this customer-operated plane never holds the
+platform-wide verdict seed (it verifies rows of every tenant). Its tool-gw signs decision rows with
+the data plane's OWN Ed25519 key, mounted read-only from verdictSigning.existingSecret (item
+secretKey, default seed; default Secret dataplane-verdict-key) and named by
+TOOLGW_VERDICT_SIGNING_KEY_FILE, only with spire.enabled (identity on: without it tool-gw refuses
+every call before recording one); verdictSigning.seed (64 lowercase hex), when set, renders the
+chart-managed Secret dataplane-verdict-signing-key instead (never defaulted). The render refuses the
+platform chart's verdict Secret names (verdict-signing-key, platform-verdict-signing-key). With
+spire.enabled and neither set the render fails: tool-gw refuses to boot without the key there.
+Beside it the verdict public keyring Secret verdictSigning.publicKeyringSecret (item
+publicKeyringKey, default keyring.json; default Secret dataplane-verdict-public-keyring) is mounted
+read-only and named by TOOLGW_VERDICT_PUBLIC_KEYRING_FILE; it is required with the key. In it, and
+in the control plane's keyring, the plane's key carries tenant_id = hybrid.tenantID: tool-gw
+(TOOLGW_ENVIRONMENT=hybrid-dp, HYBRID_TENANT_ID) refuses to boot with a key that is not scoped to
+that tenant, signs only that tenant's rows, and the control plane verifies the key for that tenant
+only (key_tenant_mismatch otherwise).
+
+agp.hybrid.enabled false means zero desired workloads for this
+plane: no Deployment renders, and AGP_HYBRID_ENABLED is derived from this same value (never
+hard-coded) so the process flag always matches the chart's own pack state.
+*/ -}}
+{{- if .Values.agp.hybrid.enabled }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.toolGw.image | toString)) }}
+{{- fail "toolGw.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- $uuid7 := "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" }}
+{{- if not (hasPrefix "https://" (.Values.hybrid.controlEndpoint | toString)) }}
+{{- fail "hybrid.controlEndpoint must be an https:// URL (bundle and kill snapshot fetches are mTLS only)" }}
+{{- end }}
+{{- if not (regexMatch $uuid7 (.Values.bundles.bundleId | toString)) }}
+{{- fail "bundles.bundleId is required: the canonical UUIDv7 of the published bundle this data plane loads" }}
+{{- end }}
+{{- if not .Values.bundles.publicKeySecretName }}
+{{- fail "bundles.publicKeySecretName is required: the Secret holding the bundle verification public keys" }}
+{{- end }}
+{{- $bundleKeys := .Values.bundles.publicKeyItems | default list }}
+{{- if or (lt (len $bundleKeys) 1) (gt (len $bundleKeys) 4) }}
+{{- fail "bundles.publicKeyItems must list 1..4 public key items of bundles.publicKeySecretName" }}
+{{- end }}
+{{- range $bundleKeys }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,64}$" (. | toString)) }}
+{{- fail "bundles.publicKeyItems entries must be plain Secret key names" }}
+{{- end }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+(s|m|h)$" (.Values.bundles.maxValidity | toString)) }}
+{{- fail "bundles.maxValidity must be a duration such as 72h (1h..720h)" }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+(s|m)$" (.Values.bundles.refresh | toString)) }}
+{{- fail "bundles.refresh must be a duration such as 60s (10s..10m)" }}
+{{- end }}
+{{- if not .Values.kill.publicKeySecretName }}
+{{- fail "kill.publicKeySecretName is required: the Secret holding the kill snapshot public key" }}
+{{- end }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,64}$" (.Values.kill.keyId | toString)) }}
+{{- fail "kill.keyId is required: the key id kill snapshots are signed with" }}
+{{- end }}
+{{- if not .Values.kill.publicKeyItem }}
+{{- fail "kill.publicKeyItem is required" }}
+{{- end }}
+{{- if not .Values.kill.valkeySecretName }}
+{{- fail "kill.valkeySecretName is required (key password)" }}
+{{- end }}
+{{- range $k := list "ttlSeconds" "skewSeconds" }}
+{{- $v := get $.Values.kill $k }}
+{{- if or (not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v))) (lt ($v | int) 1) (gt ($v | int) 30) (ne ($v | float64) (($v | int) | float64)) }}
+{{- fail (printf "kill.%s must be an integer in 1..30" $k) }}
+{{- end }}
+{{- end }}
+{{- $vs := .Values.verdictSigning | default dict }}
+{{- $vsSeed := toString ($vs.seed | default "") }}
+{{- $vsSecret := toString ($vs.existingSecret | default "") }}
+{{- $vsItem := toString ($vs.secretKey | default "seed") }}
+{{- if and $vsSeed (not (regexMatch "^[0-9a-f]{64}$" $vsSeed)) }}{{ fail "verdictSigning.seed must be the Ed25519 verdict seed as 64 lowercase hex digits" }}{{ end }}
+{{- if and $vsSecret (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $vsSecret)) }}{{ fail "verdictSigning.existingSecret must name a Secret (DNS subdomain)" }}{{ end }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $vsItem) }}{{ fail "verdictSigning.secretKey must be a Secret item name" }}{{ end }}
+{{- if has $vsSecret (list "verdict-signing-key" "platform-verdict-signing-key") }}{{ fail "verdictSigning.existingSecret names the platform chart's verdict seed Secret: a customer-operated data plane holds only its own key, scoped to hybrid.tenantID in the verdict keyrings" }}{{ end }}
+{{- if $vsSeed }}{{ $vsSecret = "dataplane-verdict-signing-key" }}{{ $vsItem = "seed" }}{{ end }}
+{{- $vsRing := toString ($vs.publicKeyringSecret | default "") }}
+{{- $vsRingItem := toString ($vs.publicKeyringKey | default "keyring.json") }}
+{{- if and $vsRing (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $vsRing)) }}{{ fail "verdictSigning.publicKeyringSecret must name a Secret (DNS subdomain)" }}{{ end }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $vsRingItem) }}{{ fail "verdictSigning.publicKeyringKey must be a Secret item name" }}{{ end }}
+{{- if and .Values.spire.enabled $vsSecret (not $vsRing) }}
+{{- fail "verdictSigning.publicKeyringSecret is required with the verdict signing key: tool-gw refuses to boot without the verdict public keyring (TOOLGW_VERDICT_PUBLIC_KEYRING_FILE)" }}
+{{- end }}
+{{- if and .Values.spire.enabled (not $vsSecret) }}
+{{- fail "verdictSigning.existingSecret (or verdictSigning.seed) is required with spire.enabled: tool-gw refuses to boot in hybrid-dp with identity on without the verdict signing key (TOOLGW_VERDICT_SIGNING_KEY_FILE)" }}
+{{- end }}
+{{- $killValkey := .Values.kill.valkeyAddr | default (printf "%s:6379" .Values.valkey.externalHost) }}
+{{- if .Values.spire.enabled }}
+{{- if or (not .Values.spire.trustDomain) (not .Values.spire.jwtIssuer) }}
+{{- fail "spire.trustDomain and spire.jwtIssuer are required when spire.enabled is true" }}
+{{- end }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tool-gw
+  labels:
+    app: tool-gw
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: {{ .Values.toolGw.replicas | int }}
+  selector:
+    matchLabels:
+      app: tool-gw
+  template:
+    metadata:
+      labels:
+        app: tool-gw
+        app.kubernetes.io/name: tool-gw
+        app.kubernetes.io/component: tool-gateway
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tool-gw
+          image: {{ .Values.toolGw.image | quote }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: {{ .Values.toolGw.port | int }}
+              protocol: TCP
+          env:
+            - name: TOOLGW_ADDR
+              value: {{ printf "0.0.0.0:%d" (.Values.toolGw.port | int) | quote }}
+            - name: AGP_TOOLS_ENABLED
+              value: "true"
+            - name: AGP_HYBRID_ENABLED
+              value: {{ .Values.agp.hybrid.enabled | toString | quote }}
+            # Bundle loader.
+            - name: TOOLGW_BUNDLE_DIR
+              value: /var/lib/agent-guard/bundles
+            - name: TOOLGW_BUNDLE_PUBLIC_KEY_FILES
+              value: {{ $keyPaths := list }}{{ range $bundleKeys }}{{ $keyPaths = append $keyPaths (printf "/etc/agent-guard/bundle-keys/%s" .) }}{{ end }}{{ join "," $keyPaths | quote }}
+            - name: TOOLGW_BUNDLE_SOURCE_URL
+              value: {{ .Values.hybrid.controlEndpoint | quote }}
+            - name: TOOLGW_BUNDLE_ID
+              value: {{ .Values.bundles.bundleId | quote }}
+            - name: TOOLGW_BUNDLE_MAX_VALIDITY
+              value: {{ .Values.bundles.maxValidity | toString | quote }}
+            - name: TOOLGW_BUNDLE_REFRESH
+              value: {{ .Values.bundles.refresh | toString | quote }}
+            # mTLS client identity (the hybrid workers' Secret and names).
+            - name: HYBRID_TENANT_ID
+              value: {{ .Values.hybrid.tenantID | quote }}
+            - name: HYBRID_MTLS_CA_FILE
+              value: /etc/agent-guard/mtls/ca.crt
+            - name: HYBRID_MTLS_CERT_FILE
+              value: /etc/agent-guard/mtls/tls.crt
+            - name: HYBRID_MTLS_KEY_FILE
+              value: /etc/agent-guard/mtls/tls.key
+            # Kill switch.
+            - name: TOOLGW_KILL_VALKEY_ADDR
+              value: {{ $killValkey | quote }}
+            - name: TOOLGW_KILL_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.kill.valkeySecretName | quote }}
+                  key: password
+            {{- if or .Values.valkey.username (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.env" (dict "prefix" "TOOLGW_" "root" $) | nindent 12 }}
+            {{- end }}
+            - name: TOOLGW_KILL_KEY_ID
+              value: {{ .Values.kill.keyId | quote }}
+            - name: TOOLGW_KILL_PUBLIC_KEY_FILE
+              value: {{ printf "/etc/agent-guard/kill-key/%s" .Values.kill.publicKeyItem | quote }}
+            - name: TOOLGW_KILL_FALLBACK_DIR
+              value: /var/lib/agent-guard/kill
+            - name: TOOLGW_KILL_SOURCE_URL
+              value: {{ .Values.hybrid.controlEndpoint | quote }}
+            - name: TOOLGW_KILL_TTL_SECONDS
+              value: {{ .Values.kill.ttlSeconds | int | toString | quote }}
+            - name: TOOLGW_KILL_SKEW_SECONDS
+              value: {{ .Values.kill.skewSeconds | int | toString | quote }}
+            {{- if .Values.spire.enabled }}
+            # Workload identity (§10 #12a), only with SPIRE; without it tool-gw stays RejectAll.
+            - name: AGP_IDENTITY_ENABLED
+              value: "true"
+            - name: TOOLGW_ENVIRONMENT
+              value: hybrid-dp
+            - name: TOOLGW_TLS
+              value: spiffe
+            - name: TOOLGW_SPIFFE_TRUST_DOMAIN
+              value: {{ .Values.spire.trustDomain | quote }}
+            - name: TOOLGW_SPIFFE_JWT_ISSUER
+              value: {{ .Values.spire.jwtIssuer | quote }}
+            - name: TOOLGW_SPIFFE_ENDPOINT_SOCKET
+              value: unix:///run/spire/sockets/agent.sock
+            - name: TOOLGW_RISK_MAP_FILE
+              value: /etc/agent-guard/policy/risk_map.rego
+            # with identity the risk gate reads the trusted risk context (unset: fail-closed scoring).
+            - name: AGP_RISK_CONTEXT
+              value: enabled
+            {{- end }}
+            {{- if and .Values.spire.enabled $vsSecret }}
+            - name: TOOLGW_VERDICT_SIGNING_KEY_FILE
+              value: /etc/agent-guard/verdict-signing/seed
+            - name: TOOLGW_VERDICT_PUBLIC_KEYRING_FILE
+              value: /etc/agent-guard/verdict-keyring/keyring.json
+            {{- end }}
+            - name: TOOLGW_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "toolGw.databaseSecretName required" .Values.toolGw.databaseSecretName | quote }}
+                  key: database-url
+            - name: TOOLGW_POLICY_FILE
+              value: /etc/agent-guard/policy/authz.rego
+            - name: TOOLGW_POLICY_VERSION
+              value: {{ required "toolGw.policy.version required" .Values.toolGw.policy.version | quote }}
+            {{- if .Values.toolGw.rateLimit.valkeyAddr }}
+            - name: TOOLGW_VALKEY_ADDR
+              value: {{ .Values.toolGw.rateLimit.valkeyAddr | quote }}
+            - name: TOOLGW_GATEWAY_PER_MINUTE
+              value: {{ .Values.toolGw.rateLimit.gatewayPerMinute | int | toString | quote }}
+            {{- if .Values.toolGw.rateLimit.valkeySecretName }}
+            - name: TOOLGW_VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.toolGw.rateLimit.valkeySecretName | quote }}
+                  key: password
+            {{- end }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+{{ toYaml .Values.toolGw.resources | indent 12 }}
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/agent-guard/policy
+              readOnly: true
+            - name: bundles
+              mountPath: /var/lib/agent-guard/bundles
+            - name: bundle-keys
+              mountPath: /etc/agent-guard/bundle-keys
+              readOnly: true
+            - name: kill-fallback
+              mountPath: /var/lib/agent-guard/kill
+            - name: kill-key
+              mountPath: /etc/agent-guard/kill-key
+              readOnly: true
+            - name: mtls
+              mountPath: /etc/agent-guard/mtls
+              readOnly: true
+            {{- if and .Values.spire.enabled $vsSecret }}
+            - name: verdict-signing
+              mountPath: /etc/agent-guard/verdict-signing
+              readOnly: true
+            - name: verdict-keyring
+              mountPath: /etc/agent-guard/verdict-keyring
+              readOnly: true
+            {{- end }}
+            {{- if .Values.spire.enabled }}
+            - name: spire-agent-socket
+              mountPath: /run/spire/sockets
+              readOnly: true
+            {{- end }}
+            {{- if (.Values.valkey.tls | default dict).enabled }}
+            {{- include "platform.valkey.caMount" . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: policy
+          configMap:
+            name: {{ required "toolGw.policy.configMapName required" .Values.toolGw.policy.configMapName | quote }}
+            items:
+              - key: authz.rego
+                path: authz.rego
+              {{- if .Values.spire.enabled }}
+              # R4-A: required with identity on; a ConfigMap without the key fails pod start
+              # (CreateContainerConfigError naming risk_map.rego), never a tool-gw crash loop.
+              - key: risk_map.rego
+                path: risk_map.rego
+              {{- end }}
+        - name: bundles
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: bundle-keys
+          secret:
+            secretName: {{ .Values.bundles.publicKeySecretName | quote }}
+            items:
+              {{- range $bundleKeys }}
+              - key: {{ . | quote }}
+                path: {{ . | quote }}
+              {{- end }}
+        - name: kill-fallback
+          emptyDir:
+            sizeLimit: 8Mi
+        - name: kill-key
+          secret:
+            secretName: {{ .Values.kill.publicKeySecretName | quote }}
+            items:
+              - key: {{ .Values.kill.publicKeyItem | quote }}
+                path: {{ .Values.kill.publicKeyItem | quote }}
+        - name: mtls
+          secret:
+            secretName: {{ .Values.mtls.clientCertSecretName | quote }}
+        {{- if and .Values.spire.enabled $vsSecret }}
+        - name: verdict-signing
+          secret:
+            secretName: {{ $vsSecret | quote }}
+            items:
+              - key: {{ $vsItem | quote }}
+                path: seed
+        - name: verdict-keyring
+          secret:
+            secretName: {{ $vsRing | quote }}
+            items:
+              - key: {{ $vsRingItem | quote }}
+                path: keyring.json
+        {{- end }}
+        {{- if .Values.spire.enabled }}
+        - name: spire-agent-socket
+          hostPath:
+            path: /run/spire/sockets
+            type: Directory
+        {{- end }}
+        {{- if (.Values.valkey.tls | default dict).enabled }}
+        {{- include "platform.valkey.caVolume" . | nindent 8 }}
+        {{- end }}
+{{- if $vsSeed }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dataplane-verdict-signing-key
+  labels:
+    app.kubernetes.io/name: dataplane-verdict-signing-key
+    app.kubernetes.io/component: verdict-signing
+type: Opaque
+data:
+  seed: {{ $vsSeed | b64enc | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tool-gw
+  labels:
+    app: tool-gw
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: tool-gw
+  ports:
+    - name: http
+      port: {{ .Values.toolGw.port | int }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

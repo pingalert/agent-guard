@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "exclusions": [
+    {
+      "id": "GO-2026-4883",
+      "module": "github.com/docker/docker",
+      "version": "v28.5.2+incompatible",
+      "aliases": ["CVE-2026-33997", "GHSA-pxq6-2prw-chj9"],
+      "trace": "init-only: internal/shared/testkit/testdb.go:21 imports github.com/testcontainers/testcontainers-go/modules/compose -> github.com/docker/compose/v5/pkg/compose -> github.com/docker/buildx/store/storeutil -> github.com/docker/buildx/store -> github.com/docker/docker/pkg/namesgenerator.init; testkit is test-only infrastructure (used by integration tests) and this repository imports no docker/docker package itself",
+      "reason": "The advisory (off-by-one in Docker daemon plugin privilege validation) targets the Docker daemon, which this repository never runs or embeds; the vuln DB has no fixed release of github.com/docker/docker (fix only in the separate module github.com/moby/moby/v2 2.0.0-beta.8) and v28.5.2 is the latest release. The entry lists no package or symbol, so govulncheck counts the init-only import as reachable.",
+      "owner": "appsec maintainers",
+      "approval": "reviewed and accepted 2026-10-01",
+      "review_by": "2026-12-30"
+    },
+    {
+      "id": "GO-2026-4887",
+      "module": "github.com/docker/docker",
+      "version": "v28.5.2+incompatible",
+      "aliases": ["CVE-2026-34040", "GHSA-x744-4wpc-v9h2"],
+      "trace": "init-only: internal/shared/testkit/testdb.go:21 imports github.com/testcontainers/testcontainers-go/modules/compose -> github.com/docker/compose/v5/pkg/compose -> github.com/docker/buildx/store/storeutil -> github.com/docker/buildx/store -> github.com/docker/docker/pkg/namesgenerator.init; testkit is test-only infrastructure (used by integration tests) and this repository imports no docker/docker package itself",
+      "reason": "The advisory (AuthZ plugin bypass via oversized request bodies) targets the Docker daemon, which this repository never runs or embeds; the vuln DB has no fixed release of github.com/docker/docker (fix only in the separate module github.com/moby/moby/v2 2.0.0-beta.8) and v28.5.2 is the latest release. The entry lists no package or symbol, so govulncheck counts the init-only import as reachable.",
+      "owner": "appsec maintainers",
+      "approval": "reviewed and accepted 2026-10-01",
+      "review_by": "2026-12-30"
+    },
+    {
+      "id": "GO-2026-7067",
+      "module": "github.com/docker/docker",
+      "version": "v28.5.2+incompatible",
+      "aliases": ["CVE-2026-92542", "GHSA-6m9p-4h64-m6vh"],
+      "trace": "init-only: internal/shared/testkit/testdb.go:21 imports github.com/testcontainers/testcontainers-go/modules/compose -> github.com/docker/compose/v5/pkg/compose -> github.com/docker/buildx/store/storeutil -> github.com/docker/buildx/store -> github.com/docker/docker/pkg/namesgenerator.init; testkit is test-only infrastructure (used by integration tests) and this repository imports no docker/docker package itself",
+      "reason": "The advisory (unprivileged local users can inject frames into encrypted Swarm overlay networks) targets the Docker daemon's Swarm overlay networking, which this repository never runs or embeds; the vuln DB has no fixed release of github.com/docker/docker on the v26 and later line that v28.5.2+incompatible is on (its one fixed version is a v25 pseudo-version, 25.0.19-0.20260930191804-250d0dd1b699+incompatible; the fix is otherwise only in the separate module github.com/moby/moby/v2 2.0.0-beta.25). The entry lists no package or symbol, so govulncheck counts the init-only import as reachable.",
+      "owner": "appsec maintainers",
+      "approval": "reviewed and accepted 2026-12-11",
+      "review_by": "2026-12-30"
+    }
+  ]
+}

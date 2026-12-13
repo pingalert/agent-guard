@@ -1,0 +1,57 @@
+{{- /*
+Alertmanager route/receiver config for the P0 golden-signal alerts defined in
+deploy/helm/platform/templates/prometheusrules.yaml. Rendered only for
+staging/prod-saas (see that file's header comment for why `.Values.topology`
+is the gate and why no new values.schema.json property is introduced).
+
+This chart deploys no Prometheus or Alertmanager server (same posture as
+templates/servicemonitor.yaml for Prometheus): it produces the structural
+config an externally operated Alertmanager consumes. The webhook/PagerDuty
+URL is never chart-owned material — following the existing pattern in
+templates/objectstore-secret.yaml (chart never creates, owns, or overwrites
+externally provisioned secrets, only references a fixed secret name) — so
+this ConfigMap references the URL only via Alertmanager's native
+`url_file`/`_file`-suffixed field support, reading it from an externally
+provisioned `paging-receiver-webhook` Secret mounted at
+/etc/alertmanager/secrets/paging-receiver-webhook/url by the operator's own
+Alertmanager deployment. No secret value is ever templated into this file.
+*/ -}}
+{{- if or (eq .Values.topology "staging") (eq .Values.topology "prod-saas") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-alertmanager-config
+  labels:
+    app.kubernetes.io/name: platform-alertmanager-config
+    app.kubernetes.io/component: alerting
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    agentguard.pingalert.io/note: "structural config only, not chart conformance; consumed by an externally operated Alertmanager, same posture as templates/servicemonitor.yaml"
+data:
+  alertmanager.yaml: |
+    route:
+      receiver: default-null
+      group_by: ["alertname", "signal"]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - match:
+            alertname: P0GoldenSignalBreach
+          receiver: p0-golden-signal-paging
+          continue: false
+{{- if or .Values.opsJobs.enabled .Values.opsJobs.backup.enabled }}
+        # The ops-jobs' critical OpsJobFailure alerts (templates/ops-jobs.yaml: archive and backup) page too; the sweep's warning stays on default-null.
+        - match:
+            alertname: OpsJobFailure
+            severity: critical
+          receiver: p0-golden-signal-paging
+          continue: false
+{{- end }}
+    receivers:
+      - name: default-null
+      - name: p0-golden-signal-paging
+        webhook_configs:
+          - url_file: /etc/alertmanager/secrets/paging-receiver-webhook/url
+            send_resolved: true
+{{- end }}

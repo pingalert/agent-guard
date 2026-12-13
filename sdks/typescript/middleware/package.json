@@ -1,0 +1,19 @@
+{
+  "private": true,
+  "name": "@pingalert/agent-guard",
+  "version": "0.1.0",
+  "description": "Governed tool calls for agent frameworks: before-tool middleware for LangGraph over @pingalert/agent-guard-attach.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pingalert/agent-guard-attach": "file:.."
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vitest": "5.0.5"
+  }
+}

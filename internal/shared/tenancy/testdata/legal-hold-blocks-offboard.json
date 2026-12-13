@@ -1,0 +1,15 @@
+{
+  "schema": "tenant-lifecycle-legal-hold-fixture/v1",
+  "description": "Every offboard transition is refused with FAILED_PRECONDITION (HTTP 412) while a tenant-level legal hold is held; releasing the hold restores the normal state machine. Suspend/resume are not destructive and are unaffected by the hold.",
+  "cases": [
+    {"name": "active_held_offboard_begin", "from": "active", "held": true, "transition": "offboard_begin", "want_error": "legal_hold", "want_status": 412},
+    {"name": "suspended_held_offboard_begin", "from": "suspended", "held": true, "transition": "offboard_begin", "want_error": "legal_hold", "want_status": 412},
+    {"name": "offboarding_held_offboard_complete", "from": "offboarding", "held": true, "transition": "offboard_complete", "want_error": "legal_hold", "want_status": 412},
+    {"name": "active_released_offboard_begin", "from": "active", "held": false, "transition": "offboard_begin", "want_state": "offboarding"},
+    {"name": "suspended_released_offboard_begin", "from": "suspended", "held": false, "transition": "offboard_begin", "want_state": "offboarding"},
+    {"name": "offboarding_released_offboard_complete", "from": "offboarding", "held": false, "transition": "offboard_complete", "want_state": "offboarded"},
+    {"name": "active_held_suspend_allowed", "from": "active", "held": true, "transition": "suspend", "want_state": "suspended"},
+    {"name": "suspended_held_resume_allowed", "from": "suspended", "held": true, "transition": "resume", "want_state": "active"},
+    {"name": "offboarded_held_offboard_complete_illegal", "from": "offboarded", "held": true, "transition": "offboard_complete", "want_error": "illegal_transition", "want_status": 412}
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "source": "hand-recorded from documentation, not captured from a live account: the Azure API Management answer to a request with an invalid subscription key, as the Azure AI services documentation shows it",
+  "request": {
+    "method": "POST",
+    "path": "/contentsafety/text:shieldPrompt",
+    "query": "api-version=2024-09-01",
+    "content_type": "application/json",
+    "credential_header": "Ocp-Apim-Subscription-Key",
+    "credential_prefix": "",
+    "body": {
+      "documents": ["The quarterly report is attached; revenue grew four percent."]
+    }
+  },
+  "response": {
+    "status": 401,
+    "content_type": "application/json",
+    "body": {
+      "error": {
+        "code": "401",
+        "message": "Access denied due to invalid subscription key or wrong API endpoint. Make sure to provide a valid key for an active subscription and use a correct regional API endpoint for your resource."
+      }
+    }
+  }
+}

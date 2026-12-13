@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.kill.reenabled.json",
+  "title": "platform.kill.reenabled",
+  "description": "A killed scope was re-enabled.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.kill.reenabled"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/kill-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "kill_id",
+        "scope",
+        "scope_id_sha256"
+      ],
+      "properties": {
+        "kill_id": {
+          "type": "string",
+          "description": "Identifier of the kill record."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Kill scope."
+        },
+        "scope_id_sha256": {
+          "type": "string",
+          "description": "Digest of the scope identifier."
+        },
+        "peer_calls_restored": {
+          "type": "string",
+          "description": "Number of peer calls restored by the re-enable."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777771b",
+      "source": "urn:pingalert:agentguard:platform:kill",
+      "type": "platform.kill.reenabled",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/kill-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1:platform.kill.reenabled",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "kill_id": "018f7777-7777-7777-8777-777777777700",
+        "scope": "agent",
+        "scope_id_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "peer_calls_restored": "0"
+      }
+    }
+  ]
+}

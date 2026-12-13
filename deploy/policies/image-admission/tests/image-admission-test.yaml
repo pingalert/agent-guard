@@ -1,0 +1,47 @@
+# Kyverno 1.19.1 unit test for the staging image-admission policy.
+#
+# Run: kyverno test deploy/policies/image-admission/tests -f image-admission-test.yaml
+# (Kyverno 1.19.1 `kyverno test` takes a directory; given this file path it fails
+# with "not a directory". scripts/security/test_image_admission.sh runs both forms
+# and records the result.)
+#
+# This file tests the unmodified production policy. Offline-decidable results are
+# asserted for every fixture. The release signature rule is asserted only where
+# the production policy must deny: unsigned, tag-only and critical-CVE release
+# references carry no keyless release.yml signature, so they fail closed. The
+# signed fixture's signature result is not asserted here: no hosted CI has
+# produced a keyless-signed digest. scripts/security/test_image_admission.sh
+# proves allow and critical-CVE denial against a local registry, with a policy
+# derived from this one that swaps only the attestor and registry prefix.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: image-admission
+policies:
+  - ../policy.yaml
+resources:
+  - signed-pod.yaml
+  - unsigned-pod.yaml
+  - tag-only-pod.yaml
+  - critical-cve-pod.yaml
+results:
+  - policy: image-admission
+    rule: require-image-digest
+    kind: Pod
+    resources: [signed-release, unsigned-release, critical-cve-release]
+    result: pass
+  - policy: image-admission
+    rule: require-image-digest
+    kind: Pod
+    resources: [tag-only-release]
+    result: fail
+  - policy: image-admission
+    rule: require-release-registry
+    kind: Pod
+    resources: [signed-release, unsigned-release, tag-only-release, critical-cve-release]
+    result: pass
+  - policy: image-admission
+    rule: verify-release-signature-sbom-and-scan
+    kind: Pod
+    resources: [unsigned-release, tag-only-release, critical-cve-release]
+    result: fail

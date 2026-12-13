@@ -1,0 +1,24 @@
+# Fragment owned by (agp.hybrid). Loaded verbatim, skip-if-absent, by
+# templates/p5-values-fragments.yaml and validated by scripts/helm/compose_p5_values.py. Not
+# merged into values.yaml: values.schema.json is closed and admits no top-level agp key (the
+# same rule compose_p3/p4/p6_values.py document); composing reports it "blocked" and it stays
+# here, loaded by that ConfigMap template.
+#
+# agp.hybrid gates the Tool Gateway BundleGuard (internal/exec/toolgw/hybridhooks.go,
+# process flag AGP_HYBRID_ENABLED): with it on, a privileged tool call (base risk high or an
+# irreversible effect) is denied closed until a later task registers the real guard; a
+# non-privileged call and every call with the pack off are unaffected (the P3/P4/P6 pipeline
+# is unchanged).
+#
+# This is the composed value for the SaaS/control side only (gates BundleGuard there). The
+# data-plane chart (deploy/helm/dataplane) is a SEPARATE Helm release and carries its OWN
+# local agp.hybrid.enabled in its own values.yaml (default true); with that OFF, the data
+# plane renders zero desired workloads -- no tool-gw, context-fw, hybrid-workers, and no
+# optional Temporal/SPIRE agent -- so work-pull, heartbeat and payload-local metadata sync
+# all stop, matching spec "Entitlement And Pack Behavior" (an
+# earlier revision of this comment incorrectly said a disabled pack left those running). The
+# operator keeps the two packs' enablement in step (docs/operator/hybrid.md). No migration
+# owns this pack (there is no new hybrid control-plane table in this change's boundary).
+agp:
+  hybrid:
+    enabled: false

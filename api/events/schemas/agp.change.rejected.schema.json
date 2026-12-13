@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.change.rejected.json",
+  "title": "agp.change.rejected",
+  "description": "A change request was rejected by a checker.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.change.rejected"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/change-request-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "kind",
+        "state",
+        "execution_state",
+        "payload_digest",
+        "subject_sha256",
+        "maker",
+        "maker_role",
+        "expires_at",
+        "chain_reset",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Kind of the subject."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "execution_state": {
+          "type": "string",
+          "description": "Execution state of the change."
+        },
+        "payload_digest": {
+          "type": "string",
+          "description": "Digest of the change payload."
+        },
+        "subject_sha256": {
+          "type": "string",
+          "description": "Digest of the subject."
+        },
+        "maker": {
+          "type": "string",
+          "description": "Digest of the maker principal."
+        },
+        "maker_role": {
+          "type": "string",
+          "description": "Role of the maker."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "chain_reset": {
+          "type": "string",
+          "description": "Whether the approval chain was reset.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "checker_role": {
+          "type": "string",
+          "description": "Role of the checker."
+        },
+        "grant_expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry of the grant."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "checker": {
+          "type": "string",
+          "description": "Digest of the checker principal."
+        },
+        "evidence_sha256": {
+          "type": "string",
+          "description": "Digest of the decision evidence."
+        },
+        "chain_renewal": {
+          "type": "string",
+          "description": "Renewal number of a break-glass chain."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777773b",
+      "source": "urn:pingalert:agentguard:agp:change-requests",
+      "type": "agp.change.rejected",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/change-request-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "kind": "policy_publish",
+        "state": "rejected",
+        "execution_state": "waiting",
+        "payload_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "subject_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "maker": "2222222222222222222222222222222222222222222222222222222222222222",
+        "maker_role": "policy-admin",
+        "expires_at": "2026-11-30T09:00:00Z",
+        "chain_reset": "false",
+        "envelope_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "checker_role": "policy-approver",
+        "grant_expires_at": "2026-11-30T09:00:00Z",
+        "request_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "checker": "5555555555555555555555555555555555555555555555555555555555555555",
+        "evidence_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "chain_renewal": "example"
+      }
+    }
+  ]
+}

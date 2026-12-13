@@ -1,0 +1,18 @@
+{
+  "version": "1",
+  "action_id": "01999999-a001-7000-8000-000000000101",
+  "tenant_id": "01999999-a001-7000-8000-000000000100",
+  "principal": {"id": "01999999-a001-7000-8000-000000000102", "type": "PRINCIPAL_TYPE_V1_SERVICE"},
+  "delegation_chain": [{"id": "01999999-a001-7000-8000-000000000103", "type": "PRINCIPAL_TYPE_V1_USER"}],
+  "purpose": "control_starter_demo",
+  "capability": "controlstarter.dummy.privileged.execute",
+  "resource": {"type": "control_starter_dummy", "id": "01999999-a001-7000-8000-000000000104"},
+  "environment": "local",
+  "classification": ["internal"],
+  "labels": {"dry_run": "true", "evidence_ref": "01999999-a001-7000-8000-000000000105"},
+  "risk": {"level": "RISK_LEVEL_V1_LOW", "score": 5},
+  "policy": {"bundle_id": "control-starter-v1", "version": "1", "digest": "sha256:controlstarterdummy"},
+  "trace": {"trace_id": "0123456789abcdef0123456789abcdef", "span_id": "0123456789abcdef"},
+  "occurred_at": "2026-09-29T00:00:00Z",
+  "idempotency_key": "control-starter-deny-demo-dummy-privileged-v1"
+}

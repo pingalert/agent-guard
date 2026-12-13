@@ -1,0 +1,65 @@
+# Fragment owned by (tool registry). Not merged into
+# deploy/helm/platform/values.yaml or any values-*.yaml by this change:
+# helm compose (scripts/helm/compose_p3_values.py) is owned by
+# and must not be invoked here.
+#
+# agp.tools gates the tool registry HTTP API (internal/modules/governance/tool):
+# Tool, immutable ToolVersion capability metadata and the MCP server inventory
+# stub. Disabled (the default) means no tool route, UI navigation, consumer,
+# workflow or desired workload, and every tool path is an indistinguishable 404.
+# The governance control migration (migrations/modules/governance/0002_agp_tools)
+# still runs with the pack off, and retained tool data is never deleted.
+agp:
+  tools:
+    enabled: false
+    # the platform-chart tool-gw Deployment (templates/tool-gw.yaml),
+    # rendered only with enabled true, modules.governance.enabled and a hosted topology
+    # (staging, prod-saas, dedicated). image has no default: an operator sets the
+    # digest-pinned tool-gw image, and a missing or unpinned image fails the render.
+    # hitlEnabled must equal agp.identity.hitl.enabled (values-fragments/hitl.yaml).
+    # ingressNamespaces are the agent runtime namespaces admitted to the mTLS port 8443
+    # (the release namespace is always admitted). See docs/operator/tool-gateway.md.
+    gateway:
+      replicas: 2
+      riskMapConfigMap: tool-gw-risk-map
+      hitlEnabled: false
+      ingressNamespaces: []
+      # S3 model path, off by default: tool-gw also scores the untrusted instruction
+      # segments with the control API's injection classify route. enabled needs
+      # controlApi.injectionModel (the control API's CONTROL_API_INJECTION_MODEL) and the SPIRE
+      # identity this gateway already requires; it renders the TOOLGW_INJECTION_* variables, the
+      # network rules and the control API's allowlist entry for this gateway's SPIFFE ID.
+      # classifyTimeout is the deadline over one call's classification (1s..30s, default 10s).
+      # The tenant's exec.modelgw pack is a per-tenant step: docs/operator/tool-gateway.md.
+      # failMode (TOOLGW_GUARDRAIL_FAIL_MODE, rendered only when enabled) is what a classifier
+      # failure does to a call carrying untrusted text: closed (the default) denies it (403, stage
+      # guardrail), open scores it with the heuristic alone. A change takes effect when tool-gw restarts.
+      injection:
+        enabled: false
+        classifyTimeout: 10s
+        failMode: closed
+      # off by default: the hosted run relay. A hosted agent (agent-guard-hook with
+      # AGENT_GUARD_RUN_RELAY=1) starts and ends its own attached run through this gateway, which calls the
+      # control API's service listener with this pod's own SPIRE X.509-SVID under the reserved
+      # allowlist group agent-run-relay. It renders the TOOLGW_RUN_RELAY* variables, the network
+      # rules and the control API's allowlist entry. perMinute: run starts per tenant and agent per
+      # minute (1..600, counted on the gateway's Valkey; ends are allowed twice that); timeout: the
+      # relay's deadline over its counter and the call to the control API (1s..10s).
+      runRelay:
+        enabled: false
+        perMinute: 30
+        timeout: 5s
+      # require_run_binding. tool-gw denies an agent call that names no run
+      # (run_binding_required) in staging, prod-saas and dedicated (and airgap, hybrid-control); each tenant listed
+      # here (lowercase UUIDv7 tenant ids, at most 256) gets the opposite (TOOLGW_REQUIRE_RUN_BINDING_EXCEPT).
+      # See docs/operator/tool-gateway.md, "Run taint and run binding".
+      runBinding:
+        exceptTenants: []
+      # the output taint stamp and the taint flow rule (TOOLGW_OUTPUT_TAINT_ENFORCE). enforce empty (the
+      # default) leaves the default to tool-gw, which enforces outside local: every tenant of every topology this
+      # chart renders tool-gw in enforces. true or false sets the default for every tenant; each tenant listed in
+      # exceptTenants (lowercase UUIDv7 tenant ids, at most 256) gets the opposite
+      # (TOOLGW_OUTPUT_TAINT_ENFORCE_EXCEPT). Before upgrading, see docs/operator/tool-output-taint.md.
+      outputTaint:
+        enforce: ""
+        exceptTenants: []

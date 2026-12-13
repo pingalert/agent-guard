@@ -1,0 +1,450 @@
+# agp.hybrid split-chart data-plane channel. Composed into
+# api/openapi/platform-v1.yaml by scripts/openapi/compose_p5_platform_v1.py (follow-on
+# --check-only owned by, order CX < P3 < P4 < P5 < P6); this change never
+# runs that composer, with --output or --check-only. Inline block-style schemas only:
+# components.schemas holds proto-backed schemas exclusively.
+#
+# Both routes are the control chart's public HTTP surface for the data-plane chart
+# (deploy/helm/dataplane) only: POST /v1/hybrid/work-pull (internal/exec/hybrid.WorkPuller)
+# and POST /v1/hybrid/heartbeat (internal/exec/hybrid.HeartbeatPusher), always over the
+# mandatory mTLS channel (hybrid.mtls.enabled: true; no plaintext fallback, no system-root
+# fallback, TLS 1.3 minimum -- see internal/exec/hybrid.requireMTLSClient). Both are
+# tenant-scoped and dataplane-scoped, and identity is asserted by the mTLS client
+# certificate, never by a header or by an unauthenticated body field:
+# deploy/helm/dataplane/templates/mtls.yaml issues that certificate with Subject.CommonName
+# set to the SPIFFE-style identity string
+# "spiffe://<trust-domain>/tenant/<tenant_id>/dataplane/<dataplane_id>" (a CN, not a URI SAN,
+# because Helm's built-in genSignedCert has no URI-SAN primitive -- see
+# docs/operator/hybrid.md). Control's handler MUST parse tenant_id/dataplane_id out of the
+# verified peer certificate's CN and reject (404, indistinguishable from an unknown data
+# plane) any request whose body tenant_id/dataplane_id (work-pull) or authenticated identity
+# (heartbeat) does not match it; the request body is context for the call, never the
+# authorization boundary by itself. Idempotency-Key (header, both routes): the same key with
+# a different body is 409. Work-pull stores no response: a
+# same-key, same-body pull is served from a fresh queue read, which is safe because the cursor
+# makes the read idempotent and the data plane deduplicates items by id. A same-key,
+# same-body heartbeat retry is 204 with no write. With agp.hybrid off (or the split-chart
+# topology not installed) every path here is absent (404).
+#
+# adds the admin data-plane registry (human listener, entitlement.manage,
+# human principals only): POST/GET /v1/hybrid/dataplanes and
+# POST /v1/hybrid/dataplanes/{id}/retire. A retired data plane's pulls and heartbeats are 404.
+#
+# (NT4) added the first producer, the evaluation run's data-plane
+# placement; it left with the data plane. No producer is composed in this build, so
+# nothing enqueues work. Enqueue refuses an item that carries a descriptor (fail closed) until a
+# producer defines its own. A pulled item may carry expires_at (the item's lease end; an expired
+# item is never served) and payload_ref. Item ids are UUIDv7 or a producer's deterministic
+# UUIDv8. An empty page answers the empty next_cursor, so the next pass restarts at the head of
+# the queue (delivery is at-least-once).
+#
+# (NT7) added POST /v1/hybrid/work-results. The request is still
+# decoded strictly against the closed shape below, but the route accepts no result kind in this
+# build: it answers a byte-identical replay of a stored result (Idempotency-Key = item_id) with
+# its stored response, another body for a stored result is 409, and every other well-formed
+# result is 404 before any write or audit. Identity is the certificate's; another data plane's,
+# another tenant's, an unknown or a retired data plane's item is the identity 404.
+paths:
+  /v1/hybrid/work-pull:
+    post:
+      operationId: postHybridWorkPull
+      security:
+        - dataplaneMtls: []
+      summary: Pull the next batch of work for this data plane (agp.hybrid; hybrid.dataPlane.pull). Mutual TLS required; replay-safe by idempotency_key
+      parameters:
+        - &hybridIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, dataplane_id, cursor]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                  description: Must match the tenant encoded in the caller's verified mTLS client certificate CN; mismatch is 404
+                dataplane_id:
+                  type: string
+                  description: Must match the data-plane id encoded in the caller's verified mTLS client certificate CN; mismatch is 404
+                cursor:
+                  type: string
+                  description: Empty string for the first pull; otherwise the next_cursor from the previous response
+      responses:
+        '200':
+          description: The next batch (possibly empty) and the cursor to pull from next
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, capability, environment, issued_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        capability:
+                          type: string
+                          description: Dotted tool name from the tool registry
+                        environment: &hybridEnvironment
+                          type: string
+                          enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp, airgap]
+                        issued_at:
+                          type: string
+                          format: date-time
+                        expires_at:
+                          type: string
+                          format: date-time
+                          description: The item's lease end (absent when the item never expires); the data plane must not execute it afterwards
+                        payload_ref:
+                          type: string
+                          maxLength: 1024
+                          description: An object key under tenants/<tenant_id>/ (absent when the item names none)
+                        descriptor:
+                          type: object
+                          description: >-
+                            Reserved for a future work kind's payload-free definition; absent in this
+                            build (Enqueue refuses an item that carries one).
+                  next_cursor:
+                    type: string
+                    description: The cursor to pull from next; the empty string after an empty page (the next pass restarts at the head)
+        '400':
+          description: Missing or malformed field
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid mTLS client certificate (no plaintext fallback)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown tenant, unknown data plane, or agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key replayed with a different body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: Quota exceeded
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/hybrid/heartbeat:
+    post:
+      operationId: postHybridHeartbeat
+      security:
+        - dataplaneMtls: []
+      summary: Push liveness plus the bundle and kill-snapshot digests this data plane is running (agp.hybrid; hybrid.dataPlane.heartbeat). Mutual TLS required; Idempotency-Key is dataplane_id:sent_at; rate is bounded
+      parameters:
+        - *hybridIdempotency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: &hybridHeartbeat
+              type: object
+              required: [dataplane_id, sent_at, bundle_digest, kill_snapshot_digest]
+              properties:
+                dataplane_id:
+                  type: string
+                  description: Must match the data-plane id encoded in the caller's verified mTLS client certificate CN; mismatch is 404. Tenant is not a field here -- it comes only from the certificate
+                sent_at:
+                  type: string
+                  format: date-time
+                bundle_digest:
+                  type: string
+                  description: sha256 digest of the signed workload bundle currently running
+                kill_snapshot_digest:
+                  type: string
+                  description: sha256 digest of the kill-switch snapshot this data plane last applied
+      responses:
+        '204':
+          description: Heartbeat recorded
+        '400':
+          description: Missing or malformed field (presence-checked; never silently zero-valued)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid mTLS client certificate (no plaintext fallback)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown tenant, unknown data plane, or agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key replayed with a different body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: Pushed before the bounded minimum interval elapsed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/hybrid/work-results:
+    post:
+      operationId: postHybridWorkResults
+      security:
+        - dataplaneMtls: []
+      summary: Report the outcome of one leased item (agp.hybrid; hybrid.dataPlane.result). Mutual TLS required; Idempotency-Key is the item_id; the first accepted result is final
+      parameters:
+        - *hybridIdempotency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: >-
+                Closed schema, exact-case keys, each at most once, never null; at most 256 KiB.
+                failure_reason is required with outcome failed and absent with completed.
+                sandbox_audit_digest is optional. The shape is checked before identity and replay;
+                no result kind is accepted in this build (200 answers only a replay).
+              required: [dataplane_id, item_id, outcome, scores]
+              properties:
+                dataplane_id:
+                  type: string
+                  description: Must match the data-plane id encoded in the caller's verified mTLS client certificate CN; mismatch is 404
+                item_id:
+                  type: string
+                  format: uuid
+                  description: The pulled item's id; must equal the Idempotency-Key header
+                outcome:
+                  type: string
+                  enum: [completed, failed]
+                  description: The item outcome (distinct from the run state)
+                failure_reason:
+                  type: string
+                  enum: [sandbox_unavailable, grader_error, case_unavailable, lease_expired_local, invalid_item]
+                sandbox_audit_digest:
+                  type: string
+                  pattern: '^sha256:[0-9a-f]{64}$'
+                  description: Digest of the data-plane sandbox's local hash-chained audit record of this grade
+                scores:
+                  type: array
+                  maxItems: 10000
+                  items:
+                    type: object
+                    description: Closed schema
+                    required: [record_id, grader, score, passed, dimensions]
+                    properties:
+                      record_id:
+                        type: string
+                        format: uuid
+                        description: A case record id (UUIDv7)
+                      grader:
+                        type: string
+                        pattern: '^[a-z][a-z0-9_]{0,62}$'
+                        description: A grader name
+                      score:
+                        type: string
+                        pattern: '^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$'
+                        description: Decimal string in [0, 1], at most 6 fractional digits
+                      passed:
+                        type: boolean
+                      dimensions:
+                        type: object
+                        maxProperties: 64
+                        description: >-
+                          Each key matches ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ and appears once; each value
+                          is a JSON number (no exponent), a boolean or an enum-member string matching
+                          ^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$. No free text.
+      responses:
+        '200':
+          description: The stored response of a byte-identical replay of a stored result (no new result is accepted in this build)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item_id, accepted_at, run_state]
+                properties:
+                  item_id:
+                    type: string
+                    format: uuid
+                  accepted_at:
+                    type: string
+                    format: date-time
+                  run_state:
+                    type: string
+                    enum: [queued_data_plane, succeeded, failed]
+        '400':
+          description: Malformed body (a field or value outside the closed shape, or free text), or an Idempotency-Key other than item_id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing, invalid or revoked mTLS client certificate (no plaintext fallback)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Body dataplane_id differs from the certificate; unknown, retired or foreign item; item leased to another data plane; any item without a stored result (no result kind is accepted in this build); or agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key replayed with a different body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/hybrid/dataplanes:
+    get:
+      operationId: getHybridDataplanes
+      security:
+        - sessionCookie: []
+      summary: List this tenant's registered data planes (agp.hybrid; entitlement.manage, human principals only). Keyset pagination on dataplane_id
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: The next_cursor of the previous page (the last dataplane_id returned)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of data planes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: &hybridDataplaneView
+                      type: object
+                      required: [dataplane_id, display_name, state, last_heartbeat_at, bundle_digest, kill_snapshot_digest, stale]
+                      properties:
+                        dataplane_id:
+                          type: string
+                          pattern: '^[A-Za-z0-9._-]{1,128}$'
+                        display_name:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        state:
+                          type: string
+                          enum: [active, retired]
+                        last_heartbeat_at:
+                          type: [string, 'null']
+                          format: date-time
+                        bundle_digest:
+                          type: [string, 'null']
+                          pattern: '^sha256:[0-9a-f]{64}$'
+                        kill_snapshot_digest:
+                          type: [string, 'null']
+                          pattern: '^sha256:[0-9a-f]{64}$'
+                        stale:
+                          type: boolean
+                          description: True when the data plane never sent a heartbeat or has been silent longer than HYBRID_STALE_AFTER (default 60s)
+                  next_cursor:
+                    type: string
+                    description: Empty when this is the last page
+        '400':
+          description: Invalid limit, cursor or query parameter
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Not authenticated
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Not a human principal, or missing entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    post:
+      operationId: postHybridDataplanes
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Register a data plane for this tenant (agp.hybrid; entitlement.manage, human principals only). Audited; emits agp.hybrid.dataplane.registered and ensures the data plane's retention schedule
+      parameters:
+        - *hybridIdempotency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dataplane_id, display_name]
+              properties:
+                dataplane_id:
+                  type: string
+                  pattern: '^[A-Za-z0-9._-]{1,128}$'
+                  description: The data-plane chart's hybrid.dataplaneID (its certificate identity); "." and ".." are refused
+                display_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: No control characters
+      responses:
+        '201':
+          description: Registered (a replay of the same Idempotency-Key and body returns the stored data plane)
+          content:
+            application/json:
+              schema: *hybridDataplaneView
+        '400':
+          description: Missing or malformed field, unknown field, or missing Idempotency-Key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Not authenticated
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Not a human principal, or missing entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: The data plane is already registered, or the Idempotency-Key was used with a different body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/hybrid/dataplanes/{id}/retire:
+    post:
+      operationId: postHybridDataplanesByIdRetire
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Retire a data plane (agp.hybrid; entitlement.manage, human principals only). Its work pulls and heartbeats become 404; its retention schedule is kept so its rows still age out. Idempotent; audited once
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._-]{1,128}$'
+        - *hybridIdempotency
+      responses:
+        '200':
+          description: The data plane, now retired
+          content:
+            application/json:
+              schema: *hybridDataplaneView
+        '400':
+          description: Missing Idempotency-Key, a query parameter or a non-empty body
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Not authenticated
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Not a human principal, or missing entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: Unknown data plane, another tenant's data plane, or agp.hybrid off
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

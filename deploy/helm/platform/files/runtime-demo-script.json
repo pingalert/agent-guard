@@ -1,0 +1,9 @@
+{
+  "script": {
+    "steps": [
+      {"type": "run.output", "data": {"step": "plan"}},
+      {"type": "run.output", "data": {"step": "act"}},
+      {"type": "run.succeeded"}
+    ]
+  }
+}

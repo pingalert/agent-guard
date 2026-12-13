@@ -1,0 +1,49 @@
+# component version platform sha256 official-publisher-checksum-source
+Go 1.27.5 darwin-arm64 fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0 https://go.dev/dl/?mode=json
+Go 1.27.5 linux-amd64 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 https://go.dev/dl/?mode=json
+Go 1.27.5 linux-arm64 6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb https://go.dev/dl/?mode=json
+Node.js 24.21.0 darwin-arm64 6239d4cf92d864487ec8cd3615038f7b67e7f58b77b21cd2f09ea9fbd68065fe https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
+Node.js 24.21.0 linux-amd64 fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6 https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
+Node.js 24.21.0 linux-arm64 6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2 https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
+kind 0.33.0 darwin-arm64 0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-darwin-arm64.sha256sum
+kind 0.33.0 linux-amd64 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64.sha256sum
+kind 0.33.0 linux-arm64 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-arm64.sha256sum
+kubeconform 0.8.0 darwin-arm64 f84f4dfbebf4a6b0b230385fa065a39ea35e02608c2b50d025dcf64775a69d67 https://github.com/yannh/kubeconform/releases/download/v0.8.0/CHECKSUMS
+kubeconform 0.8.0 linux-amd64 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883 https://github.com/yannh/kubeconform/releases/download/v0.8.0/CHECKSUMS
+kubeconform 0.8.0 linux-arm64 1f53fc8e81258197a35e8603054162a5af1de8c5af13746c71ab680d9534ed87 https://github.com/yannh/kubeconform/releases/download/v0.8.0/CHECKSUMS
+Buf CLI 1.73.0 darwin-arm64 7eb1b167b729815b470e88d85cc1dbcb5d16bfbe73af248c9ed20cfbc4de060b https://api.github.com/repos/bufbuild/buf/releases/tags/v1.73.0
+Buf CLI 1.73.0 linux-amd64 f8092c1be08d5606a8d22b4ae0e4079dd690154cebb4894dc5e24a5046093aff https://api.github.com/repos/bufbuild/buf/releases/tags/v1.73.0
+Buf CLI 1.73.0 linux-arm64 e928fa64061ddb5144d93df30fe48f3451231b0e77ea5ade684cb7b53037cc66 https://api.github.com/repos/bufbuild/buf/releases/tags/v1.73.0
+Cosign 3.1.3 darwin-arm64 5cf948c2f4dfe59687bdd0b8523709067383e03982cc543475c8a7dc70e92a76 https://api.github.com/repos/sigstore/cosign/releases/tags/v3.1.3
+Cosign 3.1.3 linux-amd64 4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71 https://api.github.com/repos/sigstore/cosign/releases/tags/v3.1.3
+Cosign 3.1.3 linux-arm64 c5d324e091826b0d7a78eb16fef316450b4eb9aaec045611c08ba06f5e73220a https://api.github.com/repos/sigstore/cosign/releases/tags/v3.1.3
+Docker Compose 5.5.1 darwin-arm64 998735c9b6fe68a4f05895e6ea73d71ad06f9fc7046383ad89e47346781b6af5 https://api.github.com/repos/docker/compose/releases/tags/v5.5.1
+Docker Compose 5.5.1 linux-amd64 db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576 https://api.github.com/repos/docker/compose/releases/tags/v5.5.1
+Docker Compose 5.5.1 linux-arm64 732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7 https://api.github.com/repos/docker/compose/releases/tags/v5.5.1
+Hadolint 2.15.1 darwin-arm64 5c09f3213f8e40406abe048233d985eebef336d4a6a20021be47fadb6cf480a2 https://api.github.com/repos/hadolint/hadolint/releases/tags/v2.15.1
+Hadolint 2.15.1 linux-amd64 c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507 https://api.github.com/repos/hadolint/hadolint/releases/tags/v2.15.1
+Hadolint 2.15.1 linux-arm64 f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d https://api.github.com/repos/hadolint/hadolint/releases/tags/v2.15.1
+Helm 4.3.0 darwin-arm64 d3870437e1e95b67f8edbde964156c84a26503f560821d40c542441658934fba https://get.helm.sh/helm-v4.3.0-darwin-arm64.tar.gz.sha256
+Helm 4.3.0 linux-amd64 86584a54def73570558f66f5111cc53dfed56689637ae32c1201205d494f54fb https://get.helm.sh/helm-v4.3.0-linux-amd64.tar.gz.sha256
+Helm 4.3.0 linux-arm64 31c5794dd55c66a51e6b7d2e2ac7a114ae8b1de41ff1d9ba51748ac973b06a08 https://get.helm.sh/helm-v4.3.0-linux-arm64.tar.gz.sha256
+Kyverno controller and CLI 1.19.1 darwin-arm64 2cf5febbedaafca5d3c7819925a49f9723bf4c3337a1327b6f72970480af385a https://api.github.com/repos/kyverno/kyverno/releases/tags/v1.19.1
+Kyverno controller and CLI 1.19.1 linux-amd64 b38228f367fc0fdc2b08f4c83ea50ac5f16c60ff8d62d76a66157c33c47b70ae https://api.github.com/repos/kyverno/kyverno/releases/tags/v1.19.1
+Kyverno controller and CLI 1.19.1 linux-arm64 d78fecd183e1e6749c653fdb744c88d065e6737ec6856c97c4efac84bec54554 https://api.github.com/repos/kyverno/kyverno/releases/tags/v1.19.1
+OpenTofu 1.12.6 darwin-arm64 f958ec5e511063be9feb180ca015a4cb7977566a9cf6a8550bba8c2a9b5aba74 https://api.github.com/repos/opentofu/opentofu/releases/tags/v1.12.6
+OpenTofu 1.12.6 linux-amd64 50a6106fa4de523d09c87af85f3db1dd47535fc005727fdca6852146476b88ec https://api.github.com/repos/opentofu/opentofu/releases/tags/v1.12.6
+OpenTofu 1.12.6 linux-arm64 9bd0228a81bcd0c88f7045c74378f45a815779f19897191dff7d9efba9976b9e https://api.github.com/repos/opentofu/opentofu/releases/tags/v1.12.6
+Syft 1.52.0 darwin-arm64 014d561b6d13059124155f74a6c5a9a99501f5e209313638dd884f39eb418ee6 https://api.github.com/repos/anchore/syft/releases/tags/v1.52.0
+Syft 1.52.0 linux-amd64 caeedb81fb0491615f1ebd1761e4145d41ee86dd2cc7bf80669f9f5ad9d6133d https://api.github.com/repos/anchore/syft/releases/tags/v1.52.0
+Syft 1.52.0 linux-arm64 c46d5e4c28e12aa4c5becfaa343ef1c7f89045b6b895f2c21d471c62db09c706 https://api.github.com/repos/anchore/syft/releases/tags/v1.52.0
+Trivy 0.74.0 darwin-arm64 1caada5e0e2091909357c7525d3aa76f4b660b13821bc143b190c7483e31cc11 https://api.github.com/repos/aquasecurity/trivy/releases/tags/v0.74.0
+Trivy 0.74.0 linux-amd64 2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a https://api.github.com/repos/aquasecurity/trivy/releases/tags/v0.74.0
+Trivy 0.74.0 linux-arm64 b94ce1976bbf3c15b514b605ee88be7c6d94a29be2302847ff01cb794d47aad5 https://api.github.com/repos/aquasecurity/trivy/releases/tags/v0.74.0
+golang-migrate 4.20.1 darwin-arm64 d66f87e41eb6beda9328f0ef99a34c1c51411a0663a782111fb519f3652506c2 https://api.github.com/repos/golang-migrate/migrate/releases/tags/v4.20.1
+golang-migrate 4.20.1 linux-amd64 b1e13121d4178b7804a9fb29dca62d57b732390f7e5ae33f2cd65e9b192e1bd4 https://api.github.com/repos/golang-migrate/migrate/releases/tags/v4.20.1
+golang-migrate 4.20.1 linux-arm64 03ea70d9ba535b68fe03602120d1856a567cd0fa2fbca3748ba8070e9d4b8f60 https://api.github.com/repos/golang-migrate/migrate/releases/tags/v4.20.1
+gosec 2.29.0 darwin-arm64 7ab6a92c1983b7cb9df12b3ac20fb270afa43cfa12a143c354edae3109c763e5 https://api.github.com/repos/securego/gosec/releases/tags/v2.29.0
+gosec 2.29.0 linux-amd64 6431b119741c1f4a50fdfcf94e782e16b9e642afc8c7fa9b5d39d48bf3003095 https://api.github.com/repos/securego/gosec/releases/tags/v2.29.0
+gosec 2.29.0 linux-arm64 c71244ec8d37488fd479d0d26990968fee03ece48b305d8224ac0c1ebd66e87c https://api.github.com/repos/securego/gosec/releases/tags/v2.29.0
+gitleaks 8.30.1 darwin-arm64 b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 https://api.github.com/repos/gitleaks/gitleaks/releases/tags/v8.30.1
+gitleaks 8.30.1 linux-amd64 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb https://api.github.com/repos/gitleaks/gitleaks/releases/tags/v8.30.1
+gitleaks 8.30.1 linux-arm64 e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 https://api.github.com/repos/gitleaks/gitleaks/releases/tags/v8.30.1

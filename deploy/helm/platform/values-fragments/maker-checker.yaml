@@ -1,0 +1,24 @@
+# Fragment owned by (maker-checker separation of duties; HITL is not
+# maker-checker). Composed and validated by scripts/helm/compose_p4_values.py and loaded
+# verbatim by templates/p4-values-fragments.yaml; values.schema.json admits agp.makerChecker
+# with a closed sub-schema. This fragment may set leaves under agp.makerChecker only.
+#
+# agp.makerChecker.breakGlass is the break-glass renewal cap (spec addendum).
+# It is policy configuration, not code: internal/modules/governance/sod (matrix.go)
+# and policies/governance/maker_checker.rego (as OPA data) read these same three values, and
+# TestBreakGlassCapParity pins all readers. The server derives a grant's chain from its
+# subject alone; a grant whose subject had a grant expiring less than chainGapDays earlier
+# renews that chain. A chain allows at most maxRenewals renewals and maxTotalDays in total
+# (first grant decision to the latest requested expiry); beyond that a checker holding
+# security-lead is required and its approval starts a new chain. A missing, non-integer,
+# negative or zero value fails closed: every grant on an active chain needs security-lead.
+#
+# The maker-checker routes and MakerCheckerWorkflow are gated by agp.identity (and
+# exec.temporal); this fragment adds no switch of its own. Rollback restores the previous
+# values; no ChangeRequest, evidence or audit row is deleted.
+agp:
+  makerChecker:
+    breakGlass:
+      maxRenewals: 2
+      maxTotalDays: 21
+      chainGapDays: 7

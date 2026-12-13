@@ -1,0 +1,43 @@
+{
+  "schema": "ent-harness/modelgw/extproc/parity/v1",
+  "note": "Recorded parity fixture. The same model_request goes through ModelGateway.Complete directly, through the Go proxy route (rollback path) and through a running Envoy 1.39.1 + ext_proc; all three must yield these exact response bytes. The provider is the in-process recorded fake: no network endpoint, no paid API, no real credential. Tenants, tokens and the provider key are synthetic.",
+  "model_request": {
+    "tenant_id": "0192f3a0-5b6c-7d8e-9f01-23456789abcd",
+    "purpose": "eval-judge",
+    "classification": [
+      "internal"
+    ],
+    "model": "fake-judge-small",
+    "prompt_ref": "prompts/judge-public.txt",
+    "idempotency_key": "parity-0001"
+  },
+  "other_tenant_id": "0192f3a0-5b6c-7d8e-af01-23456789abce",
+  "bearer_tokens": {
+    "tenant": "fixture-token-tenant-a",
+    "low_budget_tenant": "fixture-token-tenant-b"
+  },
+  "budgets_micros": {
+    "tenant": 1000000,
+    "low_budget_tenant": 1000
+  },
+  "model": {
+    "name": "fake-judge-small",
+    "provider": "fake",
+    "secret_name": "modelgw/providers/fake/api-key",
+    "secret_value": "fixture-fake-provider-key",
+    "reserve_micros": 5000,
+    "input_micros_per_token": 10,
+    "output_micros_per_token": 30
+  },
+  "prompt": {
+    "prompt_ref": "prompts/judge-public.txt",
+    "text": "Rate the following answer for factual accuracy: The capital of France is Paris.",
+    "sha256": "903aae36ec81fee47c045083dbd80e9d76596d0acfcb1d286fe38a4b445dcea7"
+  },
+  "provider_response": {
+    "output": "score=1.0 rationale=correct",
+    "input_tokens": 20,
+    "output_tokens": 12
+  },
+  "expected_response_sha256": "14dfbe5d02ce2bf28c844832f99a7ff2a2bd37dc3a3e5079a6cc1e2e6bf844f8"
+}

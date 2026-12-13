@@ -1,0 +1,514 @@
+# Fragment owned by (deterministic Go risk score mapped by OPA).
+# Not written into api/openapi/platform-v1.yaml by this change: it is composed by the P4
+# composer owner (scripts/openapi/compose_p4_platform_v1.py) with the
+# follow-on --check-only verify; this change never runs compose --output.
+# Inline block-style schemas only; components.schemas stays proto-backed.
+#
+# Risk preview for operators (agp.identity plus agp.tools). The score is
+# internal/modules/governance/risk.Score, a pure Go function (never an LLM or model-gateway
+# call):
+#   score = clamp(0,100, base_risk*12 + env_weight[environment] + blast_radius*8 +
+#           (reversible ? 0 : 25) + (100-trust_score)*20/100 + chain_depth*8 +
+#           (labels contain payments|exfil ? 15 : 0))
+#   env_weight: local 0, ci 5, staging 15, prod-saas 30, dedicated 30, hybrid-control 25,
+#   hybrid-dp 20.
+# policies/governance/risk_map.rego maps it: allow 0-39, step_up 40-69, approve 70-89,
+# deny >= 90; a missing or unclassifiable score, or an evaluation error, is deny.
+#
+# This operation only computes and returns a decision; it never executes a tool and its
+# result authorizes nothing. The Tool Gateway recomputes the score on every invoke from the
+# pinned ToolVersion (registry base_risk low/medium/high = 1/3/5, unknown = 5; only
+# reversibility "reversible" is reversible) and trusted server-side context, and ignores
+# any caller-asserted risk: approve is 412 FAILED_PRECONDITION (hitl_required, P4 HITL
+# waits on it), step_up is 412, deny is 403 and a deny scoring >= 70 records the
+# risk.threshold_exceeded CloudEvent (wire type risk.threshold-exceeded). The gateway
+# remains the sole side-effect owner. With either pack off the path is an indistinguishable
+# 404. Unknown or duplicate fields and out-of-range values are 400 (never scored as low).
+paths:
+  /v1/risk/scores:
+    post:
+      operationId: postRiskScores
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Preview the deterministic risk score and mapped decision for tool-call metadata (agp.identity + agp.tools; agent.manage); no side effect
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool_name, base_risk, labels, environment, blast_radius, reversible, trust_score, chain_depth]
+              properties:
+                tool_name:
+                  type: string
+                  description: Dotted tool name (payments.refund.execute style)
+                  pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                base_risk:
+                  type: integer
+                  minimum: 0
+                  maximum: 5
+                labels:
+                  type: array
+                  maxItems: 64
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                environment:
+                  type: string
+                  enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp]
+                blast_radius:
+                  type: integer
+                  minimum: 0
+                  maximum: 5
+                reversible:
+                  type: boolean
+                trust_score:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                chain_depth:
+                  type: integer
+                  minimum: 0
+                  description: Delegation hop count from the human grantor (Alice->agent->tool = 2)
+      responses:
+        '200':
+          description: Score, per-factor breakdown and the risk_map.rego decision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [score, breakdown, decision]
+                properties:
+                  score:
+                    type: integer
+                    minimum: 0
+                    maximum: 100
+                  breakdown:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, points]
+                      properties:
+                        name:
+                          type: string
+                          enum: [base_risk, environment, blast_radius, reversibility, trust, chain_depth, labels]
+                        points:
+                          type: integer
+                          minimum: 0
+                  decision:
+                    type: string
+                    enum: [allow, step_up, approve, deny]
+        '400':
+          description: Missing, unknown, duplicate or out-of-range field, or malformed JSON
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity or agp.tools off (indistinguishable from an unknown path)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: The risk map could not be evaluated (never reported as a lower decision)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  # the trusted risk-context source the Tool Gateway risk gate reads at
+  # invoke time (AGP_RISK_CONTEXT=enabled). Operator-declared agent trust and
+  # per-tool-version blast radius change only through a two-person proposal: a human proposes,
+  # a DIFFERENT human approves; the approval writes the value, its audit row and the
+  # agp.risk.context.changed event in one transaction. agp.identity; agent.manage; human
+  # (USER) principals only (any other principal is 403 human_principal_required). With
+  # agp.identity off every path is an indistinguishable 404; another tenant's resources are the
+  # same 404. The gateway uses the worst case (trust 0, blast radius 5) for any missing, stale or
+  # unreadable value, each factor independently.
+  /v1/risk/context/proposals:
+    post:
+      operationId: postRiskContextProposals
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Propose a trust score or blast radius change (agp.identity; agent.manage; human principal; Idempotency-Key required)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Bound to the caller; a replay with the same body returns the original 201, another body or another principal is 409
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:/-]{1,200}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, subject, value, base_revision]
+              description: Unknown keys, duplicate keys and keys that differ only in case are 400 (at every object level).
+              properties:
+                kind:
+                  type: string
+                  enum: [trust, blast]
+                subject:
+                  description: The agent_id (kind trust) or the registered tool version (kind blast); an unregistered subject is 404
+                  oneOf:
+                    - type: string
+                      format: uuid
+                    - type: object
+                      required: [tool_name, tool_version]
+                      properties:
+                        tool_name:
+                          type: string
+                          maxLength: 128
+                          pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                        tool_version:
+                          type: integer
+                          minimum: 1
+                value:
+                  type: integer
+                  description: Trust score 0..100 (kind trust) or blast radius 1..5 (kind blast)
+                  minimum: 0
+                  maximum: 100
+                base_revision:
+                  type: integer
+                  minimum: 0
+                  description: The subject's current revision the change is based on (0 when it has no value yet)
+      responses:
+        '201':
+          description: The pending proposal (or, on replay, the original response)
+          content:
+            application/json:
+              schema: &riskContextProposal
+                type: object
+                required: [id, kind, subject, value, base_revision, state, proposed_by, decided_by, created_at, expires_at, decided_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  kind:
+                    type: string
+                    enum: [trust, blast]
+                  subject:
+                    oneOf:
+                      - type: string
+                        format: uuid
+                      - type: object
+                        required: [tool_name, tool_version]
+                        properties:
+                          tool_name:
+                            type: string
+                          tool_version:
+                            type: integer
+                  value:
+                    type: integer
+                  base_revision:
+                    type: integer
+                  state:
+                    type: string
+                    enum: [pending, approved, rejected, expired]
+                  proposed_by:
+                    type: string
+                    format: uuid
+                  decided_by:
+                    type: [string, 'null']
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                    description: created_at + 7 days
+                  decided_at:
+                    type: [string, 'null']
+                    format: date-time
+        '400':
+          description: Missing, null, unknown, duplicate or out-of-range field, malformed JSON, or a missing Idempotency-Key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage, or is not a human principal (human_principal_required)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity off, or the agent or tool version is not registered in the caller's tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: Idempotency-Key reused with another body or by another principal (idempotency_key_reused)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getRiskContextProposals
+      security:
+        - sessionCookie: []
+      summary: List the tenant's risk-context proposals, newest first, paged, optionally by state (agp.identity; agent.manage; human principal)
+      description: >-
+        Exactly as open as the routes that decide a proposal. Each item is the Proposal the
+        propose and decide routes return (trust or blast kind), so a pending proposal can be approved
+        or rejected without knowing its id. Pages are ordered by created_at, then id, descending;
+        next_cursor is opaque and null on the last page. state is the stored state: a proposal past
+        its expires_at stays pending until someone tries to decide it. A parameter given with an
+        empty value is treated as absent. The read writes nothing.
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, approved, rejected, expired]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page of proposals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: *riskContextProposal
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          description: Unknown or repeated query parameter, or a bad state, limit or cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller lacks agent.manage or is not a human principal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '404':
+          description: agp.identity is off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+  /v1/risk/context/proposals/{id}/approve:
+    post:
+      operationId: postRiskContextProposalsByIdApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Approve a pending proposal as a second human; writes the value, audit and agp.risk.context.changed atomically
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        description: Empty or exactly {} (anything else is 400)
+        content:
+          application/json:
+            schema:
+              type: object
+              maxProperties: 0
+      responses:
+        '200':
+          description: The approved proposal
+          content:
+            application/json:
+              schema: *riskContextProposal
+        '400':
+          description: A body other than empty or {}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: The approver is the proposer (self_approval), lacks agent.manage, or is not a human principal
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity off, or no such proposal (or subject) in the caller's tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: base_revision is not the subject's current revision (revision_conflict); nothing is written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The proposal is older than 7 days (proposal_expired, recorded as expired) or no longer pending (proposal_not_pending)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/risk/context/proposals/{id}/reject:
+    post:
+      operationId: postRiskContextProposalsByIdReject
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Reject a pending proposal; no value changes
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        description: Empty or exactly {} (anything else is 400)
+        content:
+          application/json:
+            schema:
+              type: object
+              maxProperties: 0
+      responses:
+        '200':
+          description: The rejected proposal
+          content:
+            application/json:
+              schema: *riskContextProposal
+        '400':
+          description: A body other than empty or {}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage, or is not a human principal
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity off, or no such proposal in the caller's tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The proposal is older than 7 days (proposal_expired) or no longer pending (proposal_not_pending)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/risk/context/agents/{agent_id}:
+    get:
+      operationId: getRiskContextAgentsByAgentId
+      security:
+        - sessionCookie: []
+      summary: Current approved trust score of one agent
+      parameters:
+        - name: agent_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The current value
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agent_id, trust_score, revision, updated_at, proposed_by, approved_by]
+                properties:
+                  agent_id:
+                    type: string
+                    format: uuid
+                  trust_score:
+                    type: integer
+                    minimum: 0
+                    maximum: 100
+                  revision:
+                    type: integer
+                    minimum: 1
+                  updated_at:
+                    type: string
+                    format: date-time
+                  proposed_by:
+                    type: string
+                    format: uuid
+                  approved_by:
+                    type: string
+                    format: uuid
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage, or is not a human principal
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity off, or no approved value for this agent in the caller's tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/risk/context/tools/{name}/versions/{version}:
+    get:
+      operationId: getRiskContextToolsByNameVersionsByVersion
+      security:
+        - sessionCookie: []
+      summary: Current approved blast radius of one tool version
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+        - name: version
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        '200':
+          description: The current value
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tool_name, tool_version, blast_radius, revision, updated_at, proposed_by, approved_by]
+                properties:
+                  tool_name:
+                    type: string
+                  tool_version:
+                    type: integer
+                    minimum: 1
+                  blast_radius:
+                    type: integer
+                    minimum: 1
+                    maximum: 5
+                  revision:
+                    type: integer
+                    minimum: 1
+                  updated_at:
+                    type: string
+                    format: date-time
+                  proposed_by:
+                    type: string
+                    format: uuid
+                  approved_by:
+                    type: string
+                    format: uuid
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage, or is not a human principal
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity off, or no approved value for this tool version in the caller's tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

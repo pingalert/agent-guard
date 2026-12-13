@@ -1,0 +1,49 @@
+topology: dedicated
+# Egress bindings: every destination below is declared for topology `dedicated` in
+# the data-placement matrix; the egress conformance check rejects any other host.
+postgres:
+  externalHost: db.dedicated.example.invalid
+valkey:
+  externalHost: cache.dedicated.example.invalid
+  # an external managed Valkey over TLS is required here (values.schema.json refuses the in-chart
+  # Valkey and TLS off). The operator provides Secret valkey-tls-ca (key ca.crt: the provider's root CA) in the namespace.
+  # A managed host that serves TLS on 6380 (Azure Cache) also sets valkey.externalPort=6380.
+  tls:
+    enabled: true
+    caSecretName: valkey-tls-ca
+objectStore:
+  endpoint: https://objects.dedicated.example.invalid
+# Demo wiring. The identity provider is the matrix-declared one for this topology
+# (the data-placement matrix's identity-provider, idp.issuer); the operator provides
+# Secret oidc-client-secret (key client-secret) and Secret model-gateway-keys (key demo-chat).
+# packsDefault stays disabled here: a demo install passes --set controlApi.packsDefault=enabled.
+idp:
+  protocol: oidc
+  issuer: https://idp.dedicated-customer.example.invalid
+  clientID: agent-guard
+  secretName: oidc-client-secret
+modules:
+  quality:
+    enabled: false
+  governance:
+    enabled: true
+controlApi:
+  # at least 2 replicas here (values.schema.json refuses fewer); fixed, no autoscaling.
+  replicas: 2
+  auditTrail: true
+  statusPage: true
+  entitlements: all-packs
+  runtime: script
+  modelGateway:
+    file: demo
+    keySecretName: model-gateway-keys
+temporal:
+  worker:
+    spireEntries:
+      # Governance is on, so the SPIRE entries writer renders. 192.0.2.1/32 is a documentation
+      # placeholder (RFC 5737): override it with the cluster's API server CIDR.
+      apiServerCIDRs: ["192.0.2.1/32"]
+# this environment's audit archive bucket must be an S3 Object Lock bucket (COMPLIANCE mode, default
+# retention at least 365 days); with opsJobs enabled, export and segment-sweep refuse any other. Stated per environment.
+opsJobs:
+  objectLockRequired: true

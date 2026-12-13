@@ -1,0 +1,81 @@
+{
+  "description": "Every attempt to make a discovered (shadow) agent QUALIFIED or QUALIFY-eligible, or to re-attach it away from discovered, is rejected before any qualification write or qualification HTTP call, and the registry row stays discovered and ineligible. Registry re-attach cases surface as 503 UNAVAILABLE (fail closed) because agent.storeErr does not yet map the store's 23514 to 412 (a registry follow-up).",
+  "cases": [
+    {
+      "name": "shadow_service_qualify",
+      "via": "service",
+      "expect_status": 412,
+      "expect_code": "ERROR_CODE_V1_FAILED_PRECONDITION"
+    },
+    {
+      "name": "shadow_http_qualify",
+      "via": "http",
+      "expect_status": 412,
+      "expect_code": "ERROR_CODE_V1_FAILED_PRECONDITION"
+    },
+    {
+      "name": "registry_update_qualify_eligible",
+      "via": "registry_update",
+      "qualify_eligible": true,
+      "expect_status": 412,
+      "expect_code": "ERROR_CODE_V1_FAILED_PRECONDITION"
+    },
+    {
+      "name": "registry_create_discovered_eligible",
+      "via": "registry_create",
+      "qualify_eligible": true,
+      "expect_status": 412,
+      "expect_code": "ERROR_CODE_V1_FAILED_PRECONDITION"
+    },
+    {
+      "name": "store_flip_agent_qualify_eligible",
+      "via": "sql_agents",
+      "expect_sqlstate": "23514"
+    },
+    {
+      "name": "store_flip_shadow_item_qualify_eligible",
+      "via": "sql_shadow_items",
+      "expect_sqlstate": "42501"
+    },
+    {
+      "name": "store_insert_shadow_item_qualify_eligible",
+      "via": "sql_insert_shadow_item",
+      "expect_sqlstate": "23514"
+    },
+    {
+      "name": "registry_reattach_hosted_qualify_omitted",
+      "via": "registry_reattach",
+      "expect_status": 503,
+      "expect_code": "ERROR_CODE_V1_UNAVAILABLE"
+    },
+    {
+      "name": "registry_reattach_hosted_qualify_true",
+      "via": "registry_reattach",
+      "qualify_eligible": true,
+      "expect_status": 503,
+      "expect_code": "ERROR_CODE_V1_UNAVAILABLE"
+    },
+    {
+      "name": "store_reattach_agent_app_role",
+      "via": "sql_agents_reattach",
+      "expect_sqlstate": "23514"
+    },
+    {
+      "name": "store_reattach_agent_owner_role",
+      "via": "sql_agents_reattach_owner",
+      "expect_sqlstate": "23514"
+    },
+    {
+      "name": "store_change_agent_origin_app_role",
+      "via": "sql_agents_origin",
+      "expect_sqlstate": "42501"
+    },
+    {
+      "name": "store_change_agent_origin_owner_role",
+      "via": "sql_agents_origin_owner",
+      "expect_sqlstate": "23514"
+    }
+  ],
+  "expect_qualification_writes": 0,
+  "expect_coverage_percent": 0
+}

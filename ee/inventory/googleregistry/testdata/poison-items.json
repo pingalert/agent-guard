@@ -1,0 +1,13 @@
+{
+  "agents": [
+    {"name": "projects/123456789012/locations/us-central1/agents/agentregistry-good01", "displayName": "Good agent", "agentId": "urn:agent:x", "skills": [], "card": {}},
+    {"displayName": "No name"},
+    {"name": 42, "displayName": "Numeric name"},
+    {"name": "projects/123456789012/locations/europe-west1/agents/agentregistry-other01", "displayName": "Another location"},
+    {"name": "projects/123456789012/locations/us-central1/agents/agentregistry bad01", "displayName": "Space in the agent id"},
+    {"name": "projects/-123456789012/locations/us-central1/agents/agentregistry-lead01", "displayName": "Leading dash in the project"},
+    {"name": "projects/123456789012/locations/us-central1/agents/agentregistry-cred01", "displayName": "Ops helper password=hidden"},
+    {"name": "projects/123456789012/locations/us-central1/agents/agentregistry-long01", "displayName": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
+    {"name": "projects/123456789012/locations/us-central1/agents/agentregistry-good01", "displayName": "Duplicate of the good agent"}
+  ]
+}

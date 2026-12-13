@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.tenant.legal-hold-released.json",
+  "title": "platform.tenant.legal-hold-released",
+  "description": "A legal hold was released from a tenant.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.tenant.legal-hold-released"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "held",
+        "state",
+        "revision"
+      ],
+      "properties": {
+        "held": {
+          "type": "string",
+          "description": "Whether a legal hold is set after the change.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777718",
+      "source": "urn:pingalert:agentguard:tenancy:lifecycle",
+      "type": "platform.tenant.legal-hold-released",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "held": "false",
+        "state": "active",
+        "revision": "1"
+      }
+    }
+  ]
+}

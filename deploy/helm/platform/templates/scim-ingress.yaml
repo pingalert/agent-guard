@@ -1,0 +1,24 @@
+{{- if and (eq (toString .Values.scim.entitlement) "enabled") .Values.scim.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: scim
+  labels:
+    app.kubernetes.io/name: scim
+    app.kubernetes.io/component: scim-ingress
+    agentguard.pingalert.io/entitlement: scim
+  annotations:
+    agentguard.pingalert.io/note: entitlement-gated config, not chart conformance
+spec:
+  rules:
+    - host: {{ .Values.scim.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ .Values.scim.ingress.path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: control-api
+                port:
+                  name: http
+{{- end }}

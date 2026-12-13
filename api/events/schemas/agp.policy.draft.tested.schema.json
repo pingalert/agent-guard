@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.policy.draft.tested.json",
+  "title": "agp.policy.draft.tested",
+  "description": "A policy draft test run finished.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.policy.draft.tested"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "template_id",
+        "template_digest",
+        "content_digest",
+        "cases_digest",
+        "state",
+        "revision",
+        "base_version",
+        "draft_sha256",
+        "request_sha256",
+        "passed",
+        "cases",
+        "cases_failed",
+        "template_tests",
+        "template_failed"
+      ],
+      "properties": {
+        "template_id": {
+          "type": "string",
+          "description": "Policy template identifier."
+        },
+        "template_digest": {
+          "type": "string",
+          "description": "Digest of the template."
+        },
+        "content_digest": {
+          "type": "string",
+          "description": "Digest of the draft content."
+        },
+        "cases_digest": {
+          "type": "string",
+          "description": "Digest of the test cases."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        },
+        "base_version": {
+          "type": "string",
+          "description": "Published version the draft is based on."
+        },
+        "draft_sha256": {
+          "type": "string",
+          "description": "Digest of the draft identifier."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "passed": {
+          "type": "string",
+          "description": "Whether the test run passed.",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "cases": {
+          "type": "string",
+          "description": "Number of test cases."
+        },
+        "cases_failed": {
+          "type": "string",
+          "description": "Number of failed cases."
+        },
+        "template_tests": {
+          "type": "string",
+          "description": "Number of template tests."
+        },
+        "template_failed": {
+          "type": "string",
+          "description": "Number of failed template tests."
+        },
+        "source": {
+          "type": "string",
+          "description": "Source of the record."
+        },
+        "run_sha256": {
+          "type": "string",
+          "description": "Digest of the replay run identifier."
+        },
+        "decisions": {
+          "type": "string",
+          "description": "Decisions replayed."
+        },
+        "decisions_same": {
+          "type": "string",
+          "description": "Decisions unchanged."
+        },
+        "decisions_different": {
+          "type": "string",
+          "description": "Decisions changed."
+        },
+        "decisions_not_evaluated": {
+          "type": "string",
+          "description": "Decisions not evaluated."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777774b",
+      "source": "urn:pingalert:agentguard:agp:policy-studio",
+      "type": "agp.policy.draft.tested",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agp.policy.studio.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "template_id": "template-1",
+        "template_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "content_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "cases_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "state": "draft",
+        "revision": "1",
+        "base_version": "0",
+        "draft_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "request_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "passed": "true",
+        "cases": "1",
+        "cases_failed": "0",
+        "template_tests": "1",
+        "template_failed": "0",
+        "source": "example",
+        "run_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "decisions": "example",
+        "decisions_same": "example",
+        "decisions_different": "example",
+        "decisions_not_evaluated": "example"
+      }
+    }
+  ]
+}

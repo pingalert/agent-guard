@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.marketplace.listing.cloned.json",
+  "title": "agp.marketplace.listing.cloned",
+  "description": "A marketplace listing was cloned into a tenant agent.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.marketplace.listing.cloned"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/marketplace-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "artifact_digest",
+        "request_sha256",
+        "envelope_sha256",
+        "config_digest"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "artifact_digest": {
+          "type": "string",
+          "description": "Digest of the artifact."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "config_digest": {
+          "type": "string",
+          "description": "Digest of the configuration."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777755",
+      "source": "urn:pingalert:agentguard:agp:marketplace",
+      "type": "agp.marketplace.listing.cloned",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/marketplace-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "completed",
+        "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "config_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    }
+  ]
+}

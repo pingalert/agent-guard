@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.delegation.created.json",
+  "title": "agp.delegation.created",
+  "description": "A delegation grant was created.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.delegation.created"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/delegation-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "chain_depth",
+        "capabilities",
+        "environments",
+        "not_before",
+        "expires_at",
+        "request_sha256",
+        "envelope_sha256",
+        "sponsor_status"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "chain_depth": {
+          "type": "string",
+          "description": "Delegation chain depth."
+        },
+        "capabilities": {
+          "type": "string",
+          "description": "Capabilities, comma separated."
+        },
+        "environments": {
+          "type": "string",
+          "description": "Environments, comma separated."
+        },
+        "not_before": {
+          "type": "string",
+          "description": "RFC 3339 start of validity."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "sponsor_status": {
+          "type": "string",
+          "description": "Status of the sponsor."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777775e",
+      "source": "urn:pingalert:agentguard:agp:delegations",
+      "type": "agp.delegation.created",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/delegation-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "active",
+        "chain_depth": "1",
+        "capabilities": "tool.example.read",
+        "environments": "local",
+        "not_before": "2026-11-30T09:00:00Z",
+        "expires_at": "2026-11-30T09:00:00Z",
+        "request_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "sponsor_status": "active"
+      }
+    }
+  ]
+}

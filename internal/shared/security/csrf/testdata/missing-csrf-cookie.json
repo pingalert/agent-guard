@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "description": "CSRF on the cookie session. Target: the P0 identity handler POST /auth/logout, the only cookie-authenticated mutation on main (session cookie ag_session, double-submit cookie ag_csrf, token header X-CSRF-Token). Symbolic values: valid = the victim session's own value, wrong = a random value, other_session = a second live session's token, absent = not sent, empty = sent empty. Every rejected case must leave the session stored, emit no audit record, and clear no cookie.",
+  "target": {"method": "POST", "path": "/auth/logout"},
+  "cases": [
+    {"name": "missing-csrf-header-and-cookie", "session_cookie": "valid", "csrf_cookie": "absent", "csrf_header": "absent", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "csrf-cookie-without-header", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "absent", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "empty-csrf-header", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "empty", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "wrong-csrf-header", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "wrong", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "header-matches-forged-cookie", "session_cookie": "valid", "csrf_cookie": "wrong", "csrf_header": "wrong", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "other-session-token", "session_cookie": "valid", "csrf_cookie": "other_session", "csrf_header": "other_session", "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "csrf-token-in-form-body-only", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "absent", "csrf_form": true, "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "csrf-token-in-query-only", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "absent", "csrf_query": true, "want_status": 403, "want_code": "ERROR_CODE_V1_PERMISSION_DENIED", "want_session_intact": true},
+    {"name": "no-session-cookie-valid-token", "session_cookie": "absent", "csrf_cookie": "valid", "csrf_header": "valid", "want_status": 401, "want_code": "ERROR_CODE_V1_UNAUTHENTICATED", "want_session_intact": true},
+    {"name": "unknown-session-cookie", "session_cookie": "wrong", "csrf_cookie": "valid", "csrf_header": "valid", "want_status": 401, "want_code": "ERROR_CODE_V1_UNAUTHENTICATED", "want_session_intact": true},
+    {"name": "positive-control-valid-token", "session_cookie": "valid", "csrf_cookie": "valid", "csrf_header": "valid", "want_status": 204, "want_code": "", "want_session_intact": false}
+  ]
+}

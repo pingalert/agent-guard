@@ -1,0 +1,200 @@
+# Fragment owned by (SPIFFE workload identity, SPIRE 1.15.3).
+# Not written into api/openapi/platform-v1.yaml by this change: it is composed by the P4
+# composer owner (scripts/openapi/compose_p4_platform_v1.py) with the
+# follow-on --check-only verify; this change never runs compose --output.
+# Inline block-style schemas only; components.schemas stays proto-backed.
+#
+# Hosted agents authenticate to the Tool Gateway with a SPIRE-issued SVID: an X.509-SVID as
+# the mTLS client certificate, or a JWT-SVID (aud tool-gw, iss https://spire.platform.local)
+# as "Authorization: Bearer". The SPIFFE ID is
+# spiffe://platform.local/tenant/{tenant_id}/agent/{agent_id}. A missing, static (API key,
+# Basic, opaque bearer), ambiguous (mTLS plus a header), expired, not-yet-valid (beyond 30s
+# skew), long-lived (lifetime > 900s), foreign trust domain, malformed path, bad chain or
+# signature, wrong issuer/audience or cross-tenant credential is 401 on every Tool Gateway
+# route, before any side effect. FakeIssuer tokens authenticate only in environment=local.
+# The same rules apply to POST /v1/tool-gateway/invoke (P3 path, unchanged): with
+# agp.identity on, an SVID that expires between authentication and execute is a 403
+# audited workload_identity_expired and nothing executes.
+paths:
+  /v1/tool-gateway/identity:
+    get:
+      operationId: getToolGatewayIdentity
+      security:
+        - agentJwtSvid: []
+      summary: Return the caller's verified workload identity (agp.tools + agp.identity); no credential material, no side effect
+      responses:
+        '200':
+          description: The SVID verified for this request and its rotation state
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [spiffe_id, tenant_id, agent_id, credential_kind, expires_at, rotation_due, trust_domain]
+                properties:
+                  spiffe_id:
+                    type: string
+                    description: spiffe://platform.local/tenant/{tenant_id}/agent/{agent_id}
+                    pattern: '^spiffe://[a-z0-9._-]+/tenant/[0-9a-f-]{36}/agent/[0-9a-f-]{36}$'
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  agent_id:
+                    type: string
+                    format: uuid
+                  credential_kind:
+                    type: string
+                    enum: [x509-svid, jwt-svid]
+                  expires_at:
+                    type: string
+                    format: date-time
+                  rotation_due:
+                    type: boolean
+                    description: True at or after half of the SVID lifetime (the SPIRE agent rotates then)
+                  trust_domain:
+                    type: string
+        '401':
+          description: Missing, static, expired, not-yet-valid, long-lived, foreign or unverifiable workload credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.identity or agp.tools off for the tenant (indistinguishable from an unknown path)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: Request identifier unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  # the hosted run relay (internal/exec/toolgw/runrelay.go; TOOLGW_RUN_RELAY). The caller is
+  # the verified SVID (X.509 or JWT; any other credential kind is 403); the relay starts or ends the caller's
+  # own attached run on the control API's service listener and passes on its answer: the 201 or 200 run, or
+  # a 4xx ErrorV1. Starts and ends are each limited per tenant and agent (429). Unmounted (404) unless
+  # TOOLGW_RUN_RELAY is set.
+  /v1/tool-gateway/runs:
+    post:
+      operationId: postToolGatewayRuns
+      security:
+        - agentJwtSvid: []
+      summary: Start the caller's own attached run through the Tool Gateway (hosted run relay)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._:/-]{1,256}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_version_id, purpose, environment]
+              properties:
+                agent_version_id:
+                  type: string
+                  format: uuid
+                purpose:
+                  type: string
+                  minLength: 1
+                  description: 1 to 256 bytes, no control character
+                environment:
+                  type: string
+                  minLength: 1
+                  description: 1 to 256 bytes, no control character
+      responses:
+        '201':
+          description: The control API's started attached run of the caller's agent (with lease_until when run taint is on)
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Missing or invalid Idempotency-Key, or a body that is not the closed shape; or the control API's 400
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or unverifiable workload credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: A credential kind other than a SPIRE SVID
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: The relay is not configured, or the control API's 404 (pack off, agent or version not the caller's)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: The control API's 409 (the key names another run)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The control API's 412 (a run-start guard refused)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: Run starts of this agent over the per-minute limit (Retry-After)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '502':
+          description: An answer of the control API the relay cannot pass on (a refusal of the relay itself included)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: The starts counter or the control API is unavailable, or did not answer in time
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/tool-gateway/runs/end:
+    post:
+      operationId: postToolGatewayRunsEnd
+      security:
+        - agentJwtSvid: []
+      summary: End the caller's own attached run through the Tool Gateway (hosted run relay)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._:/-]{1,256}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [run_id, state]
+              properties:
+                run_id:
+                  type: string
+                  format: uuid
+                state:
+                  type: string
+                  enum: [succeeded, failed, cancelled]
+      responses:
+        '200':
+          description: The control API's ended run of the caller's agent
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Missing or invalid Idempotency-Key, or a body that is not the closed shape
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or unverifiable workload credential
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: A credential kind other than a SPIRE SVID
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: The relay is not configured, or the control API's 404 (another agent's run, or none)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409':
+          description: The control API's 409 (the run already ended in another state)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: The control API's 412 (the run is not attached)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: Run ends of this agent over twice the per-minute start limit (Retry-After)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '502':
+          description: An answer of the control API the relay cannot pass on (a refusal of the relay itself included)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: The ends counter or the control API is unavailable, or did not answer in time
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

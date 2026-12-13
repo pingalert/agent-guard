@@ -1,0 +1,494 @@
+# agp.shadow observe-only inventory. Composed into api/openapi/platform-v1.yaml
+# by scripts/openapi/compose_p6_platform_v1.py (owned by); this change only
+# runs parse-only checks and never writes platform-v1.yaml. Inline block-style schemas only:
+# components.schemas holds proto-backed schemas exclusively. Connectors pull and normalize
+# authenticated inventory feeds; nothing here executes anything, and a discovered item can
+# never QUALIFY. With agp.shadow off every path is an indistinguishable 404.
+paths:
+  /v1/shadow/connectors:
+    get:
+      operationId: getShadowConnectors
+      security:
+        - sessionCookie: []
+      summary: List the tenant's observe-only inventory connectors (agp.shadow; agent.manage). Credentials are never returned, only auth_ref
+      responses:
+        '200':
+          description: ShadowConnectorV1 descriptors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, kind, endpoint, auth_ref, observe_only]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        kind: &shdKind
+                          type: string
+                          enum: [cloud_agent, unusual_sa, mcp_list, http_inventory, aws_agent_registry, google_agent_registry]
+                        endpoint:
+                          type: string
+                          format: uri
+                          pattern: '^https://'
+                        auth_ref:
+                          type: string
+                          description: SecretProvider reference for the feed credential; the credential itself is never exposed
+                        observe_only:
+                          type: boolean
+                          enum: [true]
+        '400': &shdInvalid
+          description: Query string or body present, or missing/invalid Idempotency-Key on a write
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '401': &shdUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &shdForbidden
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &shdNotFound
+          description: agp.shadow off, or the resource is unknown or belongs to another tenant (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+  /v1/shadow/connectors/{id}/sync:
+    post:
+      operationId: postShadowConnectorsByIdSync
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Pull one connector's authenticated feed (GET only, verified HTTPS, bearer credential via SecretProvider) and record each observation as an origin=discovered agent and ShadowItem (idempotent per connector and external id)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Sync result; poison items are quarantined with a sanitized reason
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connector_id, kind, source_feed, transport, observed, created, existing, quarantined, quarantine_reasons, items]
+                properties:
+                  connector_id:
+                    type: string
+                    format: uuid
+                  kind: *shdKind
+                  source_feed:
+                    type: string
+                  transport:
+                    type: string
+                    enum: [recorded, https]
+                  observed:
+                    type: integer
+                  created:
+                    type: integer
+                  existing:
+                    type: integer
+                  quarantined:
+                    type: integer
+                  quarantine_reasons:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                  items:
+                    type: array
+                    items: &shdItem
+                      type: object
+                      required: [id, tenant_id, agent_id, connector_id, kind, external_id, source_feed, origin, attachment_mode, coverage_percent, qualify_eligible, observed_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        agent_id:
+                          type: string
+                          format: uuid
+                          description: The agent registry row created with origin=discovered
+                        connector_id:
+                          type: string
+                          format: uuid
+                        kind: *shdKind
+                        external_id:
+                          type: string
+                        source_feed:
+                          type: string
+                        origin:
+                          type: string
+                          enum: [discovered]
+                        attachment_mode:
+                          type: string
+                          enum: [discovered]
+                        coverage_percent:
+                          type: integer
+                          enum: [0]
+                        qualify_eligible:
+                          type: boolean
+                          enum: [false]
+                        observed_at:
+                          type: string
+                          format: date-time
+        '400': *shdInvalid
+        '401': *shdUnauthenticated
+        '403': *shdForbidden
+        '404': *shdNotFound
+        '412':
+          description: FAILED_PRECONDITION - connector authentication required (no credential, rejected credential or unverifiable certificate), inventory feed rejected (quarantined), or connector is observe-only
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '503':
+          description: Feed or store unavailable after bounded retries of the idempotent GET
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+  /v1/shadow/items:
+    get:
+      operationId: getShadowItems
+      security:
+        - sessionCookie: []
+      summary: List the tenant's discovered inventory items ordered by observation time
+      responses:
+        '200':
+          description: Items (origin=discovered, coverage 0, never QUALIFY-eligible)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: *shdItem
+        '400': *shdInvalid
+        '401': *shdUnauthenticated
+        '403': *shdForbidden
+        '404': *shdNotFound
+  /v1/shadow/items/{id}:
+    get:
+      operationId: getShadowItemsById
+      security:
+        - sessionCookie: []
+      summary: Get one discovered inventory item
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The item
+          content:
+            application/json:
+              schema: *shdItem
+        '400': *shdInvalid
+        '401': *shdUnauthenticated
+        '403': *shdForbidden
+        '404': *shdNotFound
+  /v1/shadow/items/{id}/qualify:
+    post:
+      operationId: postShadowItemsByIdQualify
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Request qualification of a discovered item - always 412 FAILED_PRECONDITION (discovered agents cannot qualify) before any qualification write or qualification HTTP call
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '400': *shdInvalid
+        '401': *shdUnauthenticated
+        '403': *shdForbidden
+        '404': *shdNotFound
+        '412':
+          description: FAILED_PRECONDITION - discovered agents cannot qualify
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+  /v1/shadow/connector-configs:
+    post:
+      operationId: postShadowConnectorConfigs
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Record an observe-only inventory connector in the tenant's registry (agp.shadow; entitlement.manage). Nothing touches the network
+      description: >-
+        Kind http_inventory (the SaaS inventory adapter, whose every dial passes the egress guard):
+        the endpoint must pass the operator's egress allow-list (CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: https, a
+        public host:port on the list, no user, query, fragment or credential-shaped text) and carry no capability token
+        in its path (a run of 16 or more letters and digits mixing both, as event subscription endpoints), since every
+        agent.manage reader sees it. A vendor registry kind (aws_agent_registry, google_agent_registry) is available
+        only when the installation provides it (otherwise 400); its endpoint is derived from its other settings and
+        must equal the derivation and be on the allow-list. auth_ref is one plain lowercase name; the connector stores
+        tenants/{tenant_id}/shadow-connectors/{name}, the SecretProvider name of the credential, never the credential.
+        Born disabled unless enabled is true. A tenant holds at most 50 live connectors; the 51st is 429. A replay of
+        the Idempotency-Key answers the first call's connector; the key with another body is 409.
+      parameters:
+        - &shdCfgKey
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, name, config, auth_ref]
+              properties:
+                kind:
+                  type: string
+                  enum: [http_inventory, aws_agent_registry, google_agent_registry]
+                name: &shdCfgName
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                enabled:
+                  type: boolean
+                  default: false
+                config: &shdCfgConfig
+                  type: object
+                  required: [endpoint]
+                  description: >-
+                    Exactly the kind's settings (no other key). http_inventory {endpoint}. aws_agent_registry
+                    {endpoint, region}, the endpoint exactly https://agent-registry-control.{region}.api.aws.
+                    google_agent_registry {endpoint, project, location}, the endpoint exactly
+                    https://agentregistry.googleapis.com.
+                  properties:
+                    endpoint: &shdCfgEndpoint
+                      type: string
+                      format: uri
+                      pattern: '^https://'
+                      maxLength: 2048
+                    region:
+                      type: string
+                      pattern: '^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$'
+                      description: aws_agent_registry only
+                    project:
+                      type: string
+                      pattern: '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+                      description: google_agent_registry only
+                    location:
+                      type: string
+                      pattern: '^[a-z][a-z0-9-]{0,62}$'
+                      description: google_agent_registry only
+                auth_ref:
+                  type: string
+                  pattern: '^[a-z0-9][a-z0-9._-]{0,62}$'
+                  description: The credential's name in the tenant's namespace (never the credential)
+      responses:
+        '201':
+          description: The connector
+          content:
+            application/json:
+              schema: &shdCfg
+                type: object
+                required: [id, kind, name, enabled, config, auth_ref, created_by, created_at, updated_by, updated_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  kind:
+                    type: string
+                    enum: [http_inventory, aws_agent_registry, google_agent_registry]
+                  name: *shdCfgName
+                  enabled:
+                    type: boolean
+                  config: *shdCfgConfig
+                  auth_ref:
+                    type: string
+                    description: tenants/{tenant_id}/shadow-connectors/{name}, the SecretProvider name of the credential
+                  created_by:
+                    type: string
+                    format: uuid
+                  created_at:
+                    type: string
+                    format: date-time
+                  updated_by:
+                    type: string
+                    format: uuid
+                  updated_at:
+                    type: string
+                    format: date-time
+                  deleted_at:
+                    type: string
+                    format: date-time
+                    description: Set once when the connector is deleted; a deleted connector is disabled and never resolves
+        '400': &shdCfgInvalid
+          description: INVALID_ARGUMENT - a query string, a body that is not one object of the documented fields, a kind other than http_inventory or a vendor registry kind the installation provides, settings that are not exactly the kind's, an endpoint the allow-list does not admit or with a capability token in its path, a bad name or auth_ref, or a missing or unsafe Idempotency-Key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '401': *shdUnauthenticated
+        '403': &shdCfgForbidden
+          description: Caller lacks entitlement.manage (writes) or agent.manage (reads)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *shdNotFound
+        '409': &shdCfgConflict
+          description: ALREADY_EXISTS - the Idempotency-Key was used for another request
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '429':
+          description: RESOURCE_EXHAUSTED - the tenant already has 50 live connectors
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '503': &shdCfgUnavailable
+          description: Store unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+    get:
+      operationId: getShadowConnectorConfigs
+      security:
+        - sessionCookie: []
+      summary: List the tenant's live (not deleted) connectors by id, paged (agp.shadow; agent.manage)
+      description: >-
+        next_cursor is the last id of this page when more rows exist, null otherwise. A body is refused (400).
+        Credentials are never returned, only auth_ref.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: One page of live connectors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: *shdCfg
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400': *shdCfgInvalid
+        '401': *shdUnauthenticated
+        '403': *shdCfgForbidden
+        '404': *shdNotFound
+        '503': *shdCfgUnavailable
+  /v1/shadow/connector-configs/{id}:
+    get:
+      operationId: getShadowConnectorConfigsById
+      security:
+        - sessionCookie: []
+      summary: Read one connector of the tenant, live or deleted (agp.shadow; agent.manage)
+      parameters:
+        - &shdCfgID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The connector
+          content:
+            application/json:
+              schema: *shdCfg
+        '400': *shdCfgInvalid
+        '401': *shdUnauthenticated
+        '403': *shdCfgForbidden
+        '404': *shdNotFound
+        '503': *shdCfgUnavailable
+    patch:
+      operationId: patchShadowConnectorConfigsById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Rename, enable or disable a live connector (agp.shadow; entitlement.manage). Kind, config and auth_ref never change
+      description: >-
+        An enabled connector is resolved by POST /v1/shadow/connectors/{id}/sync (and listed by GET
+        /v1/shadow/connectors) while agp.shadow.saas_inventory is on; a disabled one is not. A deleted, unknown or
+        foreign id is 404.
+      parameters:
+        - *shdCfgID
+        - *shdCfgKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: *shdCfgName
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: The connector
+          content:
+            application/json:
+              schema: *shdCfg
+        '400': *shdCfgInvalid
+        '401': *shdUnauthenticated
+        '403': *shdCfgForbidden
+        '404': *shdNotFound
+        '409': *shdCfgConflict
+        '503': *shdCfgUnavailable
+    delete:
+      operationId: deleteShadowConnectorConfigsById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Delete a live connector (agp.shadow; entitlement.manage). It is disabled, kept as the record and never resolves again
+      parameters:
+        - *shdCfgID
+        - *shdCfgKey
+      responses:
+        '204':
+          description: Deleted (or a replay of the deletion)
+        '400': *shdCfgInvalid
+        '401': *shdUnauthenticated
+        '403': *shdCfgForbidden
+        '404': *shdNotFound
+        '409': *shdCfgConflict
+        '503': *shdCfgUnavailable

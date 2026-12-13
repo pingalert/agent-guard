@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.hybrid.bundle.published.json",
+  "title": "agp.hybrid.bundle.published",
+  "description": "A signed policy bundle was published for hybrid data planes.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.hybrid.bundle.published"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/policy-bundle-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "bundle_id",
+        "version",
+        "digest",
+        "not_before",
+        "expires_at",
+        "entitlements",
+        "signing_key_id",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "bundle_id": {
+          "type": "string",
+          "description": "Bundle identifier."
+        },
+        "version": {
+          "type": "string",
+          "description": "Version or revision number of the resource after the change, as decimal text."
+        },
+        "digest": {
+          "type": "string",
+          "description": "Bundle digest."
+        },
+        "not_before": {
+          "type": "string",
+          "description": "RFC 3339 start of validity."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "entitlements": {
+          "type": "string",
+          "description": "Entitlements, comma separated."
+        },
+        "signing_key_id": {
+          "type": "string",
+          "description": "Identifier of the signing key."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777775d",
+      "source": "urn:pingalert:agentguard:agp:hybrid",
+      "type": "agp.hybrid.bundle.published",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/policy-bundle-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "bundle_id": "bundle-1",
+        "version": "1",
+        "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "not_before": "2026-11-30T09:00:00Z",
+        "expires_at": "2026-11-30T09:00:00Z",
+        "entitlements": "agp-core",
+        "signing_key_id": "key-1",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

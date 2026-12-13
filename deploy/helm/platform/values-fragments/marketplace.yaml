@@ -1,0 +1,16 @@
+# Fragment owned by (agp.marketplace). Loaded verbatim, skip-if-absent,
+# by templates/p6-values-fragments.yaml and validated by scripts/helm/compose_p6_values.py.
+# It is not merged into values.yaml while values.schema.json (closed) rejects the
+# top-level agp key; see the task evidence blocked_by.
+#
+# agp.marketplace gates the marketplace catalog HTTP API
+# (internal/modules/governance/marketplace): listings of approved agent versions (a
+# verified Cosign signature and a Syft 1.52.0 SPDX SBOM are required), clone by version
+# pin and compose from approved pins. Disabled (the default) means no marketplace route,
+# UI navigation, consumer, workflow or desired workload, and every marketplace path is an
+# indistinguishable 404. The governance control migration
+# (migrations/modules/governance/0003_marketplace) still runs with the pack off, and
+# retained listings and clones are never deleted. Optional pack; not on the v1 core path.
+agp:
+  marketplace:
+    enabled: false

@@ -1,0 +1,173 @@
+# Fragment owned by (in-process model gateway v0). Not written into
+# api/openapi/platform-v1.yaml by this change: the sole P2 writer of platform-v1.yaml
+# is via scripts/openapi/compose_platform_v1.py. Inline block-style schemas
+# only; components.schemas stays proto-backed. The route exists only when the
+# exec.modelgw pack is enabled and Helm modelgw.enabled is true (both default off);
+# otherwise it is absent (404). Default CI uses a recorded fake provider only.
+paths:
+  /api/v1/model-gateway/completions:
+    post:
+      operationId: postApiModelGatewayCompletions
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Tenant-scoped model completion through the in-process model gateway (stable contract for the P5 Envoy ext_proc replacement)
+      description: >
+        The tenant is taken only from verified authentication; tenant_id and any other
+        unknown body field are rejected with 400. The provider key is resolved server-side
+        through SecretProvider and never appears in requests, responses, logs or traces.
+        prompt_ref is a tenant-relative object key resolved under the caller's tenant
+        prefix; prompts labeled pii are never logged, not even as a digest. Each call
+        reserves budget against the tenant's Valkey counter modelgw:<tenant_id>:micros
+        before the provider is called and settles to the metered cost afterwards.
+        Every attempt that passed validation writes one agp.model.complete audit row (model,
+        purpose, usage, metered cost; never the prompt or the output). When the body names an agent
+        and/or a run (agent_id, agent_run_id) the row is linked to them through the agent trail in the
+        same transaction and the cost is appended to the cost ledger keyed by the run, so the run's
+        timeline and totals show it. Attribution is checked before the provider is called: the run
+        must be a running run of the caller's tenant (and of agent_id when both are given), and the
+        caller must be that agent or hold agent.manage; anything else is the 404 of a missing run and
+        nothing is spent. A completion that names neither is audited but linked to no run. A retry
+        with the same idempotency_key is a new attempt: it writes a second audit row and, when
+        attributed, a second ledger entry, matching the budget it also spends twice.
+        When agent_run_id names a run, the completion's classification is the
+        request's joined with the run's server-side taint; a model the gateway file does not
+        mark private receives nothing classified secret and nothing labelled pii. Refusals are
+        decided before anything is spent and audited with their reason.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose, model, prompt_ref, idempotency_key]
+              properties:
+                purpose: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
+                classification:
+                  type: array
+                  maxItems: 16
+                  items: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
+                model: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
+                prompt_ref: {type: string, minLength: 1, maxLength: 512}
+                idempotency_key: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}
+                agent_id: {type: string, format: uuid, description: Optional. The agent the completion belongs to; must be the caller or the caller must hold agent.manage}
+                agent_run_id: {type: string, format: uuid, description: Optional. A running run of the tenant to link the audit row to and to record the cost against}
+                trace_id: {type: string, pattern: '^[0-9a-f]{32}$', description: Optional. 32 lowercase hex digits, not all zero; recorded on the audit row}
+      responses:
+        '200':
+          description: Completion from the allowlisted model; deterministic for identical inputs (no clocks or generated ids)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [model, output, usage, cost_micros, idempotency_key]
+                properties:
+                  model: {type: string}
+                  output: {type: string}
+                  usage:
+                    type: object
+                    required: [input_tokens, output_tokens]
+                    properties:
+                      input_tokens: {type: integer, minimum: 0}
+                      output_tokens: {type: integer, minimum: 0}
+                  cost_micros: {type: integer, minimum: 0}
+                  idempotency_key: {type: string}
+        '400': {description: Invalid body, unknown field (including tenant_id), malformed agent_id, agent_run_id or trace_id, unknown model, or rejected prompt_ref, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '403': {description: 'Refused before anything is spent (ERROR_CODE_V1_PERMISSION_DENIED, no details): the named run has no run taint (never started, expired or evicted; a run of another tenant reads the same), the model is public and the classification holds secret or pii, or a live kill applies (the tenant, the purpose, the attributed agent or its version). The reason is on the audit row, never in the body', content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '401': {description: Missing verified identity, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '404': {description: Pack disabled, prompt_ref absent in this tenant, or an attribution the caller may not make (unknown agent, unknown or ended run, a run of another agent, a caller who is neither the agent nor agent.manage); foreign and missing are indistinguishable, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '429': {description: Tenant model budget exceeded (ERROR_CODE_V1_RESOURCE_EXHAUSTED); the provider is not called, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+        '503': {description: 'Provider key missing from SecretProvider, budget store unreachable, provider failure, or (for a completion that names an agent or a run) the audit store unreachable before the provider call, or, for a completion that names a run, the run-taint store absent or unreachable, or the kill switch cannot be read; retryable', content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
+  /v1/chat/completions:
+    post:
+      operationId: postChatCompletions
+      security:
+        - agentJwtSvid: []
+      summary: OpenAI-compatible chat completion of an agent in its own run, through the in-process model gateway, optionally streamed
+      description: >
+        A strict subset of the OpenAI Chat Completions API for agent frameworks. Only an agent principal is served: the agent bearer (a JWT-SVID with
+        audience control-api from the local issuer, environment local only); a person, a service or the local
+        mock is 403. The agent is the bearer's and the run is the verified run token's (X-Ent-Run-Token, bound
+        to the bearer's SPIFFE ID and, for a versioned SVID, to its version); the body never names either. The
+        gateway then decides it as every completion: the run must be running, kill (tenant, purpose agent.chat,
+        agent, version), the run's taint against the model's visibility, the tenant budget reserved before the
+        provider call and settled to the provider-reported usage, and one agp.model.complete audit row linked to
+        the run. With an Idempotency-Key a retry of the same request in the same run is answered from the replay
+        cache for an hour without a provider call or a reservation (audited as replayed); the key reused for
+        another request is 400, a key whose first attempt has not finished is 409, and the answer of a run
+        classified pii or secret is never kept, so its retry is 409. The body and its canonical form are each at
+        most 1 MiB. Errors use the OpenAI error shape with fixed messages, never request or provider text.
+        With stream true the answer is server-sent events: one chat.completion.chunk per chunk the
+        provider streams, with stream_options.include_usage a last chunk with no choices and the settled usage,
+        then data: [DONE]. The budget is reserved before the provider call, topped up against the tenant limit
+        while the streamed output can cost more than is reserved, and settled once when the stream ends, to the
+        usage the provider reports or, without one, to what was reserved. A refusal before the first chunk is an
+        ordinary error answer; a stream ended after it (the caller gone, the provider failed, the budget, a kill,
+        ten minutes passed) ends with one event holding the error object and no data: [DONE]. A keyed streamed
+        request replays its chunks.
+      parameters:
+        - {name: X-Ent-Run-Token, in: header, required: true, schema: {type: string, maxLength: 4096}, description: The holder-bound run token of the agent's run}
+        - {name: Idempotency-Key, in: header, required: false, schema: {type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$'}, description: Optional replay key}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Only the members below are accepted; any other member, top level or nested, is 400
+              required: [model, messages]
+              properties:
+                model: {type: string, pattern: '^[a-z][a-z0-9._-]{0,63}$'}
+                messages:
+                  type: array
+                  minItems: 1
+                  maxItems: 2048
+                  items:
+                    type: object
+                    required: [role]
+                    properties:
+                      role: {type: string, enum: [system, developer, user, assistant, tool]}
+                      content: {description: 'A string, or an array of {type: text, text} parts; null only on an assistant turn with tool_calls or a refusal'}
+                      refusal: {description: 'A string or null, on an assistant turn only'}
+                      name: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+                      tool_calls: {type: array, items: {type: object}}
+                      tool_call_id: {type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$'}
+                tools: {type: array, maxItems: 128, items: {type: object}}
+                tool_choice: {description: 'none, auto, required, or {type: function, function: {name}}; null is absent'}
+                parallel_tool_calls: {type: boolean}
+                temperature: {type: number}
+                top_p: {type: number}
+                max_tokens: {type: integer, minimum: 1}
+                max_completion_tokens: {type: integer, minimum: 1}
+                stop: {description: A string or one to four strings; null is absent}
+                seed: {type: integer}
+                presence_penalty: {type: number}
+                frequency_penalty: {type: number}
+                response_format: {type: object, description: 'text, json_object or json_schema; null is absent'}
+                stream: {type: boolean, description: 'true streams the answer as server-sent events'}
+                stream_options: {type: object, description: 'Only with stream true, and only include_usage (a boolean); null is absent'}
+                n: {type: integer, enum: [1]}
+      responses:
+        '200':
+          description: A chat.completion with one choice, or with stream true an event stream of chat.completion.chunk events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, object, created, model, choices, usage]
+                properties:
+                  id: {type: string}
+                  object: {type: string, enum: [chat.completion]}
+                  created: {type: integer}
+                  model: {type: string}
+                  choices: {type: array, items: {type: object}}
+                  usage: {type: object}
+            text/event-stream:
+              schema: {type: string, description: 'data: events, each a chat.completion.chunk (id, object, created, model, one choice with its delta and finish_reason, usage null with include_usage), then with include_usage a chunk with no choices and the usage, then data: [DONE]; or, for a stream ended early, a last event holding the error object and no [DONE]'}
+        '400': {description: 'Invalid or unsupported member (error.param names it, error.code invalid_value or unsupported_parameter; stream for a model whose provider does not stream is unsupported_parameter), a body or canonical form over 1 MiB (invalid_value), a bad Idempotency-Key, an unknown model, a key reused for another request (idempotency_key_reused), or a request the provider rejected as invalid (upstream_rejected; not retryable)', content: {application/json: {schema: {type: object}}}}
+        '401': {description: 'No verified identity, or no valid run token (run_token_required, run_token_invalid, run_token_expired)', content: {application/json: {schema: {type: object}}}}
+        '403': {description: 'Not an agent principal, a run token held by another agent or version (run_token_not_holder), or a refusal decided before anything is spent (a live kill, the run taint against a public model)', content: {application/json: {schema: {type: object}}}}
+        '404': {description: The pack is off, or the token's run is not a running run of the agent, content: {application/json: {schema: {type: object}}}}
+        '409': {description: 'An earlier attempt with the same Idempotency-Key has not finished (idempotency_in_progress; retry), or it completed in a run classified pii or secret whose answer is not kept (idempotency_not_replayable; use a new key)', content: {application/json: {schema: {type: object}}}}
+        '429': {description: Tenant model budget exceeded (insufficient_quota); the provider is not called, content: {application/json: {schema: {type: object}}}}
+        '503': {description: 'No run-token keyring, a missing gateway stage, the audit, kill, run-taint, budget or replay store unreachable, or a provider failure (a timeout, a rate limit, an upstream error, a refused provider credential, or an answer the gateway cannot use, whose cost is kept); retryable', content: {application/json: {schema: {type: object}}}}

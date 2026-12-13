@@ -1,0 +1,9 @@
+apiVersion: v2
+name: control
+description: Hybrid split control chart -- the SaaS control plane (control-api + ui) that a hybrid customer's data-plane chart pulls work from and pushes heartbeats to over mandatory mTLS
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.35.0 <1.38.0"
+annotations:
+  agentguard.pingalert.io/pack: agp.hybrid

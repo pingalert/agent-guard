@@ -1,0 +1,108 @@
+{
+  "description": "Unit fixture: an unsigned agent listing (and every other unverifiable listing) cannot become approved; approval fails closed with FAILED_PRECONDITION. Signatures were produced by cosign v3.1.3 sign-blob --key over the listing statement; the SBOM is syft 1.52.0 SPDX JSON. Private keys were discarded.",
+  "cosign_version": "v3.1.3",
+  "syft_version": "1.52.0",
+  "agent": {
+    "name": "support-triage",
+    "origin": "hosted",
+    "attachment_mode": "hosted",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa"
+  },
+  "version": {
+    "artifact_digest": "sha256:6d32bd5e3e7803f4419992d710108fd95eb1c556ed0a0271de4cb1c40a4ad1f7",
+    "config_digest": "sha256:2f842ac098d9153f574ce7516f94439173ed22cb709febfba030f81a82673d23"
+  },
+  "sbom_base64": "eyJzcGR4VmVyc2lvbiI6IlNQRFgtMi4zIiwiZGF0YUxpY2Vuc2UiOiJDQzAtMS4wIiwiU1BEWElEIjoiU1BEWFJlZi1ET0NVTUVOVCIsIm5hbWUiOiJhcnQiLCJkb2N1bWVudE5hbWVzcGFjZSI6Imh0dHBzOi8vYW5jaG9yZS5jb20vc3lmdC9kaXIvYXJ0LTFkZTExMGUxLTdiNzUtNDQ2Ny05ZGU4LThiZThiMTgyZDQ5NCIsImNyZWF0aW9uSW5mbyI6eyJsaWNlbnNlTGlzdFZlcnNpb24iOiIzLjI4IiwiY3JlYXRvcnMiOlsiT3JnYW5pemF0aW9uOiBBbmNob3JlLCBJbmMiLCJUb29sOiBzeWZ0LTEuNTIuMCJdLCJjcmVhdGVkIjoiMjAyNi0wOS0yOVQxNTo1Njo0MFoifSwicGFja2FnZXMiOlt7Im5hbWUiOiJkZW1vIiwiU1BEWElEIjoiU1BEWFJlZi1QYWNrYWdlLW5wbS1kZW1vLTQ1OTI3NGRjNDU0YWIwN2QiLCJ2ZXJzaW9uSW5mbyI6IjEuMC4wIiwic3VwcGxpZXIiOiJOT0FTU0VSVElPTiIsImRvd25sb2FkTG9jYXRpb24iOiJOT0FTU0VSVElPTiIsImZpbGVzQW5hbHl6ZWQiOmZhbHNlLCJzb3VyY2VJbmZvIjoiYWNxdWlyZWQgcGFja2FnZSBpbmZvIGZyb20gaW5zdGFsbGVkIG5vZGUgbW9kdWxlIG1hbmlmZXN0IGZpbGU6IC9wYWNrYWdlLWxvY2suanNvbiIsImxpY2Vuc2VDb25jbHVkZWQiOiJOT0FTU0VSVElPTiIsImxpY2Vuc2VEZWNsYXJlZCI6Ik5PQVNTRVJUSU9OIiwiY29weXJpZ2h0VGV4dCI6Ik5PQVNTRVJUSU9OIiwiZXh0ZXJuYWxSZWZzIjpbeyJyZWZlcmVuY2VDYXRlZ29yeSI6IlNFQ1VSSVRZIiwicmVmZXJlbmNlVHlwZSI6ImNwZTIzVHlwZSIsInJlZmVyZW5jZUxvY2F0b3IiOiJjcGU6Mi4zOmE6ZGVtbzpkZW1vOjEuMC4wOio6KjoqOio6KjoqOioifSx7InJlZmVyZW5jZUNhdGVnb3J5IjoiUEFDS0FHRS1NQU5BR0VSIiwicmVmZXJlbmNlVHlwZSI6InB1cmwiLCJyZWZlcmVuY2VMb2NhdG9yIjoicGtnOm5wbS9kZW1vQDEuMC4wIn1dfSx7Im5hbWUiOiJsZWZ0LXBhZCIsIlNQRFhJRCI6IlNQRFhSZWYtUGFja2FnZS1ucG0tbGVmdC1wYWQtZjExMjQ4MjExZTFjYWY2NyIsInZlcnNpb25JbmZvIjoiMS4zLjAiLCJzdXBwbGllciI6Ik5PQVNTRVJUSU9OIiwiZG93bmxvYWRMb2NhdGlvbiI6Ik5PQVNTRVJUSU9OIiwiZmlsZXNBbmFseXplZCI6ZmFsc2UsInNvdXJjZUluZm8iOiJhY3F1aXJlZCBwYWNrYWdlIGluZm8gZnJvbSBpbnN0YWxsZWQgbm9kZSBtb2R1bGUgbWFuaWZlc3QgZmlsZTogL3BhY2thZ2UtbG9jay5qc29uIiwibGljZW5zZUNvbmNsdWRlZCI6Ik5PQVNTRVJUSU9OIiwibGljZW5zZURlY2xhcmVkIjoiTk9BU1NFUlRJT04iLCJjb3B5cmlnaHRUZXh0IjoiTk9BU1NFUlRJT04iLCJleHRlcm5hbFJlZnMiOlt7InJlZmVyZW5jZUNhdGVnb3J5IjoiU0VDVVJJVFkiLCJyZWZlcmVuY2VUeXBlIjoiY3BlMjNUeXBlIiwicmVmZXJlbmNlTG9jYXRvciI6ImNwZToyLjM6YTpsZWZ0LXBhZDpsZWZ0LXBhZDoxLjMuMDoqOio6KjoqOio6KjoqIn0seyJyZWZlcmVuY2VDYXRlZ29yeSI6IlNFQ1VSSVRZIiwicmVmZXJlbmNlVHlwZSI6ImNwZTIzVHlwZSIsInJlZmVyZW5jZUxvY2F0b3IiOiJjcGU6Mi4zOmE6bGVmdC1wYWQ6bGVmdF9wYWQ6MS4zLjA6KjoqOio6KjoqOio6KiJ9LHsicmVmZXJlbmNlQ2F0ZWdvcnkiOiJTRUNVUklUWSIsInJlZmVyZW5jZVR5cGUiOiJjcGUyM1R5cGUiLCJyZWZlcmVuY2VMb2NhdG9yIjoiY3BlOjIuMzphOmxlZnRfcGFkOmxlZnQtcGFkOjEuMy4wOio6KjoqOio6KjoqOioifSx7InJlZmVyZW5jZUNhdGVnb3J5IjoiU0VDVVJJVFkiLCJyZWZlcmVuY2VUeXBlIjoiY3BlMjNUeXBlIiwicmVmZXJlbmNlTG9jYXRvciI6ImNwZToyLjM6YTpsZWZ0X3BhZDpsZWZ0X3BhZDoxLjMuMDoqOio6KjoqOio6KjoqIn0seyJyZWZlcmVuY2VDYXRlZ29yeSI6IlNFQ1VSSVRZIiwicmVmZXJlbmNlVHlwZSI6ImNwZTIzVHlwZSIsInJlZmVyZW5jZUxvY2F0b3IiOiJjcGU6Mi4zOmE6bGVmdDpsZWZ0LXBhZDoxLjMuMDoqOio6KjoqOio6KjoqIn0seyJyZWZlcmVuY2VDYXRlZ29yeSI6IlNFQ1VSSVRZIiwicmVmZXJlbmNlVHlwZSI6ImNwZTIzVHlwZSIsInJlZmVyZW5jZUxvY2F0b3IiOiJjcGU6Mi4zOmE6bGVmdDpsZWZ0X3BhZDoxLjMuMDoqOio6KjoqOio6KjoqIn0seyJyZWZlcmVuY2VDYXRlZ29yeSI6IlBBQ0tBR0UtTUFOQUdFUiIsInJlZmVyZW5jZVR5cGUiOiJwdXJsIiwicmVmZXJlbmNlTG9jYXRvciI6InBrZzpucG0vbGVmdC1wYWRAMS4zLjAifV19LHsibmFtZSI6ImFydCIsIlNQRFhJRCI6IlNQRFhSZWYtRG9jdW1lbnRSb290LURpcmVjdG9yeS1hcnQiLCJzdXBwbGllciI6Ik5PQVNTRVJUSU9OIiwiZG93bmxvYWRMb2NhdGlvbiI6Ik5PQVNTRVJUSU9OIiwiZmlsZXNBbmFseXplZCI6ZmFsc2UsImxpY2Vuc2VDb25jbHVkZWQiOiJOT0FTU0VSVElPTiIsImxpY2Vuc2VEZWNsYXJlZCI6Ik5PQVNTRVJUSU9OIiwiY29weXJpZ2h0VGV4dCI6Ik5PQVNTRVJUSU9OIiwicHJpbWFyeVBhY2thZ2VQdXJwb3NlIjoiRklMRSJ9XSwiZmlsZXMiOlt7ImZpbGVOYW1lIjoicGFja2FnZS1sb2NrLmpzb24iLCJTUERYSUQiOiJTUERYUmVmLUZpbGUtcGFja2FnZS1sb2NrLmpzb24tZmQ3MWMyMjM4ZmMwNzY1NyIsImZpbGVUeXBlcyI6WyJBUFBMSUNBVElPTiJdLCJjaGVja3N1bXMiOlt7ImFsZ29yaXRobSI6IlNIQTEiLCJjaGVja3N1bVZhbHVlIjoiY2ZlYzY4ZGZhNTc0ODhhMDE3Zjg1ZjUwOGViM2NmZjc2MmI4MjcwOCJ9LHsiYWxnb3JpdGhtIjoiU0hBMjU2IiwiY2hlY2tzdW1WYWx1ZSI6IjJkMjAzMmQzZjM4YjUzMzRhOTUzY2IxMTE5MTU4NGZjMWE2YzEyMjdmMjYyNTYyZTBjOTQ1YmY5ZWY3NGQ2YzAifV0sImxpY2Vuc2VDb25jbHVkZWQiOiJOT0FTU0VSVElPTiIsImxpY2Vuc2VJbmZvSW5GaWxlcyI6WyJOT0FTU0VSVElPTiJdLCJjb3B5cmlnaHRUZXh0IjoiTk9BU1NFUlRJT04ifV0sInJlbGF0aW9uc2hpcHMiOlt7InNwZHhFbGVtZW50SWQiOiJTUERYUmVmLVBhY2thZ2UtbnBtLWRlbW8tNDU5Mjc0ZGM0NTRhYjA3ZCIsInJlbGF0ZWRTcGR4RWxlbWVudCI6IlNQRFhSZWYtRmlsZS1wYWNrYWdlLWxvY2suanNvbi1mZDcxYzIyMzhmYzA3NjU3IiwicmVsYXRpb25zaGlwVHlwZSI6Ik9USEVSIiwiY29tbWVudCI6ImV2aWRlbnQtYnk6IGluZGljYXRlcyB0aGUgcGFja2FnZSdzIGV4aXN0ZW5jZSBpcyBldmlkZW50IGJ5IHRoZSBnaXZlbiBmaWxlIn0seyJzcGR4RWxlbWVudElkIjoiU1BEWFJlZi1QYWNrYWdlLW5wbS1sZWZ0LXBhZC1mMTEyNDgyMTFlMWNhZjY3IiwicmVsYXRlZFNwZHhFbGVtZW50IjoiU1BEWFJlZi1GaWxlLXBhY2thZ2UtbG9jay5qc29uLWZkNzFjMjIzOGZjMDc2NTciLCJyZWxhdGlvbnNoaXBUeXBlIjoiT1RIRVIiLCJjb21tZW50IjoiZXZpZGVudC1ieTogaW5kaWNhdGVzIHRoZSBwYWNrYWdlJ3MgZXhpc3RlbmNlIGlzIGV2aWRlbnQgYnkgdGhlIGdpdmVuIGZpbGUifSx7InNwZHhFbGVtZW50SWQiOiJTUERYUmVmLURvY3VtZW50Um9vdC1EaXJlY3RvcnktYXJ0IiwicmVsYXRlZFNwZHhFbGVtZW50IjoiU1BEWFJlZi1QYWNrYWdlLW5wbS1kZW1vLTQ1OTI3NGRjNDU0YWIwN2QiLCJyZWxhdGlvbnNoaXBUeXBlIjoiQ09OVEFJTlMifSx7InNwZHhFbGVtZW50SWQiOiJTUERYUmVmLURvY3VtZW50Um9vdC1EaXJlY3RvcnktYXJ0IiwicmVsYXRlZFNwZHhFbGVtZW50IjoiU1BEWFJlZi1QYWNrYWdlLW5wbS1sZWZ0LXBhZC1mMTEyNDgyMTFlMWNhZjY3IiwicmVsYXRpb25zaGlwVHlwZSI6IkNPTlRBSU5TIn0seyJzcGR4RWxlbWVudElkIjoiU1BEWFJlZi1ET0NVTUVOVCIsInJlbGF0ZWRTcGR4RWxlbWVudCI6IlNQRFhSZWYtRG9jdW1lbnRSb290LURpcmVjdG9yeS1hcnQiLCJyZWxhdGlvbnNoaXBUeXBlIjoiREVTQ1JJQkVTIn1dfQo=",
+  "sbom_digest": "sha256:66fead5a0226000956f0e3f3b3d0befc7ac62dd976fd86c91f9ae91e171bcd85",
+  "statement": "{\"_type\":\"https://ent-harness.example/marketplace/listing/v1\",\"artifact_digest\":\"sha256:6d32bd5e3e7803f4419992d710108fd95eb1c556ed0a0271de4cb1c40a4ad1f7\",\"config_digest\":\"sha256:2f842ac098d9153f574ce7516f94439173ed22cb709febfba030f81a82673d23\",\"sbom_digest\":\"sha256:66fead5a0226000956f0e3f3b3d0befc7ac62dd976fd86c91f9ae91e171bcd85\",\"components\":[]}",
+  "trusted_keys": {
+    "marketplace-fixture": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjuuq8QqWy7wrklr6Pr6TURZMPWB0\njQDX7Wsi9QTo6qpVPlUUqoCi1QhnpEfDITERyX/y5NJr1JMnlW02jCMyMA==\n-----END PUBLIC KEY-----\n"
+  },
+  "cases": [
+    {
+      "name": "unsigned",
+      "with_sbom": true,
+      "approve": {},
+      "status": 412,
+      "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+      "message": "listing is not signed"
+    },
+    {
+      "name": "sbom_missing",
+      "with_sbom": false,
+      "approve": {
+        "signature": "MEYCIQCzLuqyLXj9pC64LVvjA4kklmTIQ+Pj9G0GQTMsylK2JAIhALfdizrB9LN6spEYNynCfZCgWCdLfrhUhjQlOtIbDFfB",
+        "signing_key_id": "marketplace-fixture"
+      },
+      "status": 412,
+      "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+      "message": "sbom required"
+    },
+    {
+      "name": "untrusted_key",
+      "with_sbom": true,
+      "approve": {
+        "signature": "MEUCIEwLdfrLSYFD5JXJcTBw/jxSNtGMEtlyIfV7xzeQGccsAiEAyu/HQs97e/HRDT2MPDuJHQfDqyv0xWiMCFwfkl/X7Mw=",
+        "signing_key_id": "unknown-signer"
+      },
+      "status": 412,
+      "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+      "message": "signing key is not trusted"
+    },
+    {
+      "name": "wrong_key_signature",
+      "with_sbom": true,
+      "approve": {
+        "signature": "MEUCIGJpotPf+dbnMSM8+EkFdiZOu6OgjUFzVfsXgsg4CBKWAiEAwabWnACAHXXkm9gkzFR0ZUADXdd+pTVF419igwPaNx8=",
+        "signing_key_id": "marketplace-fixture"
+      },
+      "status": 412,
+      "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+      "message": "signature verification failed"
+    },
+    {
+      "name": "signature_over_other_statement",
+      "with_sbom": true,
+      "approve": {
+        "signature": "MEUCIF+xYj3ITx6K9wKyee3z0SGdRnOIEUkqOUIvV75subA7AiEAr39iN4pGoV4JSqU97IYiiFuH2w9x5nHeHCrwMlqZkxc=",
+        "signing_key_id": "marketplace-fixture"
+      },
+      "status": 412,
+      "code": "ERROR_CODE_V1_FAILED_PRECONDITION",
+      "message": "signature verification failed"
+    },
+    {
+      "name": "signature_not_base64",
+      "with_sbom": true,
+      "approve": {
+        "signature": "not base64!",
+        "signing_key_id": "marketplace-fixture"
+      },
+      "status": 400,
+      "code": "ERROR_CODE_V1_INVALID_ARGUMENT",
+      "message": "invalid request"
+    },
+    {
+      "name": "signature_without_key_id",
+      "with_sbom": true,
+      "approve": {
+        "signature": "MEQCIFCAxAlr6YXzI3N5D9sLQccEyBm79L58hqBw8aPODRmUAiB4JL3li5UIwhTHPRHLfAp0iMLZ1iiZ1jvGEAnAIRtINA=="
+      },
+      "status": 400,
+      "code": "ERROR_CODE_V1_INVALID_ARGUMENT",
+      "message": "invalid request"
+    }
+  ],
+  "approved_case": {
+    "name": "cosign_signed_with_sbom",
+    "with_sbom": true,
+    "approve": {
+      "signature": "MEQCIFS7IUS3VT80mbnZ2IVPCHTzdz7zgZhFoAY1gH0JaiioAiBQDP/+fvq9femw9m85FWAvMXo2aN8WAxmBkaAt2wiwfg==",
+      "signing_key_id": "marketplace-fixture"
+    },
+    "status": 200,
+    "state": "approved"
+  }
+}

@@ -1,0 +1,110 @@
+{{- /*
+Data-plane context-fw workload: the same control-api binary run with
+--mode=context-fw as deploy/helm/platform/templates/context-fw.yaml runs it (not a fourth
+extractable process -- internal/exec/contextfw). It calls the control chart over the
+mandatory mTLS channel for the ACL/authorization decisions that stay control-side; retrieval
+itself, and any payload bytes it touches, never leave this plane (payload-local).
+
+agp.hybrid.enabled false means zero desired workloads: no
+Deployment renders, and AGP_HYBRID_ENABLED is derived from this same value.
+*/ -}}
+{{- if .Values.agp.hybrid.enabled }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.contextFw.image | toString)) }}
+{{- fail "contextFw.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- if not (hasPrefix "https://" .Values.hybrid.controlEndpoint) }}
+{{- fail "hybrid.controlEndpoint must be an https:// URL: there is no plaintext fallback for the control<->data-plane channel" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: context-fw
+  labels:
+    app: context-fw
+    app.kubernetes.io/name: context-fw
+    app.kubernetes.io/component: data-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: context-fw
+  template:
+    metadata:
+      labels:
+        app: context-fw
+        app.kubernetes.io/name: context-fw
+        app.kubernetes.io/component: data-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: context-fw
+          image: {{ .Values.contextFw.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--mode=context-fw"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          env:
+            - name: AGP_CONTEXT_ENABLED
+              value: "true"
+            - name: AGP_HYBRID_ENABLED
+              value: {{ .Values.agp.hybrid.enabled | toString | quote }}
+            - name: CONTROL_API_URL
+              value: {{ .Values.hybrid.controlEndpoint | quote }}
+            - name: HYBRID_PAYLOAD_LOCAL
+              value: {{ .Values.hybrid.payloadLocal | toString | quote }}
+            - name: HYBRID_MTLS_CA_FILE
+              value: /etc/agent-guard/mtls/ca.crt
+            - name: HYBRID_MTLS_CERT_FILE
+              value: /etc/agent-guard/mtls/tls.crt
+            - name: HYBRID_MTLS_KEY_FILE
+              value: /etc/agent-guard/mtls/tls.key
+          resources:
+{{ toYaml .Values.contextFw.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: mtls
+              mountPath: /etc/agent-guard/mtls
+              readOnly: true
+      volumes:
+        - name: mtls
+          secret:
+            secretName: {{ .Values.mtls.clientCertSecretName | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: context-fw
+  labels:
+    app: context-fw
+    app.kubernetes.io/name: context-fw
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    app: context-fw
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

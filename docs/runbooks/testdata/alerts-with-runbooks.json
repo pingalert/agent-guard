@@ -1,0 +1,25 @@
+{
+  "//": "Synthetic Alertmanager-shaped alert fixture for the 'Link from alerts to runbook' check. Every alert here has an alertname/runbook_url pair that matches the RunbookV1 frontmatter of the corresponding docs/runbooks/*.md runbook, so scripts/runbooks/validate_runbooks.py's alert-link check has something concrete to verify against.",
+  "alerts": [
+    {
+      "labels": {
+        "alertname": "P0GoldenSignalBreach",
+        "severity": "critical",
+        "service": "control-api"
+      },
+      "annotations": {
+        "runbook_url": "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+      }
+    },
+    {
+      "labels": {
+        "alertname": "P0MigrationJobFailed",
+        "severity": "critical",
+        "service": "platform-migrate"
+      },
+      "annotations": {
+        "runbook_url": "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/failed-migration.md"
+      }
+    }
+  ]
+}

@@ -1,0 +1,255 @@
+# agp.a2a peer agent calls. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_p6_platform_v1.py (owned by) through its
+# --glob 'api/openapi/fragments/p6-*.yaml'; this change never runs the composer with
+# --output. Inline block-style schemas only: components.schemas holds proto-backed schemas
+# exclusively. A PeerCall authorizes one agent to call another for one capability in one
+# environment at a trust tier no higher than the caller's own, at the caller's depth + 1
+# (cap 3; depth 4 is 412). The Tool Gateway PeerCallGuard enforces it on every
+# agent-to-agent invoke. agp.a2a requires agp.identity: with a2a on and identity off the gateway
+# denies every agent call (412). With agp.a2a off every path is an indistinguishable 404.
+paths:
+  /v1/a2a/peer-calls:
+    post:
+      operationId: postA2aPeerCalls
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Create a PeerCall (agp.a2a; agent.manage). Only the human at the root of the caller's authority may create it; the tier may be lowered but never raised; expires_at is capped at the source grant's expiry
+      parameters:
+        - &a2aIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caller_agent_id, callee_agent_id, capability, environment, trust_tier]
+              properties:
+                caller_agent_id:
+                  type: string
+                  format: uuid
+                callee_agent_id:
+                  type: string
+                  format: uuid
+                capability:
+                  type: string
+                  description: Dotted tool name from the tool registry
+                environment: &a2aEnvironment
+                  type: string
+                  enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp, airgap]
+                trust_tier: &a2aTier
+                  type: string
+                  enum: [untrusted, internal, prod-write]
+                expires_at:
+                  type: string
+                  format: date-time
+                  description: Defaults to one hour after creation; at most 24 hours
+      responses:
+        '201':
+          description: The PeerCall (a replay with the same key and body returns the original)
+          content:
+            application/json:
+              schema: &a2aPeerCall
+                type: object
+                required: [id, tenant_id, caller_agent_id, callee_agent_id, root_principal_id, capability, environment, trust_tier, chain_depth, state, created_at, expires_at, source_kind, source_id]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  caller_agent_id:
+                    type: string
+                    format: uuid
+                  callee_agent_id:
+                    type: string
+                    format: uuid
+                  root_principal_id:
+                    type: string
+                    format: uuid
+                  capability:
+                    type: string
+                  environment: *a2aEnvironment
+                  trust_tier: *a2aTier
+                  chain_depth:
+                    type: integer
+                    minimum: 2
+                    maximum: 3
+                  state:
+                    type: string
+                    enum: [active, suspended, revoked]
+                    description: suspended while a kill that stops the caller agent holds it (an agent kill, or a version kill through the version's agent); the gateway denies it and every hop resting on it, and only the re-enable of the kill restores it. A suspended PeerCall may be revoked
+                  created_at:
+                    type: string
+                    format: date-time
+                  expires_at:
+                    type: string
+                    format: date-time
+                  revoked_at:
+                    type: string
+                    format: date-time
+                  suspended_at:
+                    type: string
+                    format: date-time
+                    description: When a kill suspended it; present only while suspended
+                  source_kind:
+                    type: string
+                    enum: [delegation, peer_call]
+                    description: The grant the caller's authority rests on; expires_at never exceeds it and the gateway re-verifies it on every call
+                  source_id:
+                    type: string
+                    format: uuid
+        '400': &a2aInvalid
+          description: Missing, null or invalid field, unknown field, trailing data, query string, or invalid Idempotency-Key
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '401': &a2aUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage, is not the root of the calling agent's authority, the calling agent holds no authority for the capability and environment, or the tier exceeds the calling agent's own, or a live kill applies (the tenant, the calling agent, the called agent or the capability)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &a2aNotFound
+          description: agp.a2a off, or the resource or agent is unknown or belongs to another tenant (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '409': &a2aConflict
+          description: Idempotency-Key reused with a different body or operation
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: Depth would exceed 3, or the callee's registry mode cannot take the tier (discovered, or observe-only at prod-write)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &a2aUnavailable
+          description: Dependency unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getA2aPeerCalls
+      security:
+        - sessionCookie: []
+      summary: List the tenant's PeerCalls (agp.a2a; agent.manage)
+      responses:
+        '200':
+          description: PeerCalls in creation order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: *a2aPeerCall
+        '400': *a2aInvalid
+        '401': *a2aUnauthenticated
+        '404': *a2aNotFound
+        '503': *a2aUnavailable
+  /v1/a2a/peer-calls/{id}:
+    get:
+      operationId: getA2aPeerCallsById
+      security:
+        - sessionCookie: []
+      summary: Get one PeerCall (another tenant's is the same 404 as a missing one)
+      parameters:
+        - &a2aID
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The PeerCall
+          content:
+            application/json:
+              schema: *a2aPeerCall
+        '401': *a2aUnauthenticated
+        '404': *a2aNotFound
+        '503': *a2aUnavailable
+  /v1/a2a/peer-calls/{id}/revoke:
+    post:
+      operationId: postA2aPeerCallsByIdRevoke
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Revoke a PeerCall (active or suspended to revoked, terminal compare-and-set); the gateway denies the next peer call
+      parameters:
+        - *a2aID
+        - *a2aIdempotency
+      responses:
+        '200':
+          description: The revoked PeerCall (a replay with the same key returns it)
+          content:
+            application/json:
+              schema: *a2aPeerCall
+        '400': *a2aInvalid
+        '401': *a2aUnauthenticated
+        '404': *a2aNotFound
+        '409': *a2aConflict
+        '412':
+          description: The PeerCall is already revoked
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *a2aUnavailable
+  /v1/a2a/coverage:
+    get:
+      operationId: getA2aCoverage
+      security:
+        - sessionCookie: []
+      summary: Observe/enforce coverage of the tenant's live PeerCalls (callee registry control mode and the P3 coverage percent) for the A2A coverage UI
+      responses:
+        '200':
+          description: Coverage summary; enforce_percent and coverage_percent are null when unknown (never inflated)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [total, enforce, observe, unknown, enforce_percent, items]
+                properties:
+                  total:
+                    type: integer
+                  enforce:
+                    type: integer
+                  observe:
+                    type: integer
+                  unknown:
+                    type: integer
+                  enforce_percent:
+                    type: [integer, 'null']
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [peer_call_id, caller_agent_id, callee_agent_id, capability, environment, trust_tier, chain_depth, mode, coverage_percent]
+                      properties:
+                        peer_call_id:
+                          type: string
+                          format: uuid
+                        caller_agent_id:
+                          type: string
+                          format: uuid
+                        callee_agent_id:
+                          type: string
+                          format: uuid
+                        capability:
+                          type: string
+                        environment: *a2aEnvironment
+                        trust_tier: *a2aTier
+                        chain_depth:
+                          type: integer
+                        mode:
+                          type: string
+                          enum: [enforce, observe, unknown]
+                        coverage_percent:
+                          type: [integer, 'null']
+        '400': *a2aInvalid
+        '401': *a2aUnauthenticated
+        '404': *a2aNotFound
+        '503': *a2aUnavailable

@@ -1,0 +1,94 @@
+{{- /*
+Tool Gateway NetworkPolicy. Ingress only from the configured callers and
+metrics scrapers on the gateway port; egress only DNS, Postgres, and (when configured)
+Valkey and the OTel collector. There is no other egress: webhook destinations arrive with
+ and gVisor/DNS allow-list hardening is scope. Pack off renders nothing.
+*/ -}}
+{{- if .Values.agp.tools.enabled }}
+{{- $np := .Values.networkPolicy }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tool-gw
+  labels:
+    app.kubernetes.io/name: tool-gw
+    app.kubernetes.io/component: tool-gateway
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app: tool-gw
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if $np.callers }}
+    - from:
+        {{- range $np.callers }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.port | int }}
+          protocol: TCP
+    {{- end }}
+    {{- if $np.metricsScrapers }}
+    - from:
+        {{- range $np.metricsScrapers }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ .Values.port | int }}
+          protocol: TCP
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $np.dns.namespaceLabels | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        {{- if $np.postgres.cidr }}
+        - ipBlock:
+            cidr: {{ $np.postgres.cidr | quote }}
+        {{- else }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.postgres.podLabels | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ $np.postgres.port | int }}
+          protocol: TCP
+    {{- if .Values.rateLimit.valkeyAddr }}
+    - to:
+        {{- if $np.valkey.cidr }}
+        - ipBlock:
+            cidr: {{ $np.valkey.cidr | quote }}
+        {{- else }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.valkey.podLabels | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: {{ $np.valkey.port | int }}
+          protocol: TCP
+    {{- end }}
+    {{- if .Values.telemetry.otlpEndpoint }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.otelCollector.podLabels | nindent 14 }}
+      ports:
+        - port: {{ $np.otelCollector.port | int }}
+          protocol: TCP
+    {{- end }}
+{{- end }}

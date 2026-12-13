@@ -1,0 +1,185 @@
+{{- /*
+Data-plane workers workload: the control-api binary run with
+--mode=hybrid-worker, hosting internal/exec/hybrid.HTTPWorkPuller/HTTPHeartbeatPusher/
+PayloadLocalSyncer. It is the only workload that calls control's work-pull and heartbeat
+routes, always over the mandatory mTLS client certificate mounted below; there is no
+plaintext fallback (internal/exec/hybrid.requireMTLSClient fails closed on a missing or
+invalid cert, or a non-https endpoint, on every call). hybrid.payloadLocal must stay true: a
+single-chart-only hybrid that places payloads on control fails the payload-local
+requirement, so this template refuses to render otherwise.
+
+agp.hybrid.enabled false means zero desired workloads: no
+Deployment renders, and hybrid.dataplaneID/hybrid.tenantID (required so the
+mTLS client certificate templates/mtls.yaml issues can bind both into its CommonName) are
+only enforced while the pack is on -- templates/mtls.yaml fails the whole render if they are
+empty and the pack is on.
+
+ executor (executor.enabled, off by default): the workers run the hybrid executor
+(cmd/control-api/hybrid_worker.go) with an emptyDir journal and the /readyz probe. With the executor
+off no hybrid-workers Deployment renders at all: the worker requires
+HYBRID_EXECUTOR_STATE_DIR and would crash-loop, and since it executes nothing anyway. The data plane
+left agent-guard: the executor refuses every item, so it needs no sandbox, SPIRE,
+object store or ServiceAccount. dataplane.executor.validate runs whenever agp.hybrid.enabled is on,
+with the executor on or off, and fails the render on any unknown executor key and on any sandbox
+value, so a stale data-plane setting is refused instead of ignored.
+*/ -}}
+{{- define "dataplane.executor.enabled" -}}
+{{- if and .Values.agp.hybrid.enabled (kindIs "map" .Values.executor) .Values.executor.enabled }}true{{ end -}}
+{{- end }}
+{{- define "dataplane.executor.validate" -}}
+{{- if hasKey .Values "sandbox" }}
+{{- fail "sandbox: the data-plane sandbox is not part of this chart" }}
+{{- end }}
+{{- $e := .Values.executor -}}
+{{- range $key, $_ := $e }}
+{{- if not (has $key (list "enabled" "concurrency" "stateSizeLimit" "heartbeat")) }}
+{{- fail (printf "executor.%s is not an executor setting" $key) }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "bool" $e.enabled) }}
+{{- fail "executor.enabled must be a boolean" }}
+{{- end }}
+{{- if $e.enabled }}
+{{- $c := $e.concurrency -}}
+{{- if or (not (or (kindIs "int" $c) (kindIs "int64" $c) (kindIs "float64" $c))) (lt (int $c) 1) (gt (int $c) 32) (ne (float64 (int $c)) (float64 $c)) }}
+{{- fail "executor.concurrency must be an integer 1..32" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,4}(Mi|Gi)$" ($e.stateSizeLimit | toString)) }}
+{{- fail "executor.stateSizeLimit must be a quantity in Mi or Gi" }}
+{{- end }}
+{{- $h := $e.heartbeat | default dict -}}
+{{- range $key, $_ := $h }}
+{{- if not (has $key (list "bundleDigest" "killSnapshotDigest")) }}
+{{- fail (printf "executor.heartbeat.%s is not a heartbeat setting" $key) }}
+{{- end }}
+{{- end }}
+{{- $bd := $h.bundleDigest | default "" | toString -}}
+{{- $kd := $h.killSnapshotDigest | default "" | toString -}}
+{{- if or (and $bd (not $kd)) (and $kd (not $bd)) }}
+{{- fail "executor.heartbeat.bundleDigest and killSnapshotDigest are set together or not at all" }}
+{{- end }}
+{{- if and $bd (or (not (regexMatch "^sha256:[0-9a-f]{64}$" $bd)) (not (regexMatch "^sha256:[0-9a-f]{64}$" $kd))) }}
+{{- fail "executor.heartbeat digests must be sha256:<64 hex>" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.agp.hybrid.enabled }}
+{{- include "dataplane.executor.validate" . }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.workers.image | toString)) }}
+{{- fail "workers.image must be pinned by sha256 digest" }}
+{{- end }}
+{{- if not .Values.mtls.enabled }}
+{{- fail "mtls.enabled must stay true: there is no plaintext fallback for the control<->data-plane channel" }}
+{{- end }}
+{{- if not .Values.hybrid.payloadLocal }}
+{{- fail "hybrid.payloadLocal must stay true: a single-chart-only hybrid that places payloads on control fails the payload-local requirement" }}
+{{- end }}
+{{- if not (hasPrefix "https://" .Values.hybrid.controlEndpoint) }}
+{{- fail "hybrid.controlEndpoint must be an https:// URL: there is no plaintext fallback for the control<->data-plane channel" }}
+{{- end }}
+{{- $exec := eq (include "dataplane.executor.enabled" .) "true" }}
+{{- if $exec }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hybrid-workers
+  labels:
+    app: hybrid-workers
+    app.kubernetes.io/name: hybrid-workers
+    app.kubernetes.io/component: data-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  replicas: {{ .Values.workers.replicas | int }}
+  selector:
+    matchLabels:
+      app: hybrid-workers
+  template:
+    metadata:
+      labels:
+        app: hybrid-workers
+        app.kubernetes.io/name: hybrid-workers
+        app.kubernetes.io/component: data-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hybrid-workers
+          image: {{ .Values.workers.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--mode=hybrid-worker"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          env:
+            - name: HYBRID_DATAPLANE_ID
+              value: {{ .Values.hybrid.dataplaneID | quote }}
+            - name: HYBRID_TENANT_ID
+              value: {{ .Values.hybrid.tenantID | quote }}
+            - name: HYBRID_CONTROL_ENDPOINT
+              value: {{ .Values.hybrid.controlEndpoint | quote }}
+            - name: HYBRID_PAYLOAD_LOCAL
+              value: {{ .Values.hybrid.payloadLocal | toString | quote }}
+            - name: OBJECT_STORE_ENDPOINT
+              value: {{ .Values.objectStore.endpoint | quote }}
+            - name: OBJECT_STORE_SECRET_NAME
+              value: {{ .Values.objectStore.secretName | quote }}
+            - name: HYBRID_MTLS_CA_FILE
+              value: /etc/agent-guard/mtls/ca.crt
+            - name: HYBRID_MTLS_CERT_FILE
+              value: /etc/agent-guard/mtls/tls.crt
+            - name: HYBRID_MTLS_KEY_FILE
+              value: /etc/agent-guard/mtls/tls.key
+            # executor (cmd/control-api/hybrid_worker.go).
+            - name: HYBRID_EXECUTOR_STATE_DIR
+              value: /var/lib/hybrid-executor/journal
+            - name: HYBRID_EXECUTOR_CONCURRENCY
+              value: {{ .Values.executor.concurrency | int | toString | quote }}
+            - name: HYBRID_PROBE_ADDR
+              value: ":8080"
+            {{- with .Values.executor.heartbeat }}
+            {{- if .bundleDigest }}
+            - name: HYBRID_BUNDLE_DIGEST
+              value: {{ .bundleDigest | quote }}
+            - name: HYBRID_KILL_SNAPSHOT_DIGEST
+              value: {{ .killSnapshotDigest | quote }}
+            {{- end }}
+            {{- end }}
+          resources:
+{{ toYaml .Values.workers.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: mtls
+              mountPath: /etc/agent-guard/mtls
+              readOnly: true
+            - name: executor-state
+              mountPath: /var/lib/hybrid-executor
+      volumes:
+        - name: mtls
+          secret:
+            secretName: {{ .Values.mtls.clientCertSecretName | quote }}
+        # the journal is an emptyDir; losing it re-executes only items without a
+        # result, and NT7's Idempotency-Key (item_id) is the authoritative guard.
+        - name: executor-state
+          emptyDir:
+            sizeLimit: {{ .Values.executor.stateSizeLimit | quote }}
+{{- end }}
+{{- end }}

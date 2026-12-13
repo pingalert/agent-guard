@@ -1,0 +1,16 @@
+{
+  "agent_id": "01999999-0000-7000-8000-0000000000e1",
+  "run_id": "01999999-0000-7000-8000-0000000000e2",
+  "loop_count": 82,
+  "prior_window_micros": 1000000,
+  "current_window_micros": 6000000,
+  "window_s": 60,
+  "prior_window_events": [
+    {"micros": 400000, "offset_seconds": -110},
+    {"micros": 600000, "offset_seconds": -70}
+  ],
+  "current_window_events": [
+    {"micros": 2500000, "offset_seconds": -35},
+    {"micros": 3500000, "offset_seconds": -5}
+  ]
+}

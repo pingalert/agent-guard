@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.agent.run.succeeded.json",
+  "title": "agp.agent.run.succeeded",
+  "description": "An agent run ended as succeeded (emitted by the runtime and by the agent registry).",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.agent.run.succeeded"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agent-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "purpose",
+        "environment",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Declared purpose of the run."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "attached": {
+          "type": "string",
+          "description": "Whether the run is attached (executed by the caller's process).",
+          "enum": [
+            "true",
+            "false"
+          ]
+        },
+        "ended_by": {
+          "type": "string",
+          "description": "agent when the agent ended its own run."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777772d",
+      "source": "urn:pingalert:agentguard:agp:agents",
+      "type": "agp.agent.run.succeeded",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agent-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "succeeded",
+        "purpose": "example",
+        "environment": "local",
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "attached": "false",
+        "ended_by": "example"
+      }
+    }
+  ]
+}

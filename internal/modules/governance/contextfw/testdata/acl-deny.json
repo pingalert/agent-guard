@@ -1,0 +1,35 @@
+{
+  "description": "SourceACL deny fixture. One ACL, one request that it allows, and requests that it must deny before any chunk is returned. Principals, purposes and regions are exact-match allowlists; classification is a maximum; labeled PII (confidential or secret) may only go to an allowed region. Anything unparseable is denied.",
+  "acl": {
+    "tenant_id": "01999999-0000-7000-8000-000000000001",
+    "source_id": "01999999-0000-7000-8000-0000000000d1",
+    "allow_principals": ["01999999-0000-7000-8000-0000000000a1"],
+    "allow_purposes": ["support.answer"],
+    "max_classification": "confidential",
+    "allow_regions": ["eu-west-1"],
+    "injection_threshold": 70,
+    "on_injection": "deny"
+  },
+  "base_request": {
+    "tenant_id": "01999999-0000-7000-8000-000000000001",
+    "principal": "01999999-0000-7000-8000-0000000000a1",
+    "purpose": "support.answer",
+    "source_id": "01999999-0000-7000-8000-0000000000d1",
+    "query_ref": "tenants/01999999-0000-7000-8000-000000000001/context/queries/q1.json",
+    "classification": ["internal"],
+    "destination": {"kind": "model", "id": "gpt-eu", "region": "us-east-1"}
+  },
+  "cases": [
+    {"name": "allowed", "override": {}, "expect": {"allow": true, "reason": ""}},
+    {"name": "unknown_principal", "override": {"principal": "01999999-0000-7000-8000-0000000000a9"}, "expect": {"allow": false, "reason": "principal_not_allowed"}},
+    {"name": "purpose_mismatch", "override": {"purpose": "marketing.campaign"}, "expect": {"allow": false, "reason": "purpose_not_allowed"}},
+    {"name": "classification_exceeds_max", "override": {"classification": ["secret"]}, "expect": {"allow": false, "reason": "classification_exceeds_max"}},
+    {"name": "classification_unknown", "override": {"classification": ["top-secret"]}, "expect": {"allow": false, "reason": "classification_unknown"}},
+    {"name": "classification_missing", "override": {"classification": []}, "expect": {"allow": false, "reason": "classification_unknown"}},
+    {"name": "pii_disallowed_region", "override": {"classification": ["confidential"]}, "expect": {"allow": false, "reason": "region_not_allowed"}},
+    {"name": "pii_allowed_region", "override": {"classification": ["confidential"], "destination": {"kind": "model", "id": "gpt-eu", "region": "eu-west-1"}}, "expect": {"allow": true, "reason": ""}},
+    {"name": "destination_unknown_kind", "override": {"destination": {"kind": "webhook", "id": "x", "region": "eu-west-1"}}, "expect": {"allow": false, "reason": "destination_invalid"}},
+    {"name": "cross_tenant", "override": {"tenant_id": "01999999-0000-7000-8000-000000000002"}, "expect": {"allow": false, "reason": "not_found"}},
+    {"name": "other_source", "override": {"source_id": "01999999-0000-7000-8000-0000000000d2"}, "expect": {"allow": false, "reason": "not_found"}}
+  ]
+}

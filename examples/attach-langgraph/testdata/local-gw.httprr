@@ -1,0 +1,14 @@
+httprr trace v1
+1285 368
+POST /v1/tool-gateway/invoke HTTP/1.1
+Host: local-gw.recorded.invalid
+Accept: application/json
+Content-Type: application/json
+Content-Length: 1137
+
+{"envelope": {"version": "1", "action_id": "01999999-0000-7000-8000-0000000000c1", "tenant_id": "01999999-0000-7000-8000-000000000001", "principal": {"id": "01999999-0000-7000-8000-0000000000aa", "type": "PRINCIPAL_TYPE_V1_AGENT"}, "delegation_chain": [{"id": "01999999-0000-7000-8000-0000000000a0", "type": "PRINCIPAL_TYPE_V1_USER"}], "purpose": "agent.langgraph_demo", "capability": "dataset.read", "resource": {"type": "dataset", "id": "01999999-0000-7000-8000-0000000000d1"}, "environment": "local", "classification": ["INTERNAL"], "labels": {"agent_run_id": "01999999-0000-7000-8000-0000000000b3", "agent_version_id": "01999999-0000-7000-8000-0000000000b2"}, "risk": {"level": "RISK_LEVEL_V1_LOW", "score": 0}, "policy": {"bundle_id": "platform-authz", "version": "platform-authz-v1", "digest": "sha256:b4a16e58aee20a151ff0978bde07b7404d77eaaa7cc8637ebc0ae188b73639c6"}, "trace": {"trace_id": "0123456789abcdef0123456789abcdef", "span_id": "0123456789abcdef"}, "occurred_at": "2026-09-29T12:00:00Z", "idempotency_key": "langgraph-demo-1"}, "tool_version": 1, "arguments": {"dataset": "support-tickets", "limit": 3}, "dry_run": true}HTTP/1.1 200 OK
+Cache-Control: no-store
+Content-Type: application/json
+Content-Length: 276
+
+{"request_id": "01999999-0000-7000-8000-0000000000c1", "action_id": "01999999-0000-7000-8000-0000000000c1", "capability": "dataset.read", "tool_version": 1, "dry_run": true, "decision": "allow", "output": {"echo": {"dataset": "support-tickets", "limit": 3}}, "redactions": []}

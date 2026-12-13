@@ -1,0 +1,54 @@
+{
+  "schema": "ent-harness/modelgw/extproc/check-request/v1",
+  "note": "One Envoy ext_proc v3 ProcessingRequest stream in protojson, shaped as Envoy 1.39.1 sends it with processing_mode request_header_mode=SEND, request_body_mode=BUFFERED (header values as raw_value bytes). Unit helper only: a synthetic client driving this fixture is NOT sufficient for done; the integration tests start a running Envoy.",
+  "messages": [
+    {
+      "requestHeaders": {
+        "headers": {
+          "headers": [
+            {
+              "key": ":method",
+              "rawValue": "UE9TVA=="
+            },
+            {
+              "key": ":path",
+              "rawValue": "L2FwaS92MS9tb2RlbC1nYXRld2F5L2NvbXBsZXRpb25z"
+            },
+            {
+              "key": ":scheme",
+              "rawValue": "aHR0cA=="
+            },
+            {
+              "key": ":authority",
+              "rawValue": "ZW52b3ktYWktZ3c="
+            },
+            {
+              "key": "content-type",
+              "rawValue": "YXBwbGljYXRpb24vanNvbg=="
+            },
+            {
+              "key": "authorization",
+              "rawValue": "QmVhcmVyIGZpeHR1cmUtdG9rZW4tdGVuYW50LWE="
+            },
+            {
+              "key": "content-length",
+              "rawValue": "MTUz"
+            }
+          ]
+        },
+        "endOfStream": false
+      }
+    },
+    {
+      "requestBody": {
+        "body": "eyJwdXJwb3NlIjoiZXZhbC1qdWRnZSIsImNsYXNzaWZpY2F0aW9uIjpbImludGVybmFsIl0sIm1vZGVsIjoiZmFrZS1qdWRnZS1zbWFsbCIsInByb21wdF9yZWYiOiJwcm9tcHRzL2p1ZGdlLXB1YmxpYy50eHQiLCJpZGVtcG90ZW5jeV9rZXkiOiJwYXJpdHktMDAwMSJ9",
+        "endOfStream": true
+      }
+    }
+  ],
+  "expect": {
+    "headers_response": "CONTINUE",
+    "immediate_status": 200,
+    "response_sha256": "14dfbe5d02ce2bf28c844832f99a7ff2a2bd37dc3a3e5079a6cc1e2e6bf844f8"
+  }
+}

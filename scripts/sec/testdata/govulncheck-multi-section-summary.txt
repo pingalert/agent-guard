@@ -1,0 +1,122 @@
+=== Symbol Results ===
+
+Vulnerability #1: GO-2026-6974
+    AttributeValueLengthLimit bypass via U+FFFD runes in
+    go.opentelemetry.io/otel/sdk
+  More info: https://pkg.go.dev/vuln/GO-2026-6974
+  Module: go.opentelemetry.io/otel/sdk
+    Found in: go.opentelemetry.io/otel/sdk@v1.46.0
+    Fixed in: go.opentelemetry.io/otel/sdk@v1.47.0
+    Example traces found:
+      #1: internal/modules/dataeval/intake/trust/service.go:1459:20: trust.Service.Promote calls trace.recordingSpan.SetAttributes, which calls attrnorm.Truncate
+
+  Module: go.opentelemetry.io/otel/trace
+    Found in: go.opentelemetry.io/otel/trace@v1.46.0
+    Fixed in: go.opentelemetry.io/otel/trace@v1.47.0
+    Example traces found:
+      #1: internal/exec/toolgw/webhook/executor.go:407:38: webhook.Executor.Execute calls trace.autoSpan.AddEvent
+      #2: internal/modules/dataeval/intake/trust/service.go:1459:20: trust.Service.Promote calls trace.autoSpan.SetAttributes
+      #3: internal/exec/toolgw/gateway.go:238:27: toolgw.Gateway.ServeHTTP calls trace.autoTracer.Start
+
+Vulnerability #2: GO-2026-6865
+    Panic on two-block frames in github.com/klauspost/compress
+  More info: https://pkg.go.dev/vuln/GO-2026-6865
+  Module: github.com/klauspost/compress
+    Found in: github.com/klauspost/compress@v1.19.1
+    Fixed in: github.com/klauspost/compress@v1.20.2
+    Example traces found:
+      #1: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls fse.Compress
+      #2: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls fse.Decompress
+      #3: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls huff0.Compress1X
+      #4: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls huff0.Compress4X
+      #5: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls huff0.ReadTable
+
+Vulnerability #3: GO-2026-6859
+    HTTP/1 server crash due to MaxBytesReader header race in net/http
+  More info: https://pkg.go.dev/vuln/GO-2026-6859
+  Standard library
+    Found in: net/http@go1.27.2
+    Fixed in: net/http@go1.27.4
+    Example traces found:
+      #1: internal/exec/temporal/plugin.go:24:2: temporal.init calls workflowservice.init, which eventually calls http.CanonicalHeaderKey
+      #2: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.Client.CloseIdleConnections
+      #3: internal/exec/contextfw/retrieve.go:501:26: contextfw.HTTPAuthorizer.Authorize calls http.Client.Do
+      #4: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.ClientConn.RoundTrip
+      #5: internal/shared/contracts/policytemplates/templates.go:142:13: policytemplates.All calls sync.Once.Do, which eventually calls http.Get
+      #6: internal/shared/telemetry/http.go:9:2: telemetry.init calls prometheus.init, which eventually calls http.HandleFunc
+      #7: internal/exec/modelgw/extproc/server.go:176:21: extproc.Server.serve calls http.HandlerFunc.ServeHTTP
+      #8: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.Head
+      #9: internal/exec/sandbox/k8s_runtime.go:527:12: sandbox.kubeClient.CreateJob calls rest.Request.SetHeader, which calls http.Header.Add
+      #10: internal/exec/sandbox/k8s_runtime.go:527:12: sandbox.kubeClient.CreateJob calls rest.Request.SetHeader, which calls http.Header.Del
+      #11: internal/shared/storage/object/s3.go:153:38: object.Store.Get calls http.Header.Get
+      #12: internal/exec/contextfw/retrieve.go:494:20: contextfw.HTTPAuthorizer.Authorize calls http.Header.Set
+      #13: internal/exec/toolgw/webhook/hmac.go:187:20: webhook.single calls http.Header.Values
+      #14: internal/shared/storage/object/replicate.go:365:33: object.Store.doQuery calls http.NewRequest
+      #15: internal/exec/contextfw/retrieve.go:490:44: contextfw.HTTPAuthorizer.Authorize calls http.NewRequestWithContext
+      #16: internal/shared/telemetry/otel.go:125:35: telemetry.boundedProcessor.run calls otlptrace.Exporter.ExportSpans, which eventually calls http.ParseTime
+      #17: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.ReadResponse
+      #18: cmd/control-api/identity.go:80:25: control.sessionAuth.resolve calls http.Request.Cookie
+      #19: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.Request.SetBasicAuth
+      #20: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.Request.UserAgent
+      #21: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.Request.Write
+      #22: internal/shared/contracts/policytemplates/templates.go:142:13: policytemplates.All calls sync.Once.Do, which eventually calls http.Response.Write
+      #23: internal/shared/kill/http.go:355:13: kill.NewHandler calls http.ServeMux.Handle
+      #24: internal/modules/governance/hybrid/results.go:915:16: hybrid.NewResultHandler calls http.ServeMux.HandleFunc
+      #25: cmd/control-api/attestation_transport.go:98:21: control.inProcessAttestation.RoundTrip calls http.ServeMux.ServeHTTP
+      #26: internal/modules/governance/shadow/live_stub.go:170:23: shadow.LiveStub.Close calls http.Server.Close
+      #27: cmd/tool-gw/main.go:164:33: tool.main calls http.Server.ListenAndServe
+      #28: cmd/tool-gw/main.go:162:37: tool.main calls http.Server.ListenAndServeTLS
+      #29: internal/modules/governance/shadow/live_stub.go:154:21: shadow.StartLiveStub calls http.Server.Serve
+      #30: cmd/control-api/main.go:518:24: control.run calls http.Server.Shutdown
+      #31: internal/shared/telemetry/otel.go:50:26: telemetry.NewOTLPExporter calls otlptracehttp.New, which eventually calls http.Transport.Clone
+      #32: cmd/qualification-check/main.go:139:2: qualification.run calls http.Transport.CloseIdleConnections
+      #33: internal/exec/hybrid/workpull.go:73:30: hybrid.mtlsTransport.RoundTrip calls http.Transport.RoundTrip
+      #34: internal/exec/contextfw/retrieve.go:505:2: contextfw.HTTPAuthorizer.Authorize calls http.body.Close
+      #35: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.body.Read
+      #36: internal/exec/contextfw/retrieve.go:505:2: contextfw.HTTPAuthorizer.Authorize calls http.bodyEOFSignal.Close
+      #37: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.bodyEOFSignal.Read
+      #38: internal/exec/toolgw/bundle_archive.go:80:20: toolgw.countingReader.Read calls io.LimitedReader.Read, which calls http.bodyLocked.Read
+      #39: internal/exec/toolgw/injection_client.go:146:16: toolgw.ClassifierClient.Probe calls io.Copy, which eventually calls http.bufioFlushWriter.Write
+      #40: internal/exec/contextfw/retrieve.go:505:2: contextfw.HTTPAuthorizer.Authorize calls http.cancelTimerBody.Close
+      #41: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.cancelTimerBody.Read
+      #42: internal/modules/governance/compliance/build.go:98:16: compliance.WriteCSV calls csv.Writer.Error, which eventually calls http.checkConnErrorWriter.Write
+      #43: internal/modules/governance/compliance/build.go:98:16: compliance.WriteCSV calls csv.Writer.Error, which eventually calls http.chunkWriter.Write
+      #44: internal/exec/toolgw/bundle_archive.go:80:20: toolgw.countingReader.Read calls io.LimitedReader.Read, which calls http.connReader.Read
+      #45: internal/exec/hybrid/workpull.go:65:22: hybrid.mtlsTransport.RoundTrip calls http.expectContinueReader.Close
+      #46: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.expectContinueReader.Read
+      #47: internal/exec/contextfw/retrieve.go:505:2: contextfw.HTTPAuthorizer.Authorize calls http.gzipReader.Close
+      #48: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.gzipReader.Read
+      #49: internal/exec/kafka/producer.go:157:30: kafka.KafkaProducer.connect calls kgo.NewClient, which eventually calls http.http2ResponseWriter.Flush
+      #50: internal/shared/testkit/testdb.go:163:19: testkit.NewTestDB calls compose.DockerCompose.Up, which eventually calls http.http2RoundTripper.RoundTrip
+      #51: internal/exec/toolgw/webhook/hmac.go:81:26: webhook.NewNonce calls io.ReadFull, which eventually calls http.loggingConn.Read
+      #52: internal/modules/governance/hybrid/producer.go:502:21: hybrid.WorkItemID calls fmt.Fprintf, which calls http.loggingConn.Write
+      #53: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.maxBytesReader.Read
+      #54: internal/shared/contracts/policytemplates/templates.go:142:13: policytemplates.All calls sync.Once.Do, which eventually calls http.onceCloseListener.Close
+      #55: internal/exec/toolgw/bundle_archive.go:80:20: toolgw.countingReader.Read calls io.LimitedReader.Read, which calls http.persistConn.Read
+      #56: internal/exec/toolgw/injection_client.go:146:16: toolgw.ClassifierClient.Probe calls io.Copy, which eventually calls http.persistConnWriter.ReadFrom
+      #57: internal/modules/governance/compliance/build.go:98:16: compliance.WriteCSV calls csv.Writer.Error, which eventually calls http.persistConnWriter.Write
+      #58: internal/exec/hybrid/workpull.go:65:22: hybrid.mtlsTransport.RoundTrip calls http.readTrackingBody.Close
+      #59: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.readTrackingBody.Read
+      #60: internal/modules/dataeval/routing/policy.go:585:24: routing.Service.Put calls io.ReadAll, which calls http.readWriteCloserBody.Read
+      #61: internal/exec/toolgw/injection_client.go:146:16: toolgw.ClassifierClient.Probe calls io.Copy, which eventually calls http.response.ReadFrom
+      #62: internal/shared/telemetry/http.go:77:31: telemetry.statusWriter.Write calls http.response.Write
+      #63: internal/exec/toolgw/gateway.go:265:15: toolgw.Gateway.ServeHTTP calls http.response.WriteHeader
+      #64: internal/shared/taint/propagate.go:338:28: taint.ValkeyRunStore.eval calls io.WriteString, which calls http.response.WriteString
+      #65: internal/shared/telemetry/http.go:77:31: telemetry.statusWriter.Write calls http.timeoutWriter.Write
+      #66: internal/exec/toolgw/gateway.go:265:15: toolgw.Gateway.ServeHTTP calls http.timeoutWriter.WriteHeader
+      #67: cmd/sandbox-controller/main.go:442:63: sandbox.main calls http.transportReadFromServerError.Error
+
+Vulnerability #4: GO-2026-6809
+    Distrust compromised intermediate certificates in crypto/x509
+  More info: https://pkg.go.dev/vuln/GO-2026-6809
+  Standard library
+    Found in: crypto/x509@go1.27.2
+    Fixed in: crypto/x509@go1.27.3
+    Example traces found:
+      #1: internal/shared/wim/token.go:365:32: wim.Verifier.VerifyX509 calls x509svid.Verify, which calls x509.Certificate.Verify
+
+Your code is affected by 4 vulnerabilities from 2 modules and the Go standard library.
+This scan also found 2 vulnerabilities in packages you import and 8
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.

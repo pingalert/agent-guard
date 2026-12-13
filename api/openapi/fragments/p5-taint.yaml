@@ -1,0 +1,176 @@
+# Fragment owned by (agp.context taint information-flow control).
+# Composed into api/openapi/platform-v1.yaml only by the P5 compose owner
+# (scripts/openapi/compose_p5_platform_v1.py, --output at merge); this
+# task runs only --check-only (on a scratch copy) and never edits platform-v1.yaml.
+# Inline block-style schemas only: components.schemas stays proto-backed.
+#
+# Served by internal/modules/governance/contextfw.NewIFCHandler (mounted next to
+# NewHandler; the cmd/control-api composition root is outside this change). With
+# agp.context off every path is an indistinguishable 404. The retrieval proxy's
+# DestinationGuard (internal/exec/contextfw.IFCGuard) calls POST
+# /v1/context/flow-decisions with the joined run taint before anything is sent.
+paths:
+  /v1/context/destinations:
+    put:
+      operationId: putContextDestinations
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Register or replace a model/tool destination's visibility (agp.context; agent.manage); each replacement increments version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, id, visibility]
+              properties:
+                kind: &taintKind
+                  type: string
+                  enum: [model, tool]
+                id: &taintDestinationId
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'
+                  description: Model or tool identifier; credential-like identifiers are rejected
+                visibility: &taintVisibility
+                  type: string
+                  enum: [public, private]
+                  description: public is a third-party or public provider; private is tenant-controlled. The IFC decision trusts only this registry.
+      responses:
+        '200':
+          description: Stored registration (or the original on an idempotent replay); audit row and agp.context.destination.registered event written in the same transaction
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [destination_ref, kind, id, visibility, version, updated_at]
+                properties:
+                  destination_ref:
+                    type: string
+                    format: uuid
+                    description: Stable registry id (event subject)
+                  kind: *taintKind
+                  id: *taintDestinationId
+                  visibility: *taintVisibility
+                  version:
+                    type: integer
+                    minimum: 1
+                  updated_at:
+                    type: string
+                    format: date-time
+        '400': &taintInvalid
+          description: Query parameter, malformed, missing, null or unknown field (bodies decode strictly), or unsafe idempotency key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &taintUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &taintNotFound
+          description: agp.context off (indistinguishable from an unknown path)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': &taintConflict
+          description: Idempotency key already used for a different request, or a lost version race
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &taintUnavailable
+          description: A dependency (database) is unavailable; callers treat it as a deny
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/context/flow-decisions:
+    post:
+      operationId: postContextFlowDecisions
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Decide and record whether the joined run taint may flow to a destination (agp.context; agent.manage)
+      description: >-
+        The label lattice is public < internal < confidential < secret and taint labels
+        only accumulate across an AgentRun. A destination registered public receives
+        nothing at level secret and nothing labeled pii; an unregistered destination, a
+        visibility hint that disagrees with the registry, and anything unclassifiable are
+        denied. Every decision is recorded with its audit row and agp.context.flow.allowed
+        or agp.context.flow.denied event in one transaction. Mirrors
+        policies/governance/taint_ifc.rego.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destination, classification, taint]
+              properties:
+                destination:
+                  type: object
+                  required: [kind, id, region]
+                  properties:
+                    kind: *taintKind
+                    id: *taintDestinationId
+                    region:
+                      type: string
+                      pattern: '^[a-z][a-z0-9-]{1,31}$'
+                    visibility:
+                      type: string
+                      enum: [public, private]
+                      description: Optional hint; must match the registry or the flow is denied (null is invalid)
+                classification: &taintLevels
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  description: Classification levels of the joined run taint (case-insensitive on input, lowercase on output)
+                  items:
+                    type: string
+                    enum: [public, internal, confidential, secret]
+                taint: &taintLabels
+                  type: array
+                  maxItems: 64
+                  description: Taint labels of the joined run taint (may be empty)
+                  items:
+                    type: string
+                    pattern: '^[a-z][a-z0-9-]{0,31}$'
+      responses:
+        '201':
+          description: Flow allowed and recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, decision, destination, visibility, level, classification, taint, destination_version, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  decision:
+                    type: string
+                    enum: [allow]
+                  destination:
+                    type: object
+                    required: [kind, id, region]
+                    properties:
+                      kind: *taintKind
+                      id: *taintDestinationId
+                      region:
+                        type: string
+                  visibility: *taintVisibility
+                  level:
+                    type: string
+                    enum: [public, internal, confidential, secret]
+                  classification: *taintLevels
+                  taint: *taintLabels
+                  destination_version:
+                    type: integer
+                    minimum: 1
+                  created_at:
+                    type: string
+                    format: date-time
+        '400': *taintInvalid
+        '401': *taintUnauthenticated
+        '403':
+          description: >-
+            Caller lacks agent.manage, or the flow is denied and recorded; details holds
+            exactly one fixed reason (secret_to_public, pii_to_public, destination_unknown,
+            visibility_mismatch, destination_invalid, visibility_unknown,
+            classification_unknown, taint_invalid)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *taintNotFound
+        '409': *taintConflict
+        '503': *taintUnavailable

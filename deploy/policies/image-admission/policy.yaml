@@ -1,0 +1,142 @@
+# Staging image admission.
+# Kyverno 1.19.1, reg.kyverno.io/kyverno/kyverno:v1.19.1@sha256:b31d8511ae5fd6010e2a01ea72ebae08eb82fa51d91af14a1d9fe989949b4edb.
+#
+# Every Pod (and, through Kyverno autogen, every Pod controller) outside the
+# system namespaces must:
+#   1. pin each image to a sha256 digest (tag-only references are denied);
+#   2. come from the release registry prefix that release.yml publishes to;
+#   3. carry a Sigstore-bundle signature from the keyless release.yml identity
+#      (refs/heads/main or refs/tags/v*, GitHub Actions OIDC issuer), plus an SPDX
+#      SBOM attestation and a Trivy 0.74.0 vulnerability attestation with zero
+#      CRITICAL findings, scanned within maxScanAge.
+# The identity and issuer are exactly those in ci/supply-chain/policy.yaml.
+#
+# Fail closed: failurePolicy Fail, Enforce on every rule. If Kyverno is
+# unavailable, the registry is unreachable, or evidence is absent, stale or from
+# another identity, admission is denied and the decision is kept in the
+# PolicyReport / admission event.
+#
+# repository-unset.invalid/agent-guard is a fail-closed placeholder: no GitHub
+# owner may contain a dot, so no Fulcio certificate can match it. Staging GitOps
+# binds the real GITHUB_REPOSITORY (see values.yaml release.repository).
+#
+# Local developer mode (kind / compose with values-local.yaml) runs no admission
+# controller; it is documented in values.yaml localDeveloperMode and never
+# applies to staging.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: image-admission
+  annotations:
+    agentguard.pingalert.io/policy-revision: "1"
+    policies.kyverno.io/title: Staging signed-image and SBOM admission
+    policies.kyverno.io/category: Supply Chain Security
+    policies.kyverno.io/severity: high
+spec:
+  background: false
+  failurePolicy: Fail
+  webhookTimeoutSeconds: 30
+  rules:
+    - name: require-image-digest
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kube-public, kube-node-lease, kyverno]
+      validate:
+        failureAction: Enforce
+        message: "image-admission/tag-only: every container, initContainer and ephemeralContainer image must be pinned to a sha256 digest"
+        foreach:
+          - list: "request.object.spec.[containers, initContainers, ephemeralContainers][]"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ regex_match('^[^@]+@sha256:[a-f0-9]{64}$', '{{ element.image }}') }}"
+                    operator: Equals
+                    value: false
+    - name: require-release-registry
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kube-public, kube-node-lease, kyverno]
+      validate:
+        failureAction: Enforce
+        message: "image-admission/unapproved-source: every image must come from the release registry ghcr.io/repository-unset.invalid/agent-guard/"
+        foreach:
+          - list: "request.object.spec.[containers, initContainers, ephemeralContainers][]"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ regex_match('^ghcr\\.io/repository-unset\\.invalid/agent-guard/', '{{ element.image }}') }}"
+                    operator: Equals
+                    value: false
+    - name: verify-release-signature-sbom-and-scan
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [kube-system, kube-public, kube-node-lease, kyverno]
+      verifyImages:
+        - type: SigstoreBundle
+          imageReferences:
+            - "ghcr.io/repository-unset.invalid/agent-guard/*"
+          failureAction: Enforce
+          required: true
+          verifyDigest: true
+          mutateDigest: false
+          attestors:
+            - count: 1
+              entries:
+                - keyless:
+                    issuer: https://token.actions.githubusercontent.com
+                    subjectRegExp: '^https://github\.com/repository-unset\.invalid/agent-guard/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+                    rekor:
+                      url: https://rekor.sigstore.dev
+          attestations:
+            - type: https://spdx.dev/Document
+              attestors:
+                - count: 1
+                  entries:
+                    - keyless:
+                        issuer: https://token.actions.githubusercontent.com
+                        subjectRegExp: '^https://github\.com/repository-unset\.invalid/agent-guard/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+                        rekor:
+                          url: https://rekor.sigstore.dev
+              conditions:
+                - all:
+                    - key: "{{ spdxVersion || '' }}"
+                      operator: AnyIn
+                      value: ["SPDX-2.2", "SPDX-2.3"]
+            - type: https://cosign.sigstore.dev/attestation/vuln/v1
+              attestors:
+                - count: 1
+                  entries:
+                    - keyless:
+                        issuer: https://token.actions.githubusercontent.com
+                        subjectRegExp: '^https://github\.com/repository-unset\.invalid/agent-guard/\.github/workflows/release\.yml@refs/(heads/main|tags/v[^/]+)$'
+                        rekor:
+                          url: https://rekor.sigstore.dev
+              conditions:
+                - all:
+                    - key: "{{ scanner.uri || '' }}"
+                      operator: Equals
+                      value: pkg:github/aquasecurity/trivy@0.74.0
+                    - key: "{{ scanner.result.SchemaVersion || `0` }}"
+                      operator: Equals
+                      value: 2
+                    - key: "{{ (scanner.result.Results[].Vulnerabilities[] || `[]`) | [?Severity=='CRITICAL'] | length(@) }}"
+                      operator: Equals
+                      value: 0
+                    - key: "{{ time_since('', '{{ metadata.scanFinishedOn }}', '') }}"
+                      operator: DurationLessThanOrEquals
+                      value: 168h

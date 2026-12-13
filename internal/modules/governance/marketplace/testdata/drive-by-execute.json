@@ -1,0 +1,40 @@
+{
+  "description": "Fixture (no drive-by execute): listing, approving, composing and cloning are catalog writes only. None of them may reach the Tool Gateway execute path, start an agent run, open an outbound network connection or spawn a process. The test runs every operation below through the HTTP handler with an in-memory span recorder and a counting outbound transport, then asserts the expectations.",
+  "operations": [
+    "create_listing",
+    "approve",
+    "compose",
+    "list",
+    "get",
+    "clone"
+  ],
+  "forbidden_span_substrings": [
+    "execute",
+    "invoke",
+    "tool-gw",
+    "toolgw",
+    "gateway",
+    "run.start"
+  ],
+  "forbidden_module_packages": [
+    "internal/exec",
+    "cmd/tool-gw"
+  ],
+  "forbidden_imports": [
+    "os/exec",
+    "net/http/httputil",
+    "syscall"
+  ],
+  "forbidden_registry_methods": [
+    "StartRun",
+    "Execute",
+    "Invoke",
+    "Run"
+  ],
+  "expect": {
+    "execute_spans": 0,
+    "outbound_http_requests": 0,
+    "agent_runs": 0,
+    "min_marketplace_spans": 6
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "description": "Frozen catalog of platform.v1.ErrorV1 codes. Additions, removals, renames, http_status drift, or required-field drift fail lint unless version and the pinned freeze hash in ci/contracts/spectral-rules.yaml are bumped together in the same PR.",
+  "errors": [
+    {"code": "ERROR_CODE_V1_INVALID_ARGUMENT", "http_status": 400, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_UNAUTHENTICATED", "http_status": 401, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_PERMISSION_DENIED", "http_status": 403, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_NOT_FOUND", "http_status": 404, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_ALREADY_EXISTS", "http_status": 409, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_FAILED_PRECONDITION", "http_status": 412, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_RESOURCE_EXHAUSTED", "http_status": 429, "retryable": true, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_UNAVAILABLE", "http_status": 503, "retryable": true, "fields": ["code", "message", "request_id"]}
+  ]
+}

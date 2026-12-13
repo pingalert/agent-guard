@@ -1,0 +1,30 @@
+name: Testkit integration
+description: Pre-pull locked images then run the Testcontainers Compose integration suite
+runs:
+  using: composite
+  steps:
+    - name: Download locked service images separately from startup budget
+      shell: bash
+      run: |
+        set -euo pipefail
+        start=$SECONDS
+        docker pull 'docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280'
+        docker pull 'docker.io/valkey/valkey:9.1.2@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d'
+        mkdir -p "$RUNNER_TEMP/testkit-metrics"
+        printf 'image_download_seconds=%s\n' "$((SECONDS-start))" > "$RUNNER_TEMP/testkit-metrics/download.txt"
+        docker image inspect 'docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280' --format '{{json .RepoDigests}}' >> "$RUNNER_TEMP/testkit-metrics/download.txt"
+        docker image inspect 'docker.io/valkey/valkey:9.1.2@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d' --format '{{json .RepoDigests}}' >> "$RUNNER_TEMP/testkit-metrics/download.txt"
+    - name: Run integration suite and retain startup metrics
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$VERSION_CHECK_HOME/go/bin/go" test -tags=integration ./internal/shared/testkit -run 'Test(TestDBCreatesTwoIsolatedTenants|IntegrationStackStartsUnder90Seconds)$' -count=1 -v -json | tee "$RUNNER_TEMP/testkit-metrics/integration.jsonl"
+    - name: Assert no Compose fixture container remains
+      if: always()
+      shell: bash
+      run: |
+        set -euo pipefail
+        if docker ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}' | grep -q '^testkit-'; then
+          printf '%s\n' 'Testkit Compose container leaked' >&2
+          exit 1
+        fi

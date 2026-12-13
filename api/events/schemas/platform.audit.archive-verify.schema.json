@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.audit.archive-verify.json",
+  "title": "platform.audit.archive-verify",
+  "description": "An audit archive verification ran.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.audit.archive-verify"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "outcome",
+        "segments",
+        "events",
+        "broken_at",
+        "reason"
+      ],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "description": "Outcome of the resume."
+        },
+        "segments": {
+          "type": "string",
+          "description": "Segments verified."
+        },
+        "events": {
+          "type": "string",
+          "description": "Events verified."
+        },
+        "broken_at": {
+          "type": "string",
+          "description": "Where the chain broke, empty if intact."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        },
+        "from": {
+          "type": "string",
+          "description": "State before the change."
+        },
+        "to": {
+          "type": "string",
+          "description": "State after the change."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777771c",
+      "source": "urn:pingalert:agentguard:audit:archive",
+      "type": "platform.audit.archive-verify",
+      "subject": "audit_archive",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "verify:request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "outcome": "ok",
+        "segments": "1",
+        "events": "10",
+        "broken_at": "",
+        "reason": "",
+        "from": "example",
+        "to": "example"
+      }
+    }
+  ]
+}

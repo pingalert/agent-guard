@@ -1,0 +1,506 @@
+{{- /*
+ SPIRE 1.15.3 server (workload identity issuer). Settings come from the chart
+file values-fragments/spire.yaml (not .Values: values.schema.json is closed and admits no
+agp.*); the agp.identity switch comes from values-fragments/agp-identity.yaml.
+
+platform.spire.enabled renders "true" only when agp.identity.enabled, agp.identity.spire.enabled
+and modules.governance.enabled are all true and .Values.topology is one of the fragment's
+SPIRE topologies. It fails the render (fail closed) when a fragment is unreadable, an image
+is not the exact deploy/images.lock pin, FakeIssuer is allowed anywhere but local, or
+agp.identity is on for staging/dedicated/hybrid-control/hybrid-dp without SPIRE there
+(topology contract).
+*/ -}}
+{{- define "platform.spire.fragment" -}}
+{{- $raw := .Files.Get "values-fragments/spire.yaml" -}}
+{{- if not $raw }}{{ fail "values-fragments/spire.yaml is missing" }}{{ end -}}
+{{- $doc := fromYaml $raw -}}
+{{- if hasKey $doc "Error" }}{{ fail "values-fragments/spire.yaml is not valid YAML" }}{{ end -}}
+{{- $spire := get (get (get $doc "agp" | default dict) "identity" | default dict) "spire" | default dict -}}
+{{- toYaml $spire -}}
+{{- end }}
+{{- define "platform.spire.enabled" -}}
+{{- $spire := include "platform.spire.fragment" . | fromYaml -}}
+{{- $identityRaw := .Files.Get "values-fragments/agp-identity.yaml" -}}
+{{- $identityOn := false -}}
+{{- if $identityRaw }}
+{{- $identityDoc := fromYaml $identityRaw -}}
+{{- $flag := get (get (get $identityDoc "agp" | default dict) "identity" | default dict) "enabled" -}}
+{{- if not (kindIs "bool" $flag) }}{{ fail "values-fragments/agp-identity.yaml: agp.identity.enabled must be a boolean" }}{{ end -}}
+{{- $identityOn = and $flag .Values.modules.governance.enabled -}}
+{{- end }}
+{{- $enabled := get $spire "enabled" -}}
+{{- if not (kindIs "bool" $enabled) }}{{ fail "values-fragments/spire.yaml: agp.identity.spire.enabled must be a boolean" }}{{ end -}}
+{{- if ne (toString (get $spire "version")) "1.15.3" }}{{ fail "pin policy: SPIRE version must be 1.15.3" }}{{ end -}}
+{{- if ne (toString (get $spire "serverImage")) "ghcr.io/spiffe/spire-server:1.15.3@sha256:4082f30d3e0ddc4000a171392c4ea174345ee44d161ee917c70b97b2ecfba141" }}{{ fail "pin policy: SPIRE server image is not the deploy/images.lock pin" }}{{ end -}}
+{{- if ne (toString (get $spire "agentImage")) "ghcr.io/spiffe/spire-agent:1.15.3@sha256:41b0dcd8b258a69db9e2768292a060766fb76fd866e4bc925849981ea1b825ff" }}{{ fail "pin policy: SPIRE agent image is not the deploy/images.lock pin" }}{{ end -}}
+{{- $fake := get (get $spire "fakeIssuer" | default dict) "topologies" | default list -}}
+{{- if ne (toJson $fake) "[\"local\"]" }}{{ fail "claim: FakeIssuer must be local-only" }}{{ end -}}
+{{- $topologies := get $spire "topologies" | default list -}}
+{{- if or (has "local" $topologies) (has "ci" $topologies) }}{{ fail "topology contract: SPIRE is not deployed to local/ci" }}{{ end -}}
+{{- $required := list "staging" "dedicated" "hybrid-control" "hybrid-dp" -}}
+{{- $here := and $enabled (has .Values.topology $topologies) -}}
+{{- if and $identityOn (has .Values.topology $required) (not $here) }}{{ fail (printf "topology contract: agp.identity is enabled on %s without SPIRE 1.15.3" .Values.topology) }}{{ end -}}
+{{- if and $identityOn $here }}true{{ end -}}
+{{- end }}
+{{- define "platform.spire.clusterName" -}}platform-{{ .Values.topology }}{{- end }}
+{{- /*
+platform.spire.controllerManager renders "true" when SPIRE
+renders and agp.identity.spire.controllerManager.enabled is true. It fails the render (fail closed)
+on any key other than enabled/image/className/entryIDPrefix/reconcileInterval (entryIDPrefixCleanup
+would delete every unprefixed SPIRE entry; watchClassless would adopt objects of any class), an
+image that is not the deploy/images.lock pin, a class or entry-ID prefix other than agent-guard, or
+a reconcileInterval that is not a Go duration. The controller then runs as a sidecar of the SPIRE
+server, sharing the admin socket directory (the socket never leaves the pod), with the webhook
+Service below and the RBAC/ValidatingWebhookConfiguration in spire-controller-manager-rbac.yaml.
+*/ -}}
+{{- define "platform.spire.controllerManager" -}}
+{{- if eq (include "platform.spire.enabled" .) "true" -}}
+{{- $spire := include "platform.spire.fragment" . | fromYaml -}}
+{{- $cm := get $spire "controllerManager" | default dict -}}
+{{- range $key, $_ := $cm }}
+{{- if has $key (list "entryIDPrefixCleanup" "watchClassless") }}{{ fail (printf "spire-controller-manager: %s is refused (it would act on SPIRE entries or objects agent-guard does not own)" $key) }}{{ end -}}
+{{- if not (has $key (list "enabled" "image" "className" "entryIDPrefix" "reconcileInterval")) }}{{ fail (printf "spire-controller-manager: unknown key agp.identity.spire.controllerManager.%s" $key) }}{{ end -}}
+{{- end }}
+{{- $on := get $cm "enabled" | default false -}}
+{{- if not (kindIs "bool" $on) }}{{ fail "values-fragments/spire.yaml: agp.identity.spire.controllerManager.enabled must be a boolean" }}{{ end -}}
+{{- if $on -}}
+{{- if ne (toString (get $cm "image")) "ghcr.io/spiffe/spire-controller-manager:0.7.0@sha256:d7b9e710f5428ea25daa35a07083fe517ed70c23df902d21c54a0f444455a84b" }}{{ fail "pin policy: spire-controller-manager image is not the deploy/images.lock pin" }}{{ end -}}
+{{- if ne (toString (get $cm "className")) "agent-guard" }}{{ fail "spire-controller-manager: className must be agent-guard" }}{{ end -}}
+{{- if ne (toString (get $cm "entryIDPrefix")) "agent-guard" }}{{ fail "spire-controller-manager: entryIDPrefix must be agent-guard" }}{{ end -}}
+{{- if not (regexMatch "^[1-9][0-9]*(s|m)$" (toString (get $cm "reconcileInterval" | default "10s"))) }}{{ fail "spire-controller-manager: reconcileInterval must be a Go duration in whole seconds or minutes (e.g. 10s)" }}{{ end -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end }}
+{{- if eq (include "platform.spire.enabled" .) "true" }}
+{{- $spire := include "platform.spire.fragment" . | fromYaml }}
+{{- $scm := eq (include "platform.spire.controllerManager" .) "true" }}
+{{- $scmCfg := get $spire "controllerManager" | default dict }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spire-server
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  # Written by the SPIRE k8sbundle notifier (trust bundle for agents); the chart never sets
+  # its data, so upgrades do not clobber the live bundle.
+  name: spire-bundle
+  labels:
+    app.kubernetes.io/name: spire-bundle
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spire-server
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  server.conf: |
+    server {
+      bind_address = "0.0.0.0"
+      bind_port = "8081"
+      socket_path = "/tmp/spire-server/private/api.sock"
+      trust_domain = {{ get $spire "trustDomain" | quote }}
+      data_dir = "/run/spire/data"
+      log_level = "INFO"
+      ca_key_type = "ec-p256"
+      ca_ttl = {{ get $spire "caTTL" | quote }}
+      default_x509_svid_ttl = {{ get $spire "x509SvidTTL" | quote }}
+      default_jwt_svid_ttl = {{ get $spire "jwtSvidTTL" | quote }}
+      jwt_issuer = {{ get $spire "jwtIssuer" | quote }}
+    }
+    plugins {
+      DataStore "sql" {
+        plugin_data {
+          database_type = "sqlite3"
+          connection_string = "/run/spire/data/datastore.sqlite3"
+        }
+      }
+      NodeAttestor "k8s_psat" {
+        plugin_data {
+          clusters = {
+            {{ include "platform.spire.clusterName" . | quote }} = {
+              service_account_allow_list = [{{ printf "%s:spire-agent" .Release.Namespace | quote }}]
+            }
+          }
+        }
+      }
+      KeyManager "disk" {
+        plugin_data {
+          keys_path = "/run/spire/data/keys.json"
+        }
+      }
+      Notifier "k8sbundle" {
+        plugin_data {
+          namespace = {{ .Release.Namespace | quote }}
+          config_map = "spire-bundle"
+        }
+      }
+    }
+    health_checks {
+      listener_enabled = true
+      bind_address = "0.0.0.0"
+      bind_port = "8080"
+      live_path = "/live"
+      ready_path = "/ready"
+    }
+{{- if $scm }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  # spire-controller-manager v0.7.0 ControllerManagerConfig. It acts only on
+  # ClusterSPIFFEIDs of class agent-guard, prefixes entry IDs agent-guard.<id> and ignores every
+  # SPIRE entry without that prefix (entryIDPrefixCleanup is never set, so entries it did not
+  # create are never deleted). ignoreNamespaces are anchored regexes; the release namespace,
+  # where tool-gw and worker-temporal run, is never ignored.
+  name: spire-controller-manager
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  controller-manager-config.yaml: |
+    apiVersion: spire.spiffe.io/v1alpha1
+    kind: ControllerManagerConfig
+    metrics:
+      bindAddress: "127.0.0.1:8082"
+    health:
+      healthProbeBindAddress: "0.0.0.0:8083"
+    webhook:
+      port: 9443
+    clusterName: {{ include "platform.spire.clusterName" . | quote }}
+    trustDomain: {{ get $spire "trustDomain" | quote }}
+    ignoreNamespaces:
+      - "^kube-system$"
+      - "^kube-public$"
+    validatingWebhookConfigurationName: "agent-guard-spire-controller-manager-webhook"
+    className: "agent-guard"
+    watchClassless: false
+    entryIDPrefix: "agent-guard"
+    spireServerSocketPath: "/tmp/spire-server/private/api.sock"
+    {{- /* v0.7.0 decodes gcInterval as a time.Duration: an integer number of nanoseconds. */}}
+    {{- $interval := toString (get $scmCfg "reconcileInterval" | default "10s") }}
+    {{- $seconds := ternary (mul (atoi (trimSuffix "m" $interval)) 60) (atoi (trimSuffix "s" $interval)) (hasSuffix "m" $interval) }}
+    gcInterval: {{ mul $seconds 1000000000 }}
+    reconcile:
+      clusterSPIFFEIDs: true
+      clusterFederatedTrustDomains: false
+      clusterStaticEntries: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # The ClusterSPIFFEID validating webhook (the controller mints its serving SVID and patches the
+  # ValidatingWebhookConfiguration's caBundle itself).
+  name: spire-controller-manager-webhook
+  labels:
+    app.kubernetes.io/name: spire-controller-manager
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: spire-server
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+      protocol: TCP
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spire-server-bundle
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["spire-bundle"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spire-server-bundle
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spire-server-bundle
+subjects:
+  - kind: ServiceAccount
+    name: spire-server
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  # k8s_psat node attestation: TokenReview of agent projected tokens and pod/node lookups.
+  name: {{ printf "%s-spire-server" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods", "nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-spire-server" .Release.Name }}
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ printf "%s-spire-server" .Release.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: spire-server
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spire-server
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: spire-server
+  ports:
+    - name: grpc
+      port: 8081
+      targetPort: grpc
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spire-server
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spire-server
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: spire-agent
+      ports:
+        - port: 8081
+          protocol: TCP
+    {{- if $scm }}
+    {{- $webhookCIDRs := include "platform.spire.agentEntriesAPICIDRs" . | fromJsonArray }}
+    {{- if $webhookCIDRs }}
+    # the API server calls the ClusterSPIFFEID admission webhook; only the
+    # operator-declared API server CIDRs (temporal.worker.spireEntries.apiServerCIDRs) may reach
+    # 9443. Without them no rule renders and webhook calls fail closed.
+    - from:
+        {{- range $webhookCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 9443
+          protocol: TCP
+    {{- end }}
+    {{- end }}
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    {{- $apiCIDRs := include "platform.spire.agentEntriesAPICIDRs" . | fromJsonArray }}
+    {{- if $apiCIDRs }}
+    # the server's own k8s_psat node attestation (TokenReview), pod/node lookups and the
+    # k8sbundle notifier need the Kubernetes API server whether or not the controller manager
+    # renders, so this rule renders whenever the operator declares
+    # temporal.worker.spireEntries.apiServerCIDRs (the controller manager shares it).
+    # Without them no rule renders and the server fails closed. Its datastore is in-pod, so
+    # nothing else is reachable.
+    - to:
+        {{- range $apiCIDRs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+  labels:
+    app.kubernetes.io/name: spire-server
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: spire-server
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spire-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spire-server
+        app.kubernetes.io/component: workload-identity
+        {{- include "platform.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "platform.spire.fragment" . | sha256sum }}
+    spec:
+      serviceAccountName: spire-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: spire-server
+          image: {{ get $spire "serverImage" | quote }}
+          args: ["-config", "/run/spire/config/server.conf"]
+          ports:
+            - name: grpc
+              containerPort: 8081
+            - name: health
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /run/spire/config
+              readOnly: true
+            - name: data
+              mountPath: /run/spire/data
+            - name: server-socket
+              mountPath: /tmp/spire-server
+        {{- if $scm }}
+        - name: spire-controller-manager
+          image: {{ get $scmCfg "image" | quote }}
+          args: ["--config", "/run/spire-controller-manager/controller-manager-config.yaml"]
+          env:
+            # The webhook keeps its serving key pair in a temp dir; the root filesystem is read-only.
+            - name: TMPDIR
+              value: /run/spire-controller-manager-tmp
+          ports:
+            - name: webhook
+              containerPort: 9443
+            - name: scm-health
+              containerPort: 8083
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: scm-health
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: scm-health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: spire-controller-manager-config
+              mountPath: /run/spire-controller-manager
+              readOnly: true
+            - name: spire-controller-manager-tmp
+              mountPath: /run/spire-controller-manager-tmp
+            - name: server-socket
+              mountPath: /tmp/spire-server
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: spire-server
+        - name: server-socket
+          emptyDir: {}
+        {{- if $scm }}
+        - name: spire-controller-manager-config
+          configMap:
+            name: spire-controller-manager
+        - name: spire-controller-manager-tmp
+          emptyDir: {}
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+{{- end }}

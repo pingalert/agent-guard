@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.hybrid.dataplane.retired.json",
+  "title": "agp.hybrid.dataplane.retired",
+  "description": "A hybrid data plane was retired.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.hybrid.dataplane.retired"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/hybrid-dataplane-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "dataplane_id",
+        "state",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "dataplane_id": {
+          "type": "string",
+          "description": "Data plane identifier."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777762",
+      "source": "urn:pingalert:agentguard:agp:hybrid",
+      "type": "agp.hybrid.dataplane.retired",
+      "subject": "dp-1",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/hybrid-dataplane-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "dataplane_id": "dp-1",
+        "state": "retired",
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ]
+}

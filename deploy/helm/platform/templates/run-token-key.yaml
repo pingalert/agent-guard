@@ -1,0 +1,54 @@
+{{- /*
+the run-token key. control-api signs a holder-bound run token (compact JWS,
+ES256) for every run an agent starts for itself with a dedicated ECDSA P-256 key, read from a read-only
+Secret mount named by CONTROL_API_RUN_TOKEN_KEY_FILE (one PEM "PRIVATE KEY" block, PKCS #8). control-api
+refuses a key that is also the kill snapshot key, the local issuer's key or a Policy Studio key; the
+verdict key is Ed25519 and cannot collide. The run-token public keyring (JSON {"keys":[{key_id,
+public_key, status: active|retired, not_after?}]}) is mounted beside it (CONTROL_API_RUN_TOKEN_KEYRING_FILE)
+and into the platform tool-gw (TOOLGW_RUN_TOKEN_KEYRING_FILE), which verifies tokens with the public keys
+only and can never issue one; its Secret must not be the key Secret, so tool-gw's pod never names the
+signing key. control-api refuses to boot unless its key is an active key of the keyring. Both read the
+keyring at boot only. Rotation, in order: add the new key as active and roll tool-gw, then control-api's
+keyring; move control-api to the new key; mark the old one retired at once; remove it no earlier than
+CONTROL_API_RUN_LEASE plus 30 s after the move, then roll tool-gw. A compromised key is removed from the
+keyring and tool-gw rolled at once (not_after bounds only an honest signer). The keyring holds public
+keys only, but it decides which tokens verify, so it needs the key Secret's access control. KMS custody
+is.
+
+platform.runToken renders {secretName, key, keyringSecret, keyringKey, require} for
+templates/control-api.yaml and templates/tool-gw.yaml, or nothing:
+  - runToken.existingSecret set: the operator's key Secret (item runToken.secretKey, default
+    private-key.pem), with runToken.publicKeyringSecret (item runToken.publicKeyringKey, default
+    keyring.json) required beside it. control-api also gets CONTROL_API_RUN_TOKEN_TRUST_DOMAIN, the
+    SPIRE trust domain, and the render fails where SPIRE is off. runToken.require (a boolean) renders
+    TOOLGW_REQUIRE_RUN_TOKEN: tool-gw then refuses an agent call without a run token. It stays false
+    until every agent client sends a token and the HITL resume carries one (Open Points O3 (c)):
+    a resumed call carries none and would be refused.
+  - unset: no run tokens; runToken.publicKeyringSecret, or runToken.require true, without it fails
+    the render. The chart never generates, defaults or renders a key.
+*/ -}}
+{{- define "platform.runToken" -}}
+{{- $rt := get (.Values | toYaml | fromYaml) "runToken" | default dict -}}
+{{- $existing := toString ($rt.existingSecret | default "") -}}
+{{- $item := toString ($rt.secretKey | default "private-key.pem") -}}
+{{- $ring := toString ($rt.publicKeyringSecret | default "") -}}
+{{- $ringItem := toString ($rt.publicKeyringKey | default "keyring.json") -}}
+{{- $require := false -}}
+{{- if hasKey $rt "require" }}{{ $require = get $rt "require" }}{{ end -}}
+{{- if not (kindIs "bool" $require) }}{{ fail "runToken.require must be a boolean" }}{{ end -}}
+{{- if and $existing (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $existing)) }}{{ fail "runToken.existingSecret must name a Secret (DNS subdomain)" }}{{ end -}}
+{{- if and $ring (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$" $ring)) }}{{ fail "runToken.publicKeyringSecret must name a Secret (DNS subdomain)" }}{{ end -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $item) }}{{ fail "runToken.secretKey must be a Secret item name" }}{{ end -}}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,253}$" $ringItem) }}{{ fail "runToken.publicKeyringKey must be a Secret item name" }}{{ end -}}
+{{- if and $existing (not $ring) }}{{ fail "runToken.publicKeyringSecret is required with runToken.existingSecret: control-api refuses to boot without the run-token public keyring (CONTROL_API_RUN_TOKEN_KEYRING_FILE)" }}{{ end -}}
+{{- if and $ring (not $existing) }}{{ fail "runToken.publicKeyringSecret requires runToken.existingSecret: control-api reads the keyring only with its run-token key (CONTROL_API_RUN_TOKEN_KEY_FILE)" }}{{ end -}}
+{{- if and $existing (eq $existing $ring) }}{{ fail "runToken.publicKeyringSecret must not be runToken.existingSecret: tool-gw must never reference the signing-key Secret" }}{{ end -}}
+{{- if and $require (not $existing) }}{{ fail "runToken.require needs runToken.existingSecret: tool-gw refuses TOOLGW_REQUIRE_RUN_TOKEN=true without the run-token keyring" }}{{ end -}}
+{{- if $existing }}
+secretName: {{ $existing | quote }}
+key: {{ $item | quote }}
+keyringSecret: {{ $ring | quote }}
+keyringKey: {{ $ringItem | quote }}
+require: {{ $require }}
+{{- end }}
+{{- end }}

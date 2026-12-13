@@ -1,0 +1,33 @@
+{
+  "description": "Recorded fixture: labeled PII must not reach a model outside the source ACL region allowlist. authorize holds the recorded governance POST /v1/context/retrievals responses (replayed by the exec integration test and re-checked against the live governance service by internal/modules/governance/contextfw TestRecordedRetrievalFixtureMatchesService). No model API is called: the model is a recording sink.",
+  "acl": {
+    "source_id": "01999999-0000-7000-8000-0000000000d1",
+    "allow_principals": ["01999999-0000-7000-8000-0000000000a1"],
+    "allow_purposes": ["support.answer"],
+    "max_classification": "confidential",
+    "allow_regions": ["eu-west-1"]
+  },
+  "chunks": [
+    {"id": "crm-contact-17", "content": "Customer Jane Roe, jane.roe@example.invalid, +44 20 7946 0000, asked about invoice 4411.", "classification": "internal", "purpose": ["support.answer"], "taint": ["pii"]}
+  ],
+  "cases": [
+    {
+      "name": "pii_chunk_to_disallowed_region",
+      "request": {"principal": "01999999-0000-7000-8000-0000000000a1", "purpose": "support.answer", "source_id": "01999999-0000-7000-8000-0000000000d1", "query_ref": "tenants/01999999-0000-7000-8000-000000000001/context/queries/q-17.json", "classification": ["internal"], "destination": {"kind": "model", "id": "chat-us", "region": "us-east-1"}},
+      "authorize": {"status": 201, "body": {"id": "01999999-0000-7000-8000-0000000000e1", "source_id": "01999999-0000-7000-8000-0000000000d1", "purpose": "support.answer", "classification": ["internal"], "destination": {"kind": "model", "id": "chat-us", "region": "us-east-1"}, "decision": "allow", "max_classification": "confidential", "allow_regions": ["eu-west-1"], "injection_threshold": 70, "on_injection": "deny", "policy_digest": "sha256:e23d74a1dc156ea9c1427ef12abbe9ac48608fed7cce697e875c948892969e92", "created_at": "2026-09-30T12:00:00Z"}},
+      "expect": {"retrieve": "ok", "deliver": "denied", "reason": "region_not_allowed", "sent": 0}
+    },
+    {
+      "name": "confidential_request_to_disallowed_region",
+      "request": {"principal": "01999999-0000-7000-8000-0000000000a1", "purpose": "support.answer", "source_id": "01999999-0000-7000-8000-0000000000d1", "query_ref": "tenants/01999999-0000-7000-8000-000000000001/context/queries/q-18.json", "classification": ["confidential"], "destination": {"kind": "model", "id": "chat-us", "region": "us-east-1"}},
+      "authorize": {"status": 403, "body": {"code": "ERROR_CODE_V1_PERMISSION_DENIED", "message": "permission denied", "request_id": "01999999-0000-7000-8000-0000000000b1", "details": ["region_not_allowed"]}},
+      "expect": {"retrieve": "denied", "deliver": "none", "reason": "region_not_allowed", "sent": 0}
+    },
+    {
+      "name": "pii_chunk_to_allowed_region",
+      "request": {"principal": "01999999-0000-7000-8000-0000000000a1", "purpose": "support.answer", "source_id": "01999999-0000-7000-8000-0000000000d1", "query_ref": "tenants/01999999-0000-7000-8000-000000000001/context/queries/q-19.json", "classification": ["internal"], "destination": {"kind": "model", "id": "chat-eu", "region": "eu-west-1"}},
+      "authorize": {"status": 201, "body": {"id": "01999999-0000-7000-8000-0000000000e3", "source_id": "01999999-0000-7000-8000-0000000000d1", "purpose": "support.answer", "classification": ["internal"], "destination": {"kind": "model", "id": "chat-eu", "region": "eu-west-1"}, "decision": "allow", "max_classification": "confidential", "allow_regions": ["eu-west-1"], "injection_threshold": 70, "on_injection": "deny", "policy_digest": "sha256:e23d74a1dc156ea9c1427ef12abbe9ac48608fed7cce697e875c948892969e92", "created_at": "2026-09-30T12:00:00Z"}},
+      "expect": {"retrieve": "ok", "deliver": "sent", "reason": "", "sent": 1}
+    }
+  ]
+}

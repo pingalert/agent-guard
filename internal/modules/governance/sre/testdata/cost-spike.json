@@ -1,0 +1,37 @@
+[
+  {
+    "agent_run_id": "01999999-0000-7000-8000-000000002001",
+    "loop_count": 0,
+    "cost_micros": 2999,
+    "prior_window_cost_micros": 1000,
+    "window_s": 60
+  },
+  {
+    "agent_run_id": "01999999-0000-7000-8000-000000002002",
+    "loop_count": 0,
+    "cost_micros": 3000,
+    "prior_window_cost_micros": 1000,
+    "window_s": 60
+  },
+  {
+    "agent_run_id": "01999999-0000-7000-8000-000000002003",
+    "loop_count": 0,
+    "cost_micros": 45000000,
+    "prior_window_cost_micros": 5000000,
+    "window_s": 300
+  },
+  {
+    "agent_run_id": "01999999-0000-7000-8000-000000002004",
+    "loop_count": 0,
+    "cost_micros": 0,
+    "prior_window_cost_micros": 0,
+    "window_s": 60
+  },
+  {
+    "agent_run_id": "01999999-0000-7000-8000-000000002005",
+    "loop_count": 0,
+    "cost_micros": 1,
+    "prior_window_cost_micros": 0,
+    "window_s": 60
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "description": "Named failure fixture: ERROR_CODE_V1_NOT_FOUND renamed to ERROR_CODE_V1_ABSENT with the same version '1.0.0' as the frozen catalog. The content hash no longer matches the pinned freeze hash for 1.0.0 in ci/contracts/spectral-rules.yaml, so lint must fail: a breaking catalog change without a deliberate version bump.",
+  "errors": [
+    {"code": "ERROR_CODE_V1_INVALID_ARGUMENT", "http_status": 400, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_UNAUTHENTICATED", "http_status": 401, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_PERMISSION_DENIED", "http_status": 403, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_ABSENT", "http_status": 404, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_ALREADY_EXISTS", "http_status": 409, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_FAILED_PRECONDITION", "http_status": 412, "retryable": false, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_RESOURCE_EXHAUSTED", "http_status": 429, "retryable": true, "fields": ["code", "message", "request_id"]},
+    {"code": "ERROR_CODE_V1_UNAVAILABLE", "http_status": 503, "retryable": true, "fields": ["code", "message", "request_id"]}
+  ]
+}

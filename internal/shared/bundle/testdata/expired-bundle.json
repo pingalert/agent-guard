@@ -1,0 +1,7 @@
+{
+  "description": "PolicyBundleV1 manifest whose signature is a valid cosign v3.1.3 signature, but whose window ended 2026-02-01T00:00:00Z: signature verification passes and Fresh must report it stale (now >= expires_at).",
+  "provenance": "Produced once with cosign v3.1.3: `COSIGN_PASSWORD= cosign generate-key-pair --output-key-prefix fixture` (throwaway key; the private key was never committed and is discarded), then `cosign sign-blob --key fixture.key --tlog-upload=false --use-signing-config=false --new-bundle-format=false --output-signature <m>.sig <m> -y`.",
+  "manifest": "{\"tenant_id\":\"01928f4e-2b3c-7d4e-8f5a-6b7c8d9e0f1a\",\"bundle_id\":\"01928f4e-2b3c-7d4e-9f5a-6b7c8d9e0f2b\",\"version\":3,\"digest\":\"sha256:1c986a39280dad9789970e0591a5f98bdef1586f30a8a87ef40f8e7fe42d1d34\",\"not_before\":\"2026-01-01T00:00:00Z\",\"expires_at\":\"2026-02-01T00:00:00Z\",\"entitlements\":[\"agp.hybrid\",\"agp.tools\"],\"policy_paths\":[\"governance/tools.rego\",\"governance/data.json\"]}",
+  "signature": "MEQCIGOW5P+Iqg0l5zDTQkDBHcD5RLu2u962jUdSXgK454jPAiAv/kAtbPlm79dqpzjKLqy1Ctj+GeTHP1Ur4X2zhbk+Og==",
+  "public_key": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2VE/uGbQ7YDFwQ3EtBTaZJ1HTllR\nZZzYUA+I2UrnE62DH0OWX6BnPfNDUdZSU4kDy4yPaJ22Inufp1BQ6idRtQ==\n-----END PUBLIC KEY-----\n"
+}

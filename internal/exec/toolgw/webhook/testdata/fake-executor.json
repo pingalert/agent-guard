@@ -1,0 +1,29 @@
+{
+  "schema": "ent-harness/toolgw/webhook/fake-executor/v1",
+  "note": "Local fake customer executor: an httptest TLS server on loopback, no network and no real customer endpoint. Signing keys are generated at test time; the executor URL is the test server's own URL, resolved through the SecretProvider.",
+  "tenant_id": "01999999-0000-7000-8000-000000000001",
+  "principal_id": "01999999-0000-7000-8000-0000000000aa",
+  "tool": {
+    "name": "dataset.read",
+    "description": "fake executor read tool",
+    "json_schema": {"type": "object", "required": ["dataset"], "properties": {"dataset": {"type": "string", "minLength": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": false},
+    "base_risk": "low",
+    "reversibility": "reversible",
+    "environments": ["staging"]
+  },
+  "denied_tool": {
+    "name": "dataset.write",
+    "description": "fake executor write tool (policy require_approval: denied before side effect)",
+    "json_schema": {"type": "object", "required": ["dataset"], "properties": {"dataset": {"type": "string"}, "rows": {"type": "array"}}, "additionalProperties": false},
+    "base_risk": "medium",
+    "reversibility": "compensable",
+    "environments": ["staging"]
+  },
+  "arguments": {"dataset": "support-tickets", "limit": 3},
+  "environment": "staging",
+  "replay_window_seconds": 300,
+  "response": {
+    "status": 200,
+    "body": {"tickets": [{"id": "T-1001", "subject": "printer offline"}, {"id": "T-1002", "subject": "vpn reset"}], "count": 2}
+  }
+}

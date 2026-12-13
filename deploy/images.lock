@@ -1,0 +1,25 @@
+# Exact multi-platform references from docs/toolchain_versions.md; gVisor is owned by T02.
+# Application release digests are not invented here. Promotion records digest, SBOM, and signature evidence; staging admission enforcement belongs to.
+# Supply-chain CLIs remain Syft 1.52.0, Cosign 3.1.3, Trivy 0.74.0, and Hadolint 2.15.1.
+Go builder docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+Node.js docker.io/library/node:24.21.0@sha256:64af3819f9275802414d7cdc38c27e9d82bd564dec4d4da87d008255d36c63b4
+kind node image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+PostgreSQL docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+Valkey docker.io/valkey/valkey:9.1.2@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d
+Temporal Server docker.io/temporalio/server:1.32.0@sha256:c3e752127759616bb1615e0f9ba0e21635aeb5fdeb922de4f371c350955f46ae
+Open Policy Agent docker.io/openpolicyagent/opa:1.20.2@sha256:7b15f9d96345dfa639322ad97f65a0b38260f95efcdd7f5c24e284228708f06c
+OTel Collector Contrib docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+OIDC mock ghcr.io/navikt/mock-oauth2-server:6.0.2@sha256:b538810afd589d42fbfb856c588c2065eaeed1dc528d6c532972048e67fc2aff
+ClamAV malware scanner docker.io/clamav/clamav:1.5.4@sha256:9cb27d7660bdf66e9878c832cb433dd8aa152cfbe16f3c2c0084c80b04ae22b4
+Kyverno controller reg.kyverno.io/kyverno/kyverno:v1.19.1@sha256:b31d8511ae5fd6010e2a01ea72ebae08eb82fa51d91af14a1d9fe989949b4edb
+Envoy docker.io/envoyproxy/envoy:v1.39.1@sha256:57e14a549d7bd43c8d3f6d03e8cfa653e037d4b38e133acd9b54f38c524401b4
+SPIRE server ghcr.io/spiffe/spire-server:1.15.3@sha256:4082f30d3e0ddc4000a171392c4ea174345ee44d161ee917c70b97b2ecfba141
+SPIRE agent ghcr.io/spiffe/spire-agent:1.15.3@sha256:41b0dcd8b258a69db9e2768292a060766fb76fd866e4bc925849981ea1b825ff
+SPIRE controller manager ghcr.io/spiffe/spire-controller-manager:0.7.0@sha256:d7b9e710f5428ea25daa35a07083fe517ed70c23df902d21c54a0f444455a84b
+Distroless static runtime gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3
+Apache Kafka docker.io/apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+ClickHouse docker.io/clickhouse/clickhouse-server:26.8.18.2@sha256:d97c9867f770fab06113bfe82f2cd17dcc9535f0773972469a2464b4fefc6a48
+Python runtime docker.io/library/python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
+# gvisor-pin source_kind=official_release_artifact release=release-20260914.0 source_commit=95eb5d5930b0e7736826cc2cb949ba9d2c4d5d29 publisher_checksum_sha256=9f3ea43fd4a01f67fc21ddab1d312b5c94a275fdf219957b1f461a51b1d22cd0
+# gvisor-pin platform=linux/amd64 filename=gvisor-x86_64.tar.bz2 byte_size=166025232 checksum=94a1b9716797efcb0b348fc3283ddaa1ee5c7898b61eeccb08ee9ac7dc903c15 download_url=https://github.com/google/gvisor/releases/download/release-20260914.0/gvisor-x86_64.tar.bz2
+# gvisor-pin platform=linux/arm64 filename=gvisor-aarch64.tar.bz2 byte_size=153173269 checksum=218cef646c1c04a62d9acb988127e6da7c4f9e5aaefeef6929893df7a349ecb9 download_url=https://github.com/google/gvisor/releases/download/release-20260914.0/gvisor-aarch64.tar.bz2

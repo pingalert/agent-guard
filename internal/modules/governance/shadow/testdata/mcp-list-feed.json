@@ -1,0 +1,20 @@
+{
+  "description": "Recorded MCP server list feed (observe-only). Listed tools are counted, never called; a server URL carrying credentials is quarantined.",
+  "connector": {"id": "01999999-0000-7000-8000-00000000c003", "kind": "mcp_list", "endpoint": "https://inventory.example.invalid/v1/inventory/mcp-list", "auth_ref": "shadow/mcp-list-feed", "observe_only": true},
+  "feed": {
+    "feed_version": "1",
+    "kind": "mcp_list",
+    "source_feed": "mcp-server-list",
+    "items": [
+      {"server_id": "mcp-github-internal", "name": "github-internal", "url": "https://mcp.internal.example/github", "tools": ["search_issues", "get_file"]},
+      {"server_id": "mcp-jira", "name": "jira", "url": "https://mcp.internal.example/jira", "tools": ["list_tickets"]},
+      {"server_id": "mcp-leaky", "name": "leaky", "url": "https://user:pw@mcp.internal.example/x", "tools": []},
+      "not-an-object"
+    ]
+  },
+  "expect": {
+    "discovered": ["mcp-github-internal", "mcp-jira"],
+    "names": ["github-internal", "jira"],
+    "quarantined": {"credential_like_content": 1, "invalid_field": 1}
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.tenant.suspended.json",
+  "title": "platform.tenant.suspended",
+  "description": "A tenant was suspended. Emitted in the same transaction as the audit row.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.tenant.suspended"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "from",
+        "to",
+        "revision"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "State before the change."
+        },
+        "to": {
+          "type": "string",
+          "description": "State after the change."
+        },
+        "revision": {
+          "type": "string",
+          "description": "Revision counter after the change, as decimal text."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777712",
+      "source": "urn:pingalert:agentguard:tenancy:lifecycle",
+      "type": "platform.tenant.suspended",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "from": "active",
+        "to": "suspended",
+        "revision": "2"
+      }
+    }
+  ]
+}

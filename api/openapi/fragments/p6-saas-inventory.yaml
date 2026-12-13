@@ -1,0 +1,60 @@
+# agp.shadow.saas_inventory observe-only SaaS-agent inventory adapters.
+# Composed into api/openapi/platform-v1.yaml by scripts/openapi/compose_p6_platform_v1.py
+# (owned by; globbed as p6-*.yaml). Inline block-style schemas only:
+# components.schemas holds proto-backed schemas exclusively. The adapter pulls an
+# authenticated HTTPS InventoryFeedV1 (GET only, egress allow-listed, no redirects) through
+# the agp.shadow connector sync route; discovered rows can never QUALIFY and nothing here
+# executes a vendor tool. With agp.shadow or agp.shadow.saas_inventory off every path is an
+# indistinguishable 404.
+paths:
+  /v1/shadow/saas-inventory/adapters:
+    get:
+      operationId: getShadowSaasInventoryAdapters
+      security:
+        - sessionCookie: []
+      summary: List the tenant's observe-only SaaS-agent inventory adapters (agp.shadow.saas_inventory; agent.manage). Credentials are never returned, only auth_ref; sync runs through POST /v1/shadow/connectors/{id}/sync
+      responses:
+        '200':
+          description: SaaSInventoryAdapterV1 specs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, endpoint, auth_ref, observe_only]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        endpoint:
+                          type: string
+                          format: uri
+                          pattern: '^https://'
+                          description: Vendor inventory feed endpoint; must pass the operator egress allow-list
+                        auth_ref:
+                          type: string
+                          description: SecretProvider reference for the bearer credential; the credential itself is never exposed
+                        observe_only:
+                          type: boolean
+                          enum: [true]
+        '400':
+          description: Query string or body present
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}
+        '401':
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.shadow or agp.shadow.saas_inventory off, or any other method or path (indistinguishable)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorV1'}

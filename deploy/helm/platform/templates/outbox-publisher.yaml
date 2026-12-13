@@ -1,0 +1,55 @@
+{{- if .Values.outboxPublisher.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: outbox-publisher
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: outbox-publisher
+  template:
+    metadata:
+      labels:
+        app: outbox-publisher
+    spec:
+      containers:
+        - name: publisher
+          image: {{ required "outboxPublisher.image required" .Values.outboxPublisher.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: OUTBOX_ENABLED
+              value: "true"
+            - name: OUTBOX_TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "outboxPublisher.secretName required" .Values.outboxPublisher.secretName | quote }}
+                  key: tenant-id
+            - name: OUTBOX_SINK_URL
+              value: {{ required "outboxPublisher.sinkURL required" .Values.outboxPublisher.sinkURL | quote }}
+            - name: OUTBOX_SINK_ALLOWED_HOST
+              value: {{ required "outboxPublisher.sinkAllowedHost required" .Values.outboxPublisher.sinkAllowedHost | quote }}
+            - name: OUTBOX_SECRET_DIR
+              value: /var/run/secrets/outbox
+          volumeMounts:
+            - name: publisher-secrets
+              mountPath: /var/run/secrets/outbox
+              readOnly: true
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: publisher-secrets
+          secret:
+            secretName: {{ required "outboxPublisher.secretName required" .Values.outboxPublisher.secretName | quote }}
+            items:
+              - key: database-url
+                path: database-url
+              - key: sink-token
+                path: sink-token
+{{- end }}

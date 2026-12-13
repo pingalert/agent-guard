@@ -1,0 +1,36 @@
+# Fragment owned by (attach SDK v0). Not merged into
+# deploy/helm/platform/values.yaml or any values-*.yaml by this change:
+# helm compose (scripts/helm/compose_p3_values.py) is owned by
+# and must not be invoked here. values.schema.json is closed; this fragment
+# does not add a schema key and does not enable a new pack.
+#
+# sdks/python (agp_attach) and sdks/typescript (@agp/attach) are client
+# libraries that run inside an attached agent's own process, not a workload
+# this chart deploys. They are entitled by the SAME agp.tools pack gate the
+# Tool Gateway already enforces (deploy/helm/platform/values-fragments/agp-tools.yaml,
+# owned by): when agp.tools is off, POST /v1/tool-gateway/invoke
+# is an indistinguishable 404 and both SDKs fail closed on that response
+# (agp_attach.client.ErrorV1 / @agp/attach ErrorV1), exactly like any other
+# caller. No chart value toggles the SDKs themselves.
+#
+# Documented for operators wiring an attached agent's runtime environment
+# (never a chart value -- these are read by the AGENT PROCESS, not by any
+# pod this chart renders):
+#   AGP_ATTACH_TOOL_GATEWAY_URL    Tool Gateway base URL the SDK wraps
+#                                  (POST {url}/v1/tool-gateway/invoke)
+#   AGP_ATTACH_MODEL_GATEWAY_URL   Model Gateway base URL the SDK wraps
+#                                  (POST {url}/api/v1/model-gateway/completions)
+# Per environment (local/staging), these point at the same Tool/Model
+# Gateway Service the chart's own agp.tools-gated Deployment exposes; no
+# additional Service, route, or workload is introduced by this fragment.
+#
+# Required OTel attributes (never renamed; verbatim copy of
+# internal/exec/toolgw/observe.RequiredAttributes, cross-checked by
+# sdks/python/tests/test_recorded_server.py and
+# sdks/typescript/tests/recorded-server.test.ts so the three can never
+# silently drift): platform.tenant.id, platform.principal.id,
+# platform.pack.id, platform.agent.id, platform.agent_version.id,
+# platform.agent_run.id, platform.purpose, platform.capability,
+# platform.environment.
+sdkAttach:
+  enabled: false # documentation marker only; not read by any template

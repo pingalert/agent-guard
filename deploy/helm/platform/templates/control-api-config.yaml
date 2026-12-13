@@ -1,0 +1,83 @@
+{{- /*
+the files control-api reads, rendered for every topology but airgap.
+- control-api-policies: the two governance policies loadPolicies reads (cmd/control-api/mount_shared.go),
+  byte-for-byte copies of policies/ under files/policies/ (.Files.Get cannot read outside the
+  chart; scripts/helm/control_api_demo_render_test.py pins the copies);
+- control-api-entitlements: files/demo-entitlements.json (composedPackIDs plus agp.sre,
+  cmd/control-api/demo_files_test.go pins it), only with controlApi.entitlements all-packs;
+- control-api-runtime-script: files/runtime-demo-script.json (script.ParseFixture format), only
+  with controlApi.runtime script;
+- control-api-model-gateway: files/model-gateway-demo.json (control-api-model-gateway.v1), only
+  when the gateway file renders (controlApi.modelGateway.file demo and an https object store);
+- local only (localCredentials.enabled with OIDC rendered): the generated OIDC client Secret
+  idp.secretName (key client-secret), random at install and kept across upgrades. The local OIDC
+  mock accepts any client secret.
+*/ -}}
+{{- if ne .Values.topology "airgap" }}
+{{- $ca := .Values.controlApi }}
+{{- $caGateway := $ca.modelGateway | default dict }}
+{{- $objectsOn := hasPrefix "https://" (toString .Values.objectStore.endpoint) }}
+{{- $idp := .Values.idp | default dict }}
+{{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-api-policies
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  {{- range $key := list "governance.risk_map.rego" "governance.maker_checker.rego" }}
+  {{ $key }}: {{ $.Files.Get (printf "files/policies/%s.rego" (replace "." "/" (trimSuffix ".rego" $key))) | toJson }}
+  {{- end }}
+{{- if eq (toString $ca.entitlements) "all-packs" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-api-entitlements
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  entitlements.json: {{ .Files.Get "files/demo-entitlements.json" | toJson }}
+{{- end }}
+{{- if eq (toString $ca.runtime) "script" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-api-runtime-script
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  script.json: {{ .Files.Get "files/runtime-demo-script.json" | toJson }}
+{{- end }}
+{{- if and (eq (toString $caGateway.file) "demo") $objectsOn }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-api-model-gateway
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  gateway.json: {{ .Files.Get "files/model-gateway-demo.json" | toJson }}
+{{- end }}
+{{- if and .Values.localCredentials.enabled $oidcOn }}
+{{- $secretName := required "idp.secretName required" $idp.secretName }}
+{{- $clientSecret := randAlphaNum 32 }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $secretName }}
+{{- if $existing }}{{- if $existing.data }}{{- if hasKey $existing.data "client-secret" }}
+{{- $clientSecret = index $existing.data "client-secret" | b64dec }}
+{{- end }}{{- end }}{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  annotations:
+    platform.agentguard.pingalert.io/generated: local-only
+type: Opaque
+data:
+  client-secret: {{ $clientSecret | b64enc | quote }}
+{{- end }}
+{{- end }}

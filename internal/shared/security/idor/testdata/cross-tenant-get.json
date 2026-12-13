@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "description": "Automated IDOR suite. Target: the P0 tenant-scoped resource GET /v1/tenants/{id} (tenancy.NewHandler over the RLS PostgresStore), reached over real HTTP with a bearer credential that the harness maps to the authenticated tenant context. A foreign-tenant resource must return 404 ErrorV1{code=ERROR_CODE_V1_NOT_FOUND} indistinguishable from an absent resource for the same caller (status, code, message, headers, body length, body modulo the per-request request_id) and must never return 403.",
+  "target": {"method": "GET", "path_template": "/v1/tenants/{id}"},
+  "tenants": {
+    "actor": {"id": "01999999-0000-7000-8000-0000000000c1", "organization_id": "01999999-0000-7000-8000-0000000000d1", "slug": "idor-actor-slug"},
+    "foreign": {"id": "01999999-0000-7000-8000-0000000000c2", "organization_id": "01999999-0000-7000-8000-0000000000d2", "slug": "idor-foreign-slug"}
+  },
+  "absent_id": "01999999-0000-7000-8000-0000000000cf",
+  "not_found_code": "ERROR_CODE_V1_NOT_FOUND",
+  "not_found_message": "not found",
+  "forbidden_statuses": [403],
+  "cases": [
+    {"name": "own-resource", "caller": "actor", "resource": "actor", "want_status": 200},
+    {"name": "foreign-resource", "caller": "actor", "resource": "foreign", "want_status": 404, "indistinguishable_from": "absent"},
+    {"name": "foreign-resource-uppercase-id", "caller": "actor", "resource": "foreign_upper", "want_status": 404, "indistinguishable_from": "absent"},
+    {"name": "foreign-resource-spoofed-tenant-hints", "caller": "actor", "resource": "foreign", "spoof_tenant_hints": true, "want_status": 404, "indistinguishable_from": "absent"},
+    {"name": "reverse-direction", "caller": "foreign", "resource": "actor", "want_status": 404, "indistinguishable_from": "absent"},
+    {"name": "absent-resource", "caller": "actor", "resource": "absent", "want_status": 404},
+    {"name": "unauthenticated-foreign", "caller": "none", "resource": "foreign", "want_status": 401},
+    {"name": "invalid-credential-foreign", "caller": "invalid", "resource": "foreign", "want_status": 401}
+  ]
+}

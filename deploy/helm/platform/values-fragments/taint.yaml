@@ -1,0 +1,24 @@
+# Fragment owned by (agp.context taint information-flow control). Not
+# merged into values.yaml: deploy/helm/platform/values.schema.json is closed and admits no
+# agp.* key, so wiring this fragment is recorded as blocked_by in this change's evidence;
+# this change does not run helm compose (the P5 helm compose owner is).
+#
+# agp.context.taint configures the IFC DestinationGuard of the context-fw workload
+# (internal/exec/contextfw.InstallDestinationGuard): the run taint lives in Valkey under
+# taint:run:{agent_run_id} (the platform Valkey, AUTH via the existing SecretProvider
+# secret) with a TTL equal to the run lease, and every delivery asks the governance
+# control plane (POST /v1/context/flow-decisions) for a recorded decision. It only takes
+# effect when agp.context.enabled is true (values-fragments/context-fw.yaml); with the
+# pack off no route, guard or workload exists. There is no "allow" fallback: with the
+# pack on and the guard not installed, the p5noop default denies every delivery. The
+# governance control migration (migrations/modules/governance/0009_taint_ifc) still runs
+# with the pack off, and retained flow decisions are never deleted.
+#
+# No template reads these keys yet and none of them can turn the guard off: they record
+# the runtime contract (store, key prefix, decision path) for the helm compose owner.
+agp:
+  context:
+    taint:
+      runTaintStore: valkey
+      runTaintKeyPrefix: "taint:run:"
+      decisionPath: /v1/context/flow-decisions

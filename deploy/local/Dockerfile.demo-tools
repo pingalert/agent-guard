@@ -1,0 +1,16 @@
+# the mock tools server of the local demo (Compose service demo-tools under the demo
+# profile): it answers the Tool Gateway webhook executor's signed callbacks with fixed outputs.
+# ./cmd/demo-tools imports the standard library only (scripts/local_compose.py
+# COPY_DIRS["demotools"]; scripts/test_local_compose.py checks it against go list -deps), so no
+# module is downloaded. Local demo only.
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/demo-tools ./cmd/demo-tools
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /demo-tools ./cmd/demo-tools
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /demo-tools /demo-tools
+USER 65532:65532
+EXPOSE 8444
+ENTRYPOINT ["/demo-tools"]

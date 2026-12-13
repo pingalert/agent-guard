@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package platform.v1;
+
+option go_package = "github.com/pingalert/agent-guard/gen/go/platform/v1;platformv1";
+
+import "google/protobuf/struct.proto";
+
+message PlatformCloudEventV1 {
+  string specversion = 1;
+  string id = 2;
+  string source = 3;
+  string type = 4;
+  string subject = 5;
+  string time = 6;
+  string datacontenttype = 7;
+  string dataschema = 8;
+  string tenantid = 9;
+  string idempotencykey = 10;
+  string traceparent = 11;
+  google.protobuf.Struct data = 12;
+}

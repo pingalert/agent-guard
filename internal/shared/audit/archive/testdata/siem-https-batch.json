@@ -1,0 +1,46 @@
+{
+  "format": "ent-harness/agent-trail-export/v1",
+  "export_id": "trx-519cb82b1fa81687d9082a54f9279570",
+  "idempotency_key": "golden-key",
+  "agent_id": "01999999-0000-7000-8000-00000000a0a1",
+  "from": "2026-08-29T00:00:00Z",
+  "to": "2026-09-28T00:00:00Z",
+  "retention_class": "agent_trail",
+  "event_count": 2,
+  "events": [
+    {
+      "sequence": 100,
+      "id": "01999999-0000-7000-8000-00000000e000",
+      "occurred_at": "2026-08-29T01:00:00.000000Z",
+      "action": "agent.run.start",
+      "resource": "agent_run",
+      "outcome": "success",
+      "request_id": "req-fixture",
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "previous_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "event_hash": "229fc7502ec6c3337174f39e937d3a93f50e41841ddd7112ba494605495e9bf4",
+      "hash_verified": true,
+      "payload_redacted": {
+        "step": "day-00-slot-0",
+        "summary": "redacted agent step"
+      }
+    },
+    {
+      "sequence": 103,
+      "id": "01999999-0000-7000-8000-00000000e001",
+      "occurred_at": "2026-08-29T11:00:00.000000Z",
+      "action": "tool.invoke",
+      "resource": "tool",
+      "outcome": "allowed",
+      "request_id": "req-fixture",
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "previous_hash": "229fc7502ec6c3337174f39e937d3a93f50e41841ddd7112ba494605495e9bf4",
+      "event_hash": "1546165a206a65fec6434a20305b42782d6c6f60e79b9beec78f67e52fc46d78",
+      "hash_verified": true,
+      "payload_redacted": {
+        "step": "day-00-slot-1",
+        "summary": "redacted agent step"
+      }
+    }
+  ]
+}

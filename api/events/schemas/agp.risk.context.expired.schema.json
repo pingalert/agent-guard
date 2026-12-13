@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.risk.context.expired.json",
+  "title": "agp.risk.context.expired",
+  "description": "A proposed risk context value expired.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.risk.context.expired"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/agp.risk.context.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "kind",
+        "value",
+        "base_revision",
+        "state",
+        "subject_sha256"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Kind of the subject."
+        },
+        "value": {
+          "type": "string",
+          "description": "Proposed value."
+        },
+        "base_revision": {
+          "type": "string",
+          "description": "Revision the proposal is based on."
+        },
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "subject_sha256": {
+          "type": "string",
+          "description": "Digest of the subject."
+        },
+        "tool_name": {
+          "type": "string",
+          "description": "Tool name (blast proposals)."
+        },
+        "tool_version": {
+          "type": "string",
+          "description": "Tool version, as decimal text."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777747",
+      "source": "urn:pingalert:agentguard:agp:risk-context",
+      "type": "agp.risk.context.expired",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/agp.risk.context.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "agp.risk.context:expire:018f7777-7777-7777-8777-777777777700",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "kind": "agent_risk",
+        "value": "50",
+        "base_revision": "0",
+        "state": "expired",
+        "subject_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "tool_name": "example",
+        "tool_version": "example"
+      }
+    }
+  ]
+}

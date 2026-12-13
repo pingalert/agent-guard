@@ -1,0 +1,27 @@
+{
+  "schemas": [
+    "urn:ietf:params:scim:schemas:core:2.0:User",
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+  ],
+  "id": "00u1recordeddelete01",
+  "externalId": "00u1recordeddelete01",
+  "userName": "ada.recorded@example.invalid",
+  "name": {
+    "givenName": "Ada",
+    "familyName": "Recorded"
+  },
+  "displayName": "Ada Recorded",
+  "active": false,
+  "emails": [
+    {
+      "primary": true,
+      "type": "work",
+      "value": "ada.recorded@example.invalid"
+    }
+  ],
+  "groups": [],
+  "meta": {
+    "resourceType": "User",
+    "location": "https://idp.example.invalid/scim/v2/Users/00u1recordeddelete01"
+  }
+}

@@ -1,0 +1,18 @@
+# Routes that control-api and tool-gw serve outside api/openapi/platform-v1.yaml, read by the route conformance tests.
+# Format: <kind> <binary> <METHOD> <path> # <reason>. kind is unspecified (mounted by binary, absent from the spec)
+# or unmounted (in the spec, mounted by neither binary; binary is spec). The conformance tests fail on a stale row;
+# a new route adds a spec path or a row.
+
+unspecified control-api GET /api/v1/packs # pack listing for the UI; operational
+unspecified control-api GET /auth/callback # session route served without a pack or a spec entry
+unspecified control-api POST /auth/callback # session route served without a pack or a spec entry
+unspecified control-api GET /auth/login # session route served without a pack or a spec entry
+unspecified control-api POST /auth/logout # session route served without a pack or a spec entry
+unspecified control-api GET /auth/session # session route served without a pack or a spec entry
+unspecified control-api GET /healthz # operational probe route
+unspecified control-api GET /metrics # operational probe route
+unspecified control-api GET /readyz # operational probe route
+unspecified tool-gw GET /healthz # operational probe route
+unspecified tool-gw GET /metrics # operational probe route
+unspecified tool-gw GET /readyz # operational probe route
+unspecified tool-gw POST /v1/tool-gateway/mcp # MCP Streamable HTTP endpoint (JSON-RPC 2.0, MCP 2026-07-28), not an OpenAPI resource

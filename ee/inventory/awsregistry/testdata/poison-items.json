@@ -1,0 +1,123 @@
+{
+  "registryRecords": [
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/SupportBot01",
+      "recordId": "SupportBot01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "support-bot",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Support bot"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/FallbackAg01",
+      "recordId": "FallbackAg01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "fallback-name",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z"
+    },
+    {
+      "recordId": "MissingArn01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "missing-arn",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "No ARN"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:eu-west-1:111122223333:registry/regAAAAAAAAA01/record/OtherRegio01",
+      "recordId": "OtherRegio01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "other-region",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Other region"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/OpsHelper001",
+      "recordId": "OpsHelper001",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "ops-helper",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Ops helper password=hidden"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/AKIA12345678",
+      "recordId": "AKIA12345678",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "key-shaped",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Key shaped id"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/SupportBot01",
+      "recordId": "SupportBot01",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "support-bot-again",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Support bot again"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/McpServer001",
+      "recordId": "McpServer001",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "mcp-server",
+      "recordType": "MCP",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "An MCP server"
+    },
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/abc",
+      "recordId": "abc",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "short-id",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Short record id"
+    },
+    7,
+    {
+      "recordArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01/record/CtrlChars001",
+      "recordId": "CtrlChars001",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/regAAAAAAAAA01",
+      "name": "control",
+      "recordType": "AGENT",
+      "status": "APPROVED",
+      "description": "Fictitious record for tests",
+      "createdAt": "2026-11-02T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z",
+      "displayName": "Control\u0007name"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "description": "Gateway risk integration fixture. Alice (human) delegates payments.refund.execute to her support agent; the agent's call Alice->agent->tool is chain depth 2. factors is exactly what the gateway RiskGate derives from the pinned ToolVersion, the envelope and risk_context; score is Score(factors) from internal/modules/governance/risk (bound by that package's TestGatewayRefundFixtureMatchesScore); decision is the policies/governance/risk_map.rego band. staging lands in approve (412 hitl_required, no side effect); prod-saas lands in deny (403, risk.threshold_exceeded CloudEvent (wire type risk.threshold-exceeded), no side effect); a low-risk read by Alice herself is allowed and executes.",
+  "alice_principal_id": "01999999-0000-7000-8000-0000000000b0",
+  "sponsor_principal_id": "01999999-0000-7000-8000-0000000000b5",
+  "agent_id": "01999999-0000-7000-8000-0000000000f7",
+  "grant_id": "01999999-0000-7000-8000-00000000d401",
+  "tools": [
+    {"name": "payments.refund.execute", "description": "Execute a customer refund", "json_schema": {"type": "object", "required": ["refund_id", "amount_minor"], "properties": {"refund_id": {"type": "string", "minLength": 1}, "amount_minor": {"type": "integer", "minimum": 1}}, "additionalProperties": false}, "base_risk": "low", "reversibility": "irreversible", "environments": ["staging", "prod-saas"]},
+    {"name": "dataset.read", "description": "Read a dataset", "json_schema": {"type": "object", "required": ["dataset"], "properties": {"dataset": {"type": "string", "minLength": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "additionalProperties": false}, "base_risk": "low", "reversibility": "reversible", "environments": ["staging"]}
+  ],
+  "delegation": {"capabilities": ["payments.refund.execute"], "environments": ["staging", "prod-saas"]},
+  "cases": [
+    {
+      "name": "refund-staging-approve",
+      "principal": "agent",
+      "capability": "payments.refund.execute",
+      "environment": "staging",
+      "arguments": {"refund_id": "rf_1001", "amount_minor": 4200},
+      "risk_context": {"blast_radius": 0, "trust_score": 90},
+      "factors": {"tool_name": "payments.refund.execute", "base_risk": 1, "labels": ["execute", "internal", "payments", "refund", "support", "team"], "environment": "staging", "blast_radius": 0, "reversible": false, "trust_score": 90, "chain_depth": 2},
+      "score": 85,
+      "decision": "approve",
+      "expect": {"status": 412, "code": "ERROR_CODE_V1_FAILED_PRECONDITION", "audit": ["agp.tool.invoke:denied:hitl_required"], "risk_events": 0, "side_effects": 0}
+    },
+    {
+      "name": "refund-prod-saas-deny",
+      "principal": "agent",
+      "capability": "payments.refund.execute",
+      "environment": "prod-saas",
+      "arguments": {"refund_id": "rf_1002", "amount_minor": 4200},
+      "risk_context": {"blast_radius": 0, "trust_score": 90},
+      "factors": {"tool_name": "payments.refund.execute", "base_risk": 1, "labels": ["execute", "internal", "payments", "refund", "support", "team"], "environment": "prod-saas", "blast_radius": 0, "reversible": false, "trust_score": 90, "chain_depth": 2},
+      "score": 100,
+      "decision": "deny",
+      "expect": {"status": 403, "code": "ERROR_CODE_V1_PERMISSION_DENIED", "audit": ["agp.tool.risk.threshold.exceeded:denied:risk_exceeded", "agp.tool.invoke:denied:risk_exceeded"], "risk_events": 1, "side_effects": 0}
+    },
+    {
+      "name": "read-staging-allow",
+      "principal": "user",
+      "capability": "dataset.read",
+      "environment": "staging",
+      "arguments": {"dataset": "support-tickets", "limit": 3},
+      "risk_context": {"blast_radius": 0, "trust_score": 100},
+      "factors": {"tool_name": "dataset.read", "base_risk": 1, "labels": ["dataset", "internal", "read", "support", "team"], "environment": "staging", "blast_radius": 0, "reversible": true, "trust_score": 100, "chain_depth": 1},
+      "score": 35,
+      "decision": "allow",
+      "expect": {"status": 200, "code": "", "audit": ["agp.tool.invoke:allowed:policy_allow", "agp.tool.execute:success:executed"], "risk_events": 0, "side_effects": 2}
+    }
+  ]
+}

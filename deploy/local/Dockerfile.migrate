@@ -1,0 +1,15 @@
+# the local one-shot migration runner (Compose service migrate). Build inputs are
+# the agent-guard import closure of ./cmd/migrate (scripts/local_compose.py COPY_DIRS["migrate"];
+# scripts/test_local_compose.py checks both against go list -deps).
+FROM docker.io/library/golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/migrate ./cmd/migrate
+COPY internal/shared/migrate ./internal/shared/migrate
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /migrate ./cmd/migrate
+
+FROM scratch
+COPY --from=build --chown=65532:65532 /migrate /migrate
+USER 65532:65532
+ENTRYPOINT ["/migrate", "up"]

@@ -1,0 +1,201 @@
+# agp.identity Delegation resource. Composed into api/openapi/platform-v1.yaml
+# by scripts/openapi/compose_p4_platform_v1.py (owned by this change). Inline block-style
+# schemas only: components.schemas holds proto-backed schemas exclusively. A delegation
+# hands a bounded subset of the grantor's authority to a grantee; chain_depth is the hop
+# count from the human grantor (Alice->agent = 1, the tool call Alice->agent->tool = 2) and
+# the hard cap is 3. The Tool Gateway checks the envelope delegation_chain against these
+# grants on every invoke when agp.identity is on. With agp.identity off every path is an
+# indistinguishable 404. Mutations are idempotent per trusted idempotency key: a replay
+# returns the original, the same key with a different body is 409. Unknown fields are 400.
+# A (grantor, grantee) pair holds at most 64 grants that can be live at one instant (the
+# gateway evaluates at most 64 grants of a pair): a create past that is 429 (governance 0052).
+paths:
+  /v1/delegations:
+    get:
+      operationId: getDelegations
+      security:
+        - sessionCookie: []
+      summary: List the tenant's delegations (agp.identity; agent.manage), oldest first, with the live sponsor status
+      responses:
+        '200':
+          description: Delegations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &dlgView
+                      type: object
+                      required: [id, tenant_id, grantor_principal_id, grantee_principal_id, capabilities, environments, not_before, expires_at, chain_depth, sponsor_principal_id, state, created_at, sponsor_status]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        grantor_principal_id:
+                          type: string
+                          format: uuid
+                        grantee_principal_id:
+                          type: string
+                          format: uuid
+                        parent_delegation_id:
+                          type: string
+                          format: uuid
+                          description: Present on sub-delegations (chain_depth 2 or 3)
+                        capabilities: &dlgCapabilities
+                          type: array
+                          minItems: 1
+                          maxItems: 64
+                          uniqueItems: true
+                          items:
+                            type: string
+                            description: Dotted tool name (github.pr.merge style)
+                            pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$'
+                        environments: &dlgEnvironments
+                          type: array
+                          minItems: 1
+                          uniqueItems: true
+                          items:
+                            type: string
+                            enum: [local, ci, staging, prod-saas, dedicated, hybrid-control, hybrid-dp]
+                        not_before:
+                          type: string
+                          format: date-time
+                        expires_at:
+                          type: string
+                          format: date-time
+                          description: The grant is expired (denied) when now >= expires_at
+                        chain_depth:
+                          type: integer
+                          minimum: 1
+                          maximum: 3
+                        sponsor_principal_id:
+                          type: string
+                          format: uuid
+                        state:
+                          type: string
+                          enum: [active, revoked]
+                        created_at:
+                          type: string
+                          format: date-time
+                        sponsor_status:
+                          type: string
+                          enum: [ok, orphan]
+                          description: orphan when the grantee agent is missing, deleted or sponsored by someone other than sponsor_principal_id; the gateway denies privileged tools and audits orphan_sponsor
+        '400': &dlgInvalid
+          description: Unknown query parameter, malformed or missing field, or unsafe idempotency key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &dlgUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &dlgForbidden
+          description: Caller lacks agent.manage, grants authority that is not its own, or extends a chain it does not root
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &dlgNotFound
+          description: agp.identity off, or the delegation is unknown or belongs to another tenant (indistinguishable)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &dlgUnavailable
+          description: A dependency (database or agent registry) is unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    post:
+      operationId: postDelegations
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Create a delegation (agp.identity; agent.manage). Depth 1 grants the caller's own authority; parent_delegation_id extends a live chain the caller roots without widening capabilities, environments or the window
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [grantor_principal_id, grantee_principal_id, capabilities, environments, expires_at, sponsor_principal_id]
+              properties:
+                grantor_principal_id:
+                  type: string
+                  format: uuid
+                grantee_principal_id:
+                  type: string
+                  format: uuid
+                parent_delegation_id:
+                  type: string
+                  format: uuid
+                capabilities: *dlgCapabilities
+                environments: *dlgEnvironments
+                not_before:
+                  type: string
+                  format: date-time
+                  description: Defaults to the creation time
+                expires_at:
+                  type: string
+                  format: date-time
+                  description: After not_before and now, at most 366 days after not_before, never after the parent's expiry
+                sponsor_principal_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Delegation created (or the original on an idempotent replay); audit row and agp.delegation.created event written in the same transaction
+          content: {application/json: {schema: *dlgView}}
+        '400': *dlgInvalid
+        '401': *dlgUnauthenticated
+        '403': *dlgForbidden
+        '404': *dlgNotFound
+        '409':
+          description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: FAILED_PRECONDITION - the chain would exceed depth 3, or the parent is revoked, expired or not yet valid
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: RESOURCE_EXHAUSTED - the grant's window meets 64 active, unexpired grants of the same grantor and grantee (revoked and expired grants do not count); revoke one, or wait for one to expire
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *dlgUnavailable
+  /v1/delegations/{id}:
+    get:
+      operationId: getDelegationsById
+      security:
+        - sessionCookie: []
+      summary: Read one delegation (agp.identity; agent.manage) with its live sponsor status
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Delegation, content: {application/json: {schema: *dlgView}}}
+        '401': *dlgUnauthenticated
+        '403': *dlgForbidden
+        '404': *dlgNotFound
+        '503': *dlgUnavailable
+  /v1/delegations/{id}/revoke:
+    post:
+      operationId: postDelegationsByIdRevoke
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Revoke a delegation (agp.identity; agent.manage). active -> revoked is terminal; every sub-delegation below it stops passing the gateway check
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              maxProperties: 0
+      responses:
+        '200': {description: Revoked delegation (or the original on an idempotent replay), content: {application/json: {schema: *dlgView}}}
+        '400': *dlgInvalid
+        '401': *dlgUnauthenticated
+        '403': *dlgForbidden
+        '404': *dlgNotFound
+        '409':
+          description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: FAILED_PRECONDITION - already revoked
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *dlgUnavailable

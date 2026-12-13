@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.kill.engaged.json",
+  "title": "platform.kill.engaged",
+  "description": "A kill switch was engaged for a scope.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.kill.engaged"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/kill-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "scope",
+        "scope_id_sha256",
+        "reason_sha256",
+        "expires_at",
+        "request_sha256"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "Kill scope."
+        },
+        "scope_id_sha256": {
+          "type": "string",
+          "description": "Digest of the scope identifier."
+        },
+        "reason_sha256": {
+          "type": "string",
+          "description": "Digest of the free-text reason; the reason itself is never carried."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "peer_calls_suspended": {
+          "type": "string",
+          "description": "Number of peer calls suspended by the kill."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777719",
+      "source": "urn:pingalert:agentguard:platform:kill",
+      "type": "platform.kill.engaged",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/kill-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "scope": "agent",
+        "scope_id_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "reason_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "expires_at": "none",
+        "request_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "peer_calls_suspended": "0"
+      }
+    }
+  ]
+}

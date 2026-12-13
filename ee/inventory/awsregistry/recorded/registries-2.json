@@ -1,0 +1,14 @@
+{
+  "registries": [
+    {
+      "registryId": "demoRegistry03",
+      "registryArn": "arn:aws:agent-registry:us-east-1:111122223333:registry/demoRegistry03",
+      "name": "research-agents",
+      "description": "Fictitious registry for the local demo",
+      "authorizerType": "AWS_IAM",
+      "status": "READY",
+      "createdAt": "2026-11-01T09:00:00Z",
+      "updatedAt": "2026-12-01T09:00:00Z"
+    }
+  ]
+}

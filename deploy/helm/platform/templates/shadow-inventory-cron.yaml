@@ -1,0 +1,240 @@
+{{- /*
+ scheduled shadow-agent discovery: CronJob platform-shadow-sync runs cmd/shadow-sync, which syncs every
+enabled connector of the tenant connector registry through the same Service.Sync as
+POST /v1/shadow/connectors/{id}/sync (observe-only; docs/operator/shadow-inventory.md).
+
+Desired workload is zero unless modules.governance.enabled, agp.shadow.enabled and agp.shadow.cron.enabled are all
+true (platform.shadow, templates/_shadow.tpl: the fragments overlaid by an operator -f value); all three default off in
+every committed values file, so the default render creates nothing. With them on the render needs
+agp.shadow.saas_inventory.enabled (the job runs the SaaS inventory adapter only), its egress_allowed_hosts (https port
+443 only) and auth_secret_name (the Secret, keys <tenant>.<name>, mounted at SHADOW_SYNC_AUTH_DIR, the same Secret
+control-api mounts), and, from opsJobs.shadowSync, an image digest (the entrypoint is /shadow-sync; the chart never
+invents one), the Secret holding the login (key database-url: a login in roles tenancy_app and shadow_sync_app,
+subject to row-level security; the job refuses any other) and the service principal id. Topologies staging,
+prod-saas, dedicated and hybrid-control only, never with the in-chart Postgres. The schedule is agp.shadow.cron.schedule:
+every N hours (N = 1 to 12: the hour field is a star or a star, slash and N) or once a day (a fixed hour); the alerts
+are sized from it. One run is bounded at one hour, never retried inside the Job (the next schedule is the retry) and
+never run beside the previous one (concurrencyPolicy Forbid). No pod mounts a Kubernetes API token. With the
+Prometheus Operator CRD, PrometheusRule platform-shadow-sync alerts from kube-state-metrics' CronJob series: no success
+for two intervals, no success series at all for two intervals, and the last scheduled run not succeeded within its
+deadline (exit 4, a connector failed, included). The alerts are warnings.
+*/ -}}
+{{- $s := include "platform.shadow" . | fromJson -}}
+{{- if $s.cron }}
+{{- $job := .Values.opsJobs.shadowSync }}
+{{- if not (has .Values.topology (list "staging" "prod-saas" "dedicated" "hybrid-control")) }}
+{{- fail (printf "agp.shadow.cron.enabled is refused in topology %s: the sync job runs against an external control-plane Postgres (staging, prod-saas, dedicated, hybrid-control)" .Values.topology) }}
+{{- end }}
+{{- if .Values.postgres.enabled }}
+{{- fail "agp.shadow.cron.enabled is refused with postgres.enabled: the in-chart Postgres admits only its listed clients" }}
+{{- end }}
+{{- if not $s.saas }}
+{{- fail "agp.shadow.cron.enabled needs agp.shadow.saas_inventory.enabled: the schedule runs the SaaS inventory adapter only" }}
+{{- end }}
+{{- if not $s.hosts }}
+{{- fail "agp.shadow.cron.enabled needs agp.shadow.saas_inventory.egress_allowed_hosts: an empty allow-list denies every connector endpoint" }}
+{{- end }}
+{{- $authSecret := required "agp.shadow.saas_inventory.auth_secret_name is required with agp.shadow.cron.enabled" $s.secret }}
+{{- $image := required "opsJobs.shadowSync.image is required with agp.shadow.cron.enabled" $job.image }}
+{{- $dbSecret := required "opsJobs.shadowSync.databaseSecretName is required with agp.shadow.cron.enabled" $job.databaseSecretName }}
+{{- $principal := required "opsJobs.shadowSync.principalId is required with agp.shadow.cron.enabled" $job.principalId }}
+{{- $schedule := $s.schedule }}
+{{- if not (regexMatch "^[0-5]?[0-9] (\\*|\\*/([1-9]|1[0-2])|1?[0-9]|2[0-3]) \\* \\* \\*$" $schedule) }}
+{{- fail (printf "agp.shadow.cron.schedule %q must be M * * * *-shaped: minute, then hour as *, */N (N 1 to 12) or one fixed hour, then * * *: the alerts are sized from the interval" $schedule) }}
+{{- end }}
+{{- $hour := index (splitList " " $schedule) 1 }}
+{{- $intervalHours := 24 }}
+{{- if eq $hour "*" }}{{- $intervalHours = 1 }}{{- else if hasPrefix "*/" $hour }}{{- $intervalHours = int (trimPrefix "*/" $hour) }}{{- end }}
+{{- $deadline := 3600 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-shadow-sync
+  labels:
+    app.kubernetes.io/name: platform-shadow-sync
+    {{- include "platform.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# The sync pods reach DNS, the control-plane Postgres and the allow-listed inventory endpoints (https); nothing reaches them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-shadow-sync
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: platform-shadow-sync
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+        - port: 443
+          protocol: TCP
+---
+# The install entitlements the job reads (PLATFORM_ENTITLEMENTS_FILE): exactly the packs it works under. A tenant's own
+# row still decides per tenant; a tenant whose agp.shadow is off is counted, never synced.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-shadow-sync-entitlements
+  labels:
+    app.kubernetes.io/name: platform-shadow-sync
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  entitlements.json: {{ dict "agp.core" "enabled" "agp.shadow" "enabled" "agp.shadow.saas_inventory" "enabled" | toJson | quote }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: platform-shadow-sync
+  labels:
+    app.kubernetes.io/name: platform-shadow-sync
+    app.kubernetes.io/component: ops-job
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  schedule: {{ $schedule | quote }}
+  timeZone: Etc/UTC
+  # A run still going when the next is due: the next is skipped, never run beside it.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app: platform-shadow-sync
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      # No retry inside a Job: the next scheduled run is the retry.
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ $deadline }}
+      template:
+        metadata:
+          labels:
+            app: platform-shadow-sync
+            platform.agentguard.pingalert.io/ops-job: shadow-sync
+            {{- include "platform.labels" . | nindent 12 }}
+        spec:
+          serviceAccountName: platform-shadow-sync
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: shadow-sync
+              image: {{ $image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["/shadow-sync"]
+              args:
+                # The run ends ten minutes before the Job's deadline, so its summary is printed.
+                - "--run-budget"
+                - {{ printf "%ds" (sub $deadline 600) | quote }}
+              env:
+                - name: SHADOW_SYNC_DATABASE_URL_FILE
+                  value: /var/run/secrets/shadow-sync-db/database-url
+                - name: SHADOW_SYNC_AUTH_DIR
+                  value: /var/run/secrets/shadow-connectors
+                - name: SHADOW_SYNC_EGRESS_ALLOWED_HOSTS
+                  value: {{ join "," $s.hosts | quote }}
+                - name: SHADOW_SYNC_PRINCIPAL_ID
+                  value: {{ $principal | quote }}
+                - name: SHADOW_SYNC_ENVIRONMENT
+                  value: {{ .Values.topology | quote }}
+                - name: SHADOW_SYNC_SCHEDULE
+                  value: {{ $schedule | quote }}
+                - name: PLATFORM_ENTITLEMENTS_FILE
+                  value: /etc/platform/entitlements/entitlements.json
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: shadow-sync-db
+                  mountPath: /var/run/secrets/shadow-sync-db
+                  readOnly: true
+                - name: shadow-connectors-auth
+                  mountPath: /var/run/secrets/shadow-connectors
+                  readOnly: true
+                - name: shadow-sync-entitlements
+                  mountPath: /etc/platform/entitlements
+                  readOnly: true
+          volumes:
+            - name: shadow-sync-db
+              secret:
+                secretName: {{ $dbSecret | quote }}
+                items:
+                  - key: database-url
+                    path: database-url
+            # Every key of the Secret is a file <tenant>.<name>; the job reads only the keys its tenants' connectors name.
+            - name: shadow-connectors-auth
+              secret:
+                secretName: {{ $authSecret | quote }}
+            - name: shadow-sync-entitlements
+              configMap:
+                name: platform-shadow-sync-entitlements
+{{- if $.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
+{{- $series := printf "{namespace=%q,cronjob=\"platform-shadow-sync\"}" $.Release.Namespace }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: platform-shadow-sync
+  labels:
+    app.kubernetes.io/name: platform-shadow-sync
+    app.kubernetes.io/component: alerting
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: platform-shadow-sync
+      rules:
+        - alert: OpsJobFailure
+          expr: {{ printf "time() - max(kube_cronjob_status_last_successful_time%s) > %d" $series (mul 2 $intervalHours 3600) | quote }}
+          for: 10m
+          labels:
+            severity: warning
+            service: shadow-sync
+            signal: shadow_sync_success_age
+          annotations:
+            summary: "shadow-sync: no successful run for two intervals"
+            description: {{ printf "kube-state-metrics reports the last successful run of CronJob platform-shadow-sync more than %d hours ago (twice the schedule's interval)." (mul 2 $intervalHours) | quote }}
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/shadow-inventory.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "absent(kube_cronjob_status_last_successful_time%s)" $series | quote }}
+          for: {{ printf "%dh" (mul 2 $intervalHours) }}
+          labels:
+            severity: warning
+            service: shadow-sync
+            signal: shadow_sync_success_missing
+          annotations:
+            summary: "shadow-sync: no success recorded for two intervals"
+            description: "No kube_cronjob_status_last_successful_time series for CronJob platform-shadow-sync for two intervals: the job never succeeded, or kube-state-metrics is not scraped."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/shadow-inventory.md"
+        - alert: OpsJobFailure
+          expr: {{ printf "max(kube_cronjob_status_last_schedule_time%s) > (max(kube_cronjob_status_last_successful_time%s) or vector(0))" $series $series | quote }}
+          for: {{ printf "%dm" (div (add $deadline 1800) 60) }}
+          labels:
+            severity: warning
+            service: shadow-sync
+            signal: shadow_sync_last_run_failed
+          annotations:
+            summary: "shadow-sync: the last scheduled run did not succeed within its deadline"
+            description: "The last scheduled run of CronJob platform-shadow-sync has not succeeded 30 minutes past its deadline (a first-ever failure included; exit 4 means a connector failed and the others ran: read the Job's log)."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/operator/shadow-inventory.md"
+{{- end }}
+{{- end }}

@@ -1,0 +1,90 @@
+# per-tenant trusted issuers. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only; anchors are cxTrustedIssuer-prefixed.
+# Backed by internal/modules/governance/trustedissuer. Read-only: a registration is put or removed by a
+# trusted_issuer change request (POST /v1/change-requests, p4-maker-checker.yaml), made by an admin and
+# approved by a change-approver.
+paths:
+  /v1/trusted-issuers:
+    get:
+      operationId: getTrustedIssuers
+      security:
+        - sessionCookie: []
+      summary: List the tenant's approved trusted issuers by name (entitlement.manage)
+      description: >-
+        Each registration names an https OIDC issuer, the one audience its tokens must carry, the https
+        jwks_uri the Tool Gateway fetches its signing keys from, the claim whose string value names the
+        agent (sub), the maximum token lifetime in seconds (60 to 7200), and the map from that claim's
+        values to the tenant's agents (at most 32). The Tool Gateway accepts such a token as the mapped
+        agent of this tenant when TOOLGW_TRUSTED_ISSUERS is on and the tenant is active. A tenant holds at
+        most 10 registrations, an (issuer, audience) pair belongs to one registration across all tenants,
+        and an audience starting tool-gw: is the tenant's own tool-gw:<tenant id>.
+      responses:
+        '200':
+          description: The tenant's registrations (at most 10)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: &cxTrustedIssuer
+                      type: object
+                      required: [id, name, issuer, audience, jwks_uri, agent_claim, max_lifetime_seconds, subjects, revision,
+                        change_request_id, created_at, updated_at]
+                      properties:
+                        id: {type: string, format: uuid}
+                        name: {type: string, pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}
+                        issuer: {type: string, maxLength: 512}
+                        audience: {type: string, minLength: 1}
+                        jwks_uri: {type: string, maxLength: 2048}
+                        agent_claim: {type: string, enum: [sub]}
+                        max_lifetime_seconds: {type: integer, minimum: 60, maximum: 7200}
+                        subjects:
+                          type: object
+                          description: Agent claim value to agent id
+                          additionalProperties: {type: string, format: uuid}
+                        revision: {type: integer, minimum: 1}
+                        change_request_id: {type: string, format: uuid}
+                        created_at: {type: string, format: date-time}
+                        updated_at: {type: string, format: date-time}
+        '400': &cxTrustedIssuerInvalid
+          description: A query parameter was sent
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxTrustedIssuerUnauthenticated
+          description: Unauthenticated
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxTrustedIssuerForbidden
+          description: The role lacks entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &cxTrustedIssuerNotFound
+          description: The agp.identity pack is off, or no registration of that name in the tenant
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxTrustedIssuerUnavailable
+          description: The store is unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/trusted-issuers/{name}:
+    get:
+      operationId: getTrustedIssuersByName
+      security:
+        - sessionCookie: []
+      summary: Read one approved trusted issuer of the tenant (entitlement.manage)
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9-]{0,62}$'
+      responses:
+        '200':
+          description: The registration
+          content:
+            application/json:
+              schema: *cxTrustedIssuer
+        '400': *cxTrustedIssuerInvalid
+        '401': *cxTrustedIssuerUnauthenticated
+        '403': *cxTrustedIssuerForbidden
+        '404': *cxTrustedIssuerNotFound
+        '503': *cxTrustedIssuerUnavailable

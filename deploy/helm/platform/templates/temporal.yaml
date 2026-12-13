@@ -1,0 +1,203 @@
+{{- /*
+in-chart Temporal Server 1.32.0 (single process: frontend, history, matching,
+worker) for local/ci only. Persistence is SQLite in memory (the temporalite model): histories
+survive worker restarts and pack disable/re-enable, but not a server pod restart. Other
+topologies must set temporal.server.enabled=false and point at an operated cluster
+(temporal.external); the schema rejects the in-chart server outside local/ci. Rendered only
+when the exec.temporal pack (temporal.enabled) is on.
+*/ -}}
+{{- if and .Values.temporal.enabled .Values.temporal.server.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: temporal-config
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    # enable-template
+    log:
+      stdout: true
+      level: warn
+    persistence:
+      defaultStore: sqlite-default
+      visibilityStore: sqlite-visibility
+      numHistoryShards: 1
+      datastores:
+        sqlite-default:
+          sql:
+            pluginName: sqlite
+            databaseName: temporal
+            connectAddr: localhost
+            connectProtocol: tcp
+            connectAttributes:
+              mode: memory
+              cache: private
+            maxConns: 1
+            maxIdleConns: 1
+            maxConnLifetime: 1h
+        sqlite-visibility:
+          sql:
+            pluginName: sqlite
+            databaseName: temporal
+            connectAddr: localhost
+            connectProtocol: tcp
+            connectAttributes:
+              mode: memory
+              cache: private
+            maxConns: 1
+            maxIdleConns: 1
+            maxConnLifetime: 1h
+    global:
+      membership:
+        maxJoinDuration: 30s
+        broadcastAddress: {{ `{{ env "BIND_ON_IP" | quote }}` }}
+    services:
+      frontend:
+        rpc: {grpcPort: 7233, membershipPort: 6933, bindOnIP: "0.0.0.0", httpPort: 7243}
+      history:
+        rpc: {grpcPort: 7234, membershipPort: 6934, bindOnIP: "0.0.0.0"}
+      matching:
+        rpc: {grpcPort: 7235, membershipPort: 6935, bindOnIP: "0.0.0.0"}
+      worker:
+        rpc: {grpcPort: 7239, membershipPort: 6939, bindOnIP: "0.0.0.0"}
+    clusterMetadata:
+      enableGlobalNamespace: false
+      failoverVersionIncrement: 10
+      masterClusterName: active
+      currentClusterName: active
+      clusterInformation:
+        active:
+          enabled: true
+          initialFailoverVersion: 1
+          rpcName: frontend
+          rpcAddress: 127.0.0.1:7233
+          httpAddress: 127.0.0.1:7243
+    dcRedirectionPolicy:
+      policy: noop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal
+  labels:
+    app.kubernetes.io/name: temporal
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: temporal
+  template:
+    metadata:
+      labels:
+        app: temporal
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: temporal
+          image: {{ .Values.temporal.server.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TEMPORAL_SERVER_CONFIG_FILE_PATH
+              value: /etc/temporal/config/config.yaml
+          ports:
+            - name: frontend
+              containerPort: 7233
+          readinessProbe:
+            tcpSocket:
+              port: 7233
+            periodSeconds: 5
+          volumeMounts:
+            - name: config
+              mountPath: /etc/temporal/config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: config
+          configMap:
+            name: temporal-config
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal-frontend
+  labels:
+    app: temporal
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: temporal
+  ports:
+    - name: grpc
+      port: 7233
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: temporal
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: temporal
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: worker-temporal
+        - podSelector:
+            matchLabels:
+              app: temporal-bootstrap
+      ports:
+        - port: 7233
+          protocol: TCP
+    # control-api starts and signals workflows (review, eval, hitl) and
+    # ensures qualification expiry schedules through the frontend.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 7233
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app: temporal
+      ports:
+        {{- range list 6933 6934 6935 6939 7233 7234 7235 7239 }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: temporal
+      ports:
+        {{- range list 6933 6934 6935 6939 7233 7234 7235 7239 }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+{{- end }}

@@ -1,0 +1,139 @@
+# Fragment owned by (named deterministic policy pack l4-autonomy-v1, pack
+# agp.autonomy.l4). Not written into api/openapi/platform-v1.yaml by this change: it is
+# composed at merge time by scripts/openapi/compose_p4_platform_v1.py.
+# Inline block-style schemas only; components.schemas stays proto-backed.
+#
+# Read-only definition of the ordered table in internal/modules/governance/autonomy and
+# policies/autonomy/l4.rego: L4 only for a risk allow decision below l4_max_score (the HITL
+# threshold, 1-40, default 20) with no HITL request; every other non-denied call is L3 and
+# goes through HITL approval. maker_checker_required follows high_consequence on every row;
+# no label or HITL approval clears it (HITL and maker-checker are distinct controls). The
+# route never evaluates or authorizes a call. With agp.autonomy.l4 off every path is an
+# indistinguishable 404.
+paths:
+  /api/v1/policy/autonomy-pack:
+    get:
+      operationId: getApiPolicyAutonomyPack
+      security:
+        - sessionCookie: []
+      summary: Read the l4-autonomy-v1 policy pack definition (agp.autonomy.l4; agent.manage or audit.read); no side effect
+      responses:
+        '200':
+          description: Pack id, labels, HITL threshold, input domain, ordered rules and controls
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, pack, labels, l4_max_score, inputs, rules, controls, policy]
+                properties:
+                  id:
+                    type: string
+                    enum: [l4-autonomy-v1]
+                  pack:
+                    type: string
+                    enum: [agp.autonomy.l4]
+                  labels:
+                    type: array
+                    items:
+                      type: string
+                      enum: [L3, L4]
+                  l4_max_score:
+                    type: integer
+                    minimum: 1
+                    maximum: 40
+                    description: L4 requires a risk score strictly below this value (and a risk allow decision)
+                  inputs:
+                    type: object
+                    required: [risk_decisions, risk_score_min, risk_score_max, hitl_decisions, enforcement_points]
+                    properties:
+                      risk_decisions:
+                        type: array
+                        items:
+                          type: string
+                          enum: [allow, step_up, approve, deny]
+                      risk_score_min:
+                        type: integer
+                      risk_score_max:
+                        type: integer
+                      hitl_decisions:
+                        type: array
+                        items:
+                          type: string
+                          enum: [not_requested, pending, approved, denied, expired]
+                      enforcement_points:
+                        type: array
+                        items:
+                          type: string
+                          enum: [tool_gateway]
+                  rules:
+                    type: array
+                    description: Ordered, first match
+                    items:
+                      type: object
+                      required: [id, risk_decisions, hitl_decisions, autonomy_label, outcome]
+                      properties:
+                        id:
+                          type: string
+                          enum: [risk_deny, bounded_l4_allow, l3_hitl_approved, l3_hitl_refused, l3_hitl_required]
+                        risk_decisions:
+                          type: array
+                          items:
+                            type: string
+                            enum: [allow, step_up, approve, deny]
+                        score_below_l4_max:
+                          type: boolean
+                        hitl_decisions:
+                          type: array
+                          items:
+                            type: string
+                            enum: [not_requested, pending, approved, denied, expired]
+                        autonomy_label:
+                          type: [string, 'null']
+                          enum: [L3, L4, null]
+                        outcome:
+                          type: string
+                          enum: [allow, hitl_required, deny]
+                  controls:
+                    type: object
+                    required: [hitl, maker_checker]
+                    properties:
+                      hitl:
+                        type: object
+                        required: [required_for_label, source]
+                        properties:
+                          required_for_label:
+                            type: string
+                            enum: [L3]
+                          source:
+                            type: string
+                            enum: [hitl_decision]
+                      maker_checker:
+                        type: object
+                        required: [source, cleared_by_label, cleared_by_hitl, owner]
+                        properties:
+                          source:
+                            type: string
+                            enum: [high_consequence]
+                          cleared_by_label:
+                            type: boolean
+                            enum: [false]
+                          cleared_by_hitl:
+                            type: boolean
+                            enum: [false]
+                          owner:
+                            type: string
+                  policy:
+                    type: string
+                    enum: [policies/autonomy/l4.rego]
+        '400':
+          description: Query string or request body present
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401':
+          description: Missing or invalid caller credentials or tenant scope
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: Caller lacks agent.manage and audit.read
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: agp.autonomy.l4 off (indistinguishable from an unknown path)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

@@ -1,0 +1,57 @@
+# Spectral-equivalent contract-lint rules for platform.v1 ErrorV1.
+#
+# No Spectral binary is installed or version-pinned here: deploy/toolchain.toml
+# has no Spectral or Schemathesis entry, and must not invent one.
+# scripts/contracts/lint_error_catalog.py implements every rule described below
+# in plain Python against api/openapi/platform-v1.yaml and
+# ci/contracts/error-catalog.json. This file is the rule catalog and the
+# freeze pin table; it carries no executable Spectral ruleset syntax.
+version: 1
+rules:
+  error-v1-schema-present:
+    description: >
+      components.schemas.ErrorV1 must exist in the OpenAPI document, be an
+      object schema with additionalProperties: false, and declare a
+      `required` list. Missing schema or an open (non-false)
+      additionalProperties fails.
+    severity: error
+  error-v1-codes-match-proto:
+    description: >
+      The set of `code` values in ci/contracts/error-catalog.json must equal
+      components.schemas.ErrorV1.properties.code.enum in
+      api/openapi/platform-v1.yaml exactly. Any addition, removal, or rename
+      (the OpenAPI enum and the catalog no longer agree) fails, matching the
+      ERROR_CODE_V1_* names generated into gen/go/platform/v1/error.pb.go.
+    severity: error
+  error-v1-required-fields-present:
+    description: >
+      Every catalog error entry's `fields` array must equal
+      components.schemas.ErrorV1.required in the OpenAPI document (order
+      independent). A catalog entry missing a field OpenAPI requires (or
+      inventing one it does not) fails.
+    severity: error
+  error-v1-http-status-drift:
+    description: >
+      For every response example anywhere under `paths` that sets an
+      ErrorV1.code, the numeric response status key must equal
+      ci/contracts/error-catalog.json's http_status for that code. Catches an
+      example or catalog entry drifting from the documented HTTP mapping in
+      internal/shared/contracts.HTTPStatus.
+    severity: error
+  error-catalog-frozen:
+    description: >
+      The catalog is frozen per declared `version`. lint_error_catalog.py
+      computes a deterministic sha256 over the sorted
+      (code, http_status, retryable, sorted(fields)) tuples of `errors` and
+      compares it against the `freeze` pin below for that version. A missing
+      pin, or a hash that no longer matches the pin for the catalog's current
+      version, fails: a breaking catalog change requires bumping `version`
+      in ci/contracts/error-catalog.json AND adding a new pinned hash here in
+      the same PR — never editing the existing pinned hash in place.
+    severity: error
+
+# Freeze pins: version -> canonical_hash(errors). Populated deliberately, one
+# entry per frozen version. Never edit an existing pin's hash; add a new
+# version+hash pair instead.
+freeze:
+  "1.0.0": "efa22fe8ee7ee0b1810d0296d7cff3b66b60dabdb369db5117d14c37ec2c80ce"

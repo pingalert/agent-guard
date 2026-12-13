@@ -1,0 +1,58 @@
+# public customer status/SLO page. Fragment only: composed into
+# api/openapi/platform-v1.yaml by the owner glob (--glob 'api/openapi/fragments/cx-*.yaml');
+# this change does not invoke OpenAPI compose with --output. Inline block-style schemas
+# only; anchors are cxStatus-prefixed. GET /status is public and tenant-free (spec "Route
+# is public status, not tenant control-plane"): no authentication is required and no
+# tenant/principal identifier ever appears in the request or response. It renders only
+# the six named golden signals (request rate, error rate, latency, saturation, dependency
+# readiness, outbox backlog); a missing or stale source is reported as unknown/degraded,
+# never as available (spec "fail closed ... never partial or stale data presented as
+# current"). Backed by internal/shared/statuspage.PageV1 (internal/shared/statuspage/http.go).
+paths:
+  /status:
+    get:
+      operationId: getStatus
+      security: []
+      summary: Public customer status/SLO page -- the six named golden signals only
+      description: >
+        No authentication and no tenant context: this route is the shared, public status
+        surface, not the tenant control plane. Always returns exactly six tiles, one per
+        named golden signal, in the fixed order request_rate, error_rate, latency,
+        saturation, dependency_readiness, outbox_backlog. A tile's status is "ok" only
+        for a fresh, present, parseable reading; "degraded" for a present-but-stale
+        reading (no value on the wire); "unknown" for a missing or unparseable source (no
+        value, no freshness on the wire). No tenant identifier, per-tenant data, internal
+        hostname, error detail, stack trace, or SLA/ROI claim ever appears in the body.
+      responses:
+        '200':
+          description: Current status page (always exactly six named tiles)
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generated_at, tiles]
+                properties:
+                  generated_at: {type: string, format: date-time, description: When this page was rendered (UTC)}
+                  tiles:
+                    type: array
+                    minItems: 6
+                    maxItems: 6
+                    description: Exactly the six named golden-signal tiles, in this fixed order
+                    items:
+                      type: object
+                      required: [signal, status]
+                      properties:
+                        signal: {type: string, enum: [request_rate, error_rate, latency, saturation, dependency_readiness, outbox_backlog]}
+                        status: {type: string, enum: [ok, degraded, unknown], description: 'ok: fresh reading; degraded: present but stale; unknown: missing/unparseable'}
+                        value: {type: number, description: Present only when status is ok -- never on a degraded or unknown tile}
+                        unit: {type: string, description: Present only when status is ok; a fixed, reviewed label -- never free text from an upstream source}
+                        as_of: {type: string, format: date-time, description: Present for ok and degraded tiles only; the reading's own timestamp}
+                        scope: {type: string, enum: [fleet], description: 'Present only on an ok tile measured fleet-wide by the install''s Prometheus; absent means this server''s own reading (outbox_backlog: install-wide)'}
+        '503':
+          description: The status page itself could not be rendered (e.g. every source unreachable); never a partial page presented as current
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+# Fragment owned by. Composed into api/openapi/platform-v1.yaml at merge
+# time by the owner glob, per (CX-managed blocks precede any
+# P3-managed block in the composed paths: section).

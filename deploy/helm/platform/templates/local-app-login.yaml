@@ -1,0 +1,88 @@
+{{- /*
+logs the local control-api's role in. tenancy_app is NOLOGIN by migration
+(migrations/0001_tenancy.up.sql); after the migrations ran, this post-install/post-upgrade hook sets
+its LOGIN password to the generated controlApi.secretName key tenancy-app-password, as the superuser.
+Renders only with local credentials and migrations on (a pre-install hook would run before postgres
+and the Secrets exist, so the kind demo enables migrations on upgrade).
+Credentials come from secretKeyRefs only. The script passes no credential on any argv: psql reads
+the new password with its own \set from the environment (printenv names the variable, never the
+value) and quotes it as a literal with :'pw'.
+*/ -}}
+{{- if and .Values.localCredentials.enabled .Values.migrations.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: platform-local-app-login
+  labels:
+    app.kubernetes.io/name: platform-local-app-login
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: platform-local-app-login
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app-login
+          image: {{ .Values.postgres.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              psql -X -v ON_ERROR_STOP=1 -h postgres -U postgres -d postgres <<'SQL'
+              \set pw `printenv TENANCY_APP_PASSWORD`
+              ALTER ROLE tenancy_app WITH LOGIN PASSWORD :'pw';
+              SQL
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.secretName | quote }}
+                  key: password
+            - name: TENANCY_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.controlApi.secretName | quote }}
+                  key: tenancy-app-password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-local-app-login
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      batch.kubernetes.io/job-name: platform-local-app-login
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - port: 5432
+          protocol: TCP
+{{- end }}

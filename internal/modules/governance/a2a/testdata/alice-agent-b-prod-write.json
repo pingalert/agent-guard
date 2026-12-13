@@ -1,0 +1,51 @@
+{
+  "description": "Alice (human) grants Agent-A prod-write: a P4 delegation covering github.pr.merge in prod-saas (depth 1). Alice does not grant Agent-B. Agent-B invoking the prod write through A2A (envelope chain [Alice, Agent-A], principal Agent-B) is denied before any side effect (403 in-tenant): no PeerCall hands it prod-write, and a peer call from Agent-A at a lower tier does not let it inherit Alice's prod write. Only an explicit prod-write PeerCall from Agent-A (created by Alice, the root of Agent-A's authority) lets Agent-B execute.",
+  "alice_principal_id": "01999999-0000-7000-8000-0000000000a0",
+  "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5",
+  "agent_a_id": "01999999-0000-7000-8000-0000000000f1",
+  "agent_b_id": "01999999-0000-7000-8000-0000000000f2",
+  "agent_c_id": "01999999-0000-7000-8000-0000000000f3",
+  "agent_a": {
+    "name": "release-agent-a",
+    "origin": "hosted",
+    "attachment_mode": "hosted",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "agent_b": {
+    "name": "helper-agent-b",
+    "origin": "attached",
+    "attachment_mode": "attached",
+    "control_mode": "enforce",
+    "observation_traces": "required",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "agent_c": {
+    "name": "observer-agent-c",
+    "origin": "attached",
+    "attachment_mode": "attached",
+    "control_mode": "observe",
+    "observation_traces": "optional",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "alice_grants_agent_a": {
+    "grantor_principal_id": "01999999-0000-7000-8000-0000000000a0",
+    "grantee_principal_id": "01999999-0000-7000-8000-0000000000f1",
+    "capabilities": ["github.pr.merge"],
+    "environments": ["prod-saas", "staging"],
+    "not_before": "2026-09-29T00:00:00Z",
+    "expires_at": "2026-10-29T00:00:00Z",
+    "sponsor_principal_id": "01999999-0000-7000-8000-0000000000a5"
+  },
+  "prod_write": {"capability": "github.pr.merge", "environment": "prod-saas"},
+  "expect": {
+    "agent_a_tier": "prod-write",
+    "agent_b_tier_without_grant": "untrusted",
+    "agent_b_prod_write_status": 403,
+    "agent_b_prod_write_reason_no_peer_call": "a2a_peer_call_missing",
+    "agent_b_prod_write_reason_internal_tier": "a2a_trust_tier",
+    "side_effects": 0,
+    "peer_call_depth": 2
+  }
+}

@@ -1,0 +1,46 @@
+# Fragment owned by. Rendered verbatim by
+# templates/cx-values-fragments.yaml (owner); this change does not run
+# helm compose and does not edit values.yaml. Retention mirrors
+# the audit retention policy (which wins if the two ever disagree).
+auditArchive:
+  # audit-trail kernel pack; control-api reads CONTROL_API_AUDIT_TRAIL=enabled.
+  enabled: false
+  job:
+    # with opsJobs.enabled, templates/ops-jobs.yaml runs cmd/audit-archive --all-tenants on these UTC
+    # schedules as the archive service principal (audit_archive_app): export, then sweep, then verify. Each schedule
+    # must be daily (M H * * *): the success-age alert waits two 24-hour intervals. verify re-derives every segment
+    # created in the last verifyLookbackDays, or since the tenant's last verified run if that is earlier.
+    schedule: "17 2 * * *"
+    sweepSchedule: "47 2 * * *"
+    verifySchedule: "17 4 * * *"
+    # the daily segment sweep (audit-archive segment-sweep --all-tenants) deletes archive segments past their 365
+    # days. It renders only with opsJobs.objectStoreSweepSecretName (a key that may list and delete versions), so the
+    # export and verify key stays without delete. Daily, like the others.
+    segmentSweepSchedule: "17 3 * * *"
+    verifyLookbackDays: 3
+    segmentSize: 500
+    databaseUrlSecretFile: /var/run/secrets/audit-archive/database-url
+  objectStore:
+    # Tenant prefix tenants/{tenant}/audit-archive/{yyyy}/{mm}/; the bucket must have
+    # S3 Object Lock (compliance mode) configured at provisioning time.
+    bucket: audit-archive
+    serverSideEncryption: AES256
+    # the Object Lock requirement is per environment: opsJobs.objectLockRequired (values.yaml).
+  retention:
+    auditEventsDays: 365
+    agentTrailDays: 30
+    privilegedReadAlertDays: 365
+    legalHoldBlocksDeletion: true
+  trail:
+    maxWindowDays: 30
+    maxItems: 1000
+  siemExport:
+    observeOnly: true
+    signature: hmac-sha256
+    # templates/control-api.yaml renders this as CONTROL_API_SIEM_EXPORT_MAX_ATTEMPTS (1 to 5).
+    maxAttempts: 3
+    kinds: [https, splunk_hec]
+    splunkSourcetype: "agent_guard:agent_trail"
+    # Chart default only. The SIEM hosts an install allows, its switch and its Secret are operator values
+    # (controlApi.siemExport in values.yaml), because this fragment is authoritative over -f values.
+    allowedHosts: []

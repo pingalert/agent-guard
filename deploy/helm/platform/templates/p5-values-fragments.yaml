@@ -1,0 +1,57 @@
+{{- /*
+ owns the P5 values-fragment load: the sole P5 helm --output writer and owner
+of scripts/helm/compose_p5_values.py. The seven P5 fragments are chart files, each owned by
+its task: context-fw.yaml, taint.yaml, envoy-ai-gw.yaml
+, hybrid-split.yaml, policy-bundle.yaml,
+sre.yaml and clickhouse.yaml.
+They are loaded at render time and are never a closed merge: a missing file renders nothing
+(skip-if-absent) and a present one is carried verbatim, so a later task's fragment lands
+without changing this template. scripts/helm/compose_p5_values.py validates the same seven
+files (a present one must parse); it skips a fragment that is not yet written by its owning
+task and reports the skip.
+*/ -}}
+{{- $contextFw := .Files.Get "values-fragments/context-fw.yaml" -}}
+{{- $taint := .Files.Get "values-fragments/taint.yaml" -}}
+{{- $envoyAiGw := .Files.Get "values-fragments/envoy-ai-gw.yaml" -}}
+{{- $hybridSplit := .Files.Get "values-fragments/hybrid-split.yaml" -}}
+{{- $policyBundle := .Files.Get "values-fragments/policy-bundle.yaml" -}}
+{{- $sre := .Files.Get "values-fragments/sre.yaml" -}}
+{{- $clickhouse := .Files.Get "values-fragments/clickhouse.yaml" -}}
+{{- if or $contextFw $taint $envoyAiGw $hybridSplit $policyBundle $sre $clickhouse }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-p5-values
+  labels:
+    app.kubernetes.io/name: platform-p5-values
+    app.kubernetes.io/component: p5-config
+data:
+{{- if $contextFw }}
+  context-fw.yaml: |
+{{ $contextFw | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $taint }}
+  taint.yaml: |
+{{ $taint | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $envoyAiGw }}
+  envoy-ai-gw.yaml: |
+{{ $envoyAiGw | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $hybridSplit }}
+  hybrid-split.yaml: |
+{{ $hybridSplit | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $policyBundle }}
+  policy-bundle.yaml: |
+{{ $policyBundle | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $sre }}
+  sre.yaml: |
+{{ $sre | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- if $clickhouse }}
+  clickhouse.yaml: |
+{{ $clickhouse | trimSuffix "\n" | indent 4 }}
+{{- end }}
+{{- end }}

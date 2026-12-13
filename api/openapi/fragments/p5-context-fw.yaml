@@ -1,0 +1,217 @@
+# agp.context context firewall. Composed into api/openapi/platform-v1.yaml
+# by scripts/openapi/compose_p5_platform_v1.py (owned by this change). Inline block-style
+# schemas only: components.schemas holds proto-backed schemas exclusively. A SourceACL is the
+# per-source retrieval policy (exact-match principal, purpose and region allowlists and a
+# classification maximum); labeled PII (confidential or secret) may only flow to a
+# destination region in allow_regions. POST /v1/context/retrievals records and decides a
+# RetrievalRequest before any chunk is returned: 201 allow, 403 deny (recorded, the fixed
+# reason is the only ErrorV1 detail). The retrieval proxy (internal/exec/contextfw) consumes
+# the allow decision, stamps provenance on every chunk and taint onto ActionEnvelopeV1
+# labels/classification before any model or tool call. With agp.context off every path is
+# an indistinguishable 404. Mutations are idempotent per trusted idempotency key: a replay
+# returns the original, the same key with a different body is 409. Unknown fields are 400.
+# A SourceACL also carries the source's injection terms: injection_threshold and
+# on_injection decide what the retrieval proxy does with a chunk whose injection score reaches
+# the threshold.
+paths:
+  /v1/context/sources/{source_id}/acl:
+    get:
+      operationId: getContextSourcesBySourceIdAcl
+      security:
+        - sessionCookie: []
+      summary: Read a context source ACL (agp.context; agent.manage)
+      parameters:
+        - &ctxSourceId {name: source_id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Source ACL with its policy digest
+          content:
+            application/json:
+              schema: &ctxACLView
+                type: object
+                required: [tenant_id, source_id, allow_principals, allow_purposes, max_classification, allow_regions, injection_threshold, on_injection, version, policy_digest, updated_at]
+                properties:
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  source_id:
+                    type: string
+                    format: uuid
+                  allow_principals: &ctxPrincipals
+                    type: array
+                    minItems: 1
+                    maxItems: 64
+                    uniqueItems: true
+                    items:
+                      type: string
+                      format: uuid
+                  allow_purposes: &ctxPurposes
+                    type: array
+                    minItems: 1
+                    maxItems: 64
+                    uniqueItems: true
+                    items: &ctxPurpose
+                      type: string
+                      description: Dotted purpose name (support.answer style)
+                      pattern: '^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$'
+                  max_classification: &ctxClassification
+                    type: string
+                    enum: [public, internal, confidential, secret]
+                  allow_regions: &ctxRegions
+                    type: array
+                    maxItems: 64
+                    uniqueItems: true
+                    description: Regions labeled PII (confidential or above, or the pii taint label) may flow to; empty means none
+                    items: &ctxRegion
+                      type: string
+                      pattern: '^[a-z][a-z0-9-]{1,31}$'
+                  injection_threshold: &ctxInjectionThreshold
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                    description: Injection score (0..100) at which a retrieved chunk of this source trips on_injection; default 70 (the platform default)
+                  on_injection: &ctxOnInjection
+                    type: string
+                    enum: [deny, quarantine, label]
+                    description: What the retrieval proxy does with a chunk at or above injection_threshold. deny (default) denies the retrieval (injection_probe); quarantine delivers the chunk with the injection-suspect taint label on the chunk and the envelope. No platform policy acts on that label yet, so today quarantine forwards the chunk to the destination just as label does and only records the label; label delivers it marked injection_suspect with its taint unchanged. A scanner that cannot read the chunk (oversized, unparseable, not configured) denies whatever the action
+                  version:
+                    type: integer
+                    minimum: 1
+                  policy_digest: &ctxDigest
+                    type: string
+                    pattern: '^sha256:[0-9a-f]{64}$'
+                    description: Digest of the ACL terms and version; stamped into every chunk's provenance
+                  updated_at:
+                    type: string
+                    format: date-time
+        '400': &ctxInvalid
+          description: Unknown query parameter, malformed, missing or null field, or unsafe idempotency key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &ctxUnauthenticated
+          description: Missing or invalid caller credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &ctxForbidden
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &ctxNotFound
+          description: agp.context off, or the source is unknown or belongs to another tenant (indistinguishable)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &ctxUnavailable
+          description: A dependency (database) is unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    put:
+      operationId: putContextSourcesBySourceIdAcl
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: 'Create or replace a context source ACL (agp.context; agent.manage); each replacement increments version; injection_threshold and on_injection are optional (absent or null: 70 and deny)'
+      parameters:
+        - *ctxSourceId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allow_principals, allow_purposes, max_classification, allow_regions]
+              properties:
+                allow_principals: *ctxPrincipals
+                allow_purposes: *ctxPurposes
+                max_classification: *ctxClassification
+                allow_regions: *ctxRegions
+                injection_threshold: *ctxInjectionThreshold
+                on_injection: *ctxOnInjection
+      responses:
+        '200':
+          description: Stored ACL (or the original on an idempotent replay); audit row and agp.context.acl.updated event written in the same transaction
+          content: {application/json: {schema: *ctxACLView}}
+        '400': *ctxInvalid
+        '401': *ctxUnauthenticated
+        '403': *ctxForbidden
+        '404': *ctxNotFound
+        '409':
+          description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *ctxUnavailable
+  /v1/context/retrievals:
+    post:
+      operationId: postContextRetrievals
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Authorize a RetrievalRequest against the source ACL before any chunk is returned (agp.context; agent.manage; principal must be the caller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [principal, purpose, source_id, query_ref, classification, destination]
+              properties:
+                principal:
+                  type: string
+                  format: uuid
+                  description: Must equal the authenticated caller
+                purpose: *ctxPurpose
+                source_id:
+                  type: string
+                  format: uuid
+                query_ref:
+                  type: string
+                  description: ObjectStore key under the caller's tenant prefix (tenants/{tenant}/...); the query text never enters the control plane
+                classification: &ctxClassifications
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  uniqueItems: true
+                  items: *ctxClassification
+                destination: &ctxDestination
+                  type: object
+                  required: [kind, id, region]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [model, tool]
+                    id:
+                      type: string
+                      pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'
+                    region: *ctxRegion
+      responses:
+        '201':
+          description: Allowed and recorded (or the original on an idempotent replay); audit row and agp.context.retrieval.allowed event in the same transaction. The retrieval proxy enforces max_classification and allow_regions on every chunk
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, source_id, purpose, classification, destination, decision, max_classification, allow_regions, injection_threshold, on_injection, policy_digest, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  source_id:
+                    type: string
+                    format: uuid
+                  purpose: *ctxPurpose
+                  classification: *ctxClassifications
+                  destination: *ctxDestination
+                  decision:
+                    type: string
+                    enum: [allow]
+                  max_classification: *ctxClassification
+                  allow_regions: *ctxRegions
+                  injection_threshold: *ctxInjectionThreshold
+                  on_injection: *ctxOnInjection
+                  policy_digest: *ctxDigest
+                  created_at:
+                    type: string
+                    format: date-time
+        '400': *ctxInvalid
+        '401': *ctxUnauthenticated
+        '403':
+          description: Caller lacks agent.manage or is not the principal, or the ACL denies (recorded with an agp.context.retrieval.denied event); details holds exactly one of principal_not_allowed, purpose_not_allowed, classification_exceeds_max, region_not_allowed, acl_invalid
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *ctxNotFound
+        '409':
+          description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *ctxUnavailable

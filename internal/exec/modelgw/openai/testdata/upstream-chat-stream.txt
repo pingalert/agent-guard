@@ -1,0 +1,20 @@
+: a recorded OpenAI-compatible chat.completion.chunk stream (fixture, no credential, no personal data)
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","system_fingerprint":"fp_fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"","upstream_extra":"dropped"},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[{"index":0,"delta":{"content":"Refunding order 42 <now> & then."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture_1","type":"function","function":{"name":"refund","arguments":""}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"id\":"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+: keep-alive
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"42}"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls"}],"usage":null}
+
+data: {"id":"chatcmpl-upstream-fixture","object":"chat.completion.chunk","created":1764633000,"model":"upstream-model-0","choices":[],"usage":{"prompt_tokens":57,"completion_tokens":21,"total_tokens":78}}
+
+data: [DONE]
+

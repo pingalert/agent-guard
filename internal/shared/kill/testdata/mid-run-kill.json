@@ -1,0 +1,37 @@
+{
+  "description": "Mid-run kill drill: an agent run is already calling tools when an operator engages POST /v1/kill at agent scope; the next tool call must be denied before any side effect, under the short test TTL and always before 30s. Only the fabric (Valkey + signed file fallback) and the gateway poller are involved; no AGP worker participates in enforcement.",
+  "ttl_seconds": 2,
+  "deadline_seconds": 30,
+  "tenant_id": "01999999-0000-7000-8000-000000000001",
+  "operator": {
+    "principal_id": "01999999-0000-7000-8000-0000000000c1",
+    "role": "operator",
+    "idempotency_key": "kill-drill-mid-run-1"
+  },
+  "run": {
+    "agent_id": "01999999-0000-7000-8000-0000000000a1",
+    "agent_version_id": "01999999-0000-7000-8000-0000000000b1",
+    "purpose": "support.triage",
+    "tools": ["dataset.read", "dataset.write", "github.pr.merge"],
+    "calls_before_kill": 5,
+    "call_interval_ms": 100
+  },
+  "bystander": {
+    "agent_id": "01999999-0000-7000-8000-0000000000a2",
+    "agent_version_id": "01999999-0000-7000-8000-0000000000b2",
+    "purpose": "support.triage",
+    "tool": "dataset.read"
+  },
+  "kill": {
+    "scope": "agent",
+    "scope_id": "01999999-0000-7000-8000-0000000000a1",
+    "reason": "drill: runaway tool loop"
+  },
+  "expect": {
+    "engage_status": 201,
+    "max_deny_latency_seconds": 5,
+    "denied_scope": "agent",
+    "side_effects_after_first_deny": 0,
+    "bystander_allowed": true
+  }
+}

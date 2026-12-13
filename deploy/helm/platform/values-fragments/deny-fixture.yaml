@@ -1,0 +1,23 @@
+# Fragment owned by (Control Starter deny fixture). Not
+# merged into deploy/helm/platform/values.yaml or any values-*.yaml by this
+# change: helm compose (scripts/helm/compose_p3_values.py) is owned by
+# and must not be invoked here. values.schema.json (closed,
+# additionalProperties: false at the root) rejects the top-level agp key --
+# the same blocker agp-core.yaml, agp-tools.yaml, and marketplace.yaml
+# already record for their own agp.* keys; see this change's evidence
+# blocked_by rather than editing the schema.
+#
+# agp.controlStarter gates the seeded dummy privileged capability
+# (controlstarter.dummy.privileged.execute,
+# internal/modules/governance/denydemo) used only to demonstrate envelope
+# authentication, OPA deny-by-default, audit, and operator-visible denial
+# before any customer webhook is connected. Disabled (the default) means no
+# route, UI navigation, consumer, workflow, or desired workload, and every
+# path is an indistinguishable 404. It is dry-run only: this fragment never
+# enables a production executor or customer webhook regardless of value, and
+# no control migration for it exists yet (none is required -- the fixture
+# writes only an audit row through the existing P0 audit_events table).
+agp:
+  controlStarter:
+    enabled: false
+    dryRunOnly: true

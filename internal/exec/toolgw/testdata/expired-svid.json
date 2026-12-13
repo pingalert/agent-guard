@@ -1,0 +1,51 @@
+{
+  "description": "Recorded, public-only SPIRE 1.15.3 material for CI (no private keys). The Tool Gateway must accept the X.509-SVID only inside its validity window and reject it, and the already-expired JWT-SVID, before execute. The JWT-SVID is stored as its three compact-JWS segments so no scanner sees a bearer token.",
+  "provenance": "Recorded 2026-09-30 from a local docker run of the pinned SPIRE server/agent (join_token node attestation, unix workload attestor uid 1000, entry x509SVIDTTL=60s jwtSVIDTTL=60s): spire-agent api fetch x509|jwt -output json and spire-server bundle show -format spiffe.",
+  "spire_version": "1.15.3",
+  "server_image": "ghcr.io/spiffe/spire-server:1.15.3@sha256:4082f30d3e0ddc4000a171392c4ea174345ee44d161ee917c70b97b2ecfba141",
+  "agent_image": "ghcr.io/spiffe/spire-agent:1.15.3@sha256:41b0dcd8b258a69db9e2768292a060766fb76fd866e4bc925849981ea1b825ff",
+  "trust_domain": "platform.local",
+  "spiffe_id": "spiffe://platform.local/tenant/01999999-0000-7000-8000-000000000001/agent/01999999-0000-7000-8000-0000000000e7",
+  "tenant_id": "01999999-0000-7000-8000-000000000001",
+  "agent_id": "01999999-0000-7000-8000-0000000000e7",
+  "jwt_issuer": "https://spire.platform.local",
+  "audience": "tool-gw",
+  "x509_svid": {
+    "chain_der_b64": [
+      "MIICZzCCAg2gAwIBAgIQfYBzguy6PTvvvqCJ3cNiVzAKBggqhkjOPQQDAjBQMQswCQYDVQQGEwJVUzEPMA0GA1UEChMGU1BJRkZFMTAwLgYDVQQFEycyNTQ3ODk3MDYwNTg2MzY3OTE4OTYxMjA0OTM4OTM1MjQ5MzYyNDcwHhcNMjYwOTMwMTIyOTA2WhcNMjYwOTMwMTIzMDE2WjAdMQswCQYDVQQGEwJVUzEOMAwGA1UEChMFU1BJUkUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATRg9HI8gBpRtyo341VbNeu4y4MnCLiepMbLrbRbzFRRqTdjSQsC+liNRkwMbUAV2uQd/BKWLEDWYHt9AkuoPqio4H7MIH4MA4GA1UdDwEB/wQEAwIDqDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQUXjp39f8kayqvc4W2B+DIzOFokUkwHwYDVR0jBBgwFoAUD4WZrHOiErcQFlrsTrE/nyw259kweQYDVR0RBHIwcIZuc3BpZmZlOi8vcGxhdGZvcm0ubG9jYWwvdGVuYW50LzAxOTk5OTk5LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMS9hZ2VudC8wMTk5OTk5OS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwZTcwCgYIKoZIzj0EAwIDSAAwRQIhAMXy4mzMx62JiGH7nHERN1J8GfwEcnH8X9gKQ/AtRkoKAiAcCTF0X2VBRU+/7cRqVxLUmffFBk6UFxgEZVGa9v9NqQ=="
+    ],
+    "not_before": "2026-09-30T12:29:06Z",
+    "not_after": "2026-09-30T12:30:16Z",
+    "serial": "7d807382ecba3d3befbea089ddc36257"
+  },
+  "jwt_svid": {
+    "header_b64url": "eyJhbGciOiJFUzI1NiIsImtpZCI6InVRY3VsQnVaRFJtMG9hc3FqbUNWUWhNNUpkYjNpSm1kIiwidHlwIjoiSldUIn0",
+    "payload_b64url": "eyJhdWQiOlsidG9vbC1ndyJdLCJleHAiOjE3OTA3NzE0MjIsImlhdCI6MTc5MDc3MTM2MiwiaXNzIjoiaHR0cHM6Ly9zcGlyZS5wbGF0Zm9ybS5sb2NhbCIsInN1YiI6InNwaWZmZTovL3BsYXRmb3JtLmxvY2FsL3RlbmFudC8wMTk5OTk5OS0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEvYWdlbnQvMDE5OTk5OTktMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGU3In0",
+    "signature_b64url": "a5pNa_-7jtyDw2I_ZZNb_PbjG9q6eLI1-zCBJUcRYLE7VpzFHZEFFBPJSTcOuY3rg9LZARtZO4qOrhRZ_s_x0g",
+    "issued_at": "2026-09-30T12:29:22Z",
+    "expires_at": "2026-09-30T12:30:22Z"
+  },
+  "bundle_spiffe": {
+    "keys": [
+      {
+        "use": "x509-svid",
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "AUjdU5p7rXstDM_BARLKEb_yQyLxXq0qw3Te_u9za-w",
+        "y": "vMjQuVhBzUBI2xCz0BrfPXTTqZzWRy1R_UUgvzebVsw",
+        "x5c": [
+          "MIICBTCCAaugAwIBAgIRAL+utmKZPQxSMMMrmpOIVjcwCgYIKoZIzj0EAwIwUDELMAkGA1UEBhMCVVMxDzANBgNVBAoTBlNQSUZGRTEwMC4GA1UEBRMnMjU0Nzg5NzA2MDU4NjM2NzkxODk2MTIwNDkzODkzNTI0OTM2MjQ3MB4XDTI2MDkzMDEyMjg1NloXDTI2MTAwMTEyMjkwNlowUDELMAkGA1UEBhMCVVMxDzANBgNVBAoTBlNQSUZGRTEwMC4GA1UEBRMnMjU0Nzg5NzA2MDU4NjM2NzkxODk2MTIwNDkzODkzNTI0OTM2MjQ3MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAUjdU5p7rXstDM/BARLKEb/yQyLxXq0qw3Te/u9za+y8yNC5WEHNQEjbELPQGt89dNOpnNZHLVH9RSC/N5tWzKNmMGQwDgYDVR0PAQH/BAQDAgEGMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0OBBYEFA+FmaxzohK3EBZa7E6xP58sNufZMCIGA1UdEQQbMBmGF3NwaWZmZTovL3BsYXRmb3JtLmxvY2FsMAoGCCqGSM49BAMCA0gAMEUCIQDF8Mx+wh3nBXZspzQuxyut2u8ealkdDCFqvKs7lJ3dOAIgc4T/RWaL2B5yHweEefLOU58481QcqnEUoq/c0hKB/wE="
+        ]
+      },
+      {
+        "use": "jwt-svid",
+        "kty": "EC",
+        "kid": "uQculBuZDRm0oasqjmCVQhM5Jdb3iJmd",
+        "crv": "P-256",
+        "x": "0N-sy8fiT3kgeKahIhCjAGL14avNM97Xvfgizwo61eU",
+        "y": "0Wgy2JUzbM-I1IFUVk2q_i89vopXH2PrHsUZ2jbPEOA"
+      }
+    ],
+    "spiffe_sequence": 1
+  }
+}

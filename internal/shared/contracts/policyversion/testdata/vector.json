@@ -1,0 +1,55 @@
+{
+  "comment": "Signature contract of a policy version (internal/shared/contracts/policyversion). The key pair was generated in memory by `go test -run TestVector -update-vector`; only its public half is here.",
+  "tenant_id": "018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d",
+  "version": 7,
+  "template_id": "tool-access",
+  "template_digest": "sha256:9fbf71341f7fef75f8f801703931e3ff6afefc47de51cbdd047351ff8be40d6e",
+  "overlay": {
+    "deny_capabilities": [
+      "crm.export"
+    ],
+    "capabilities": [
+      {
+        "max_risk": "medium",
+        "capability": "kb.search",
+        "principal_types": [
+          "agent",
+          "user"
+        ]
+      },
+      {
+        "capability": "billing.lookup",
+        "principal_types": [
+          "agent"
+        ],
+        "max_risk": "low",
+        "environments": [
+          "local",
+          "staging"
+        ]
+      }
+    ],
+    "pre_approvals": [
+      {
+        "agent_id": "018f6b2a-7c3e-7a11-8b4d-000000000001",
+        "capability": "billing.lookup",
+        "max_per_day": 20
+      }
+    ],
+    "deny_agent_capabilities": [
+      {
+        "capability": "kb.search",
+        "agent_id": "018f6b2a-7c3e-7a11-8b4d-000000000009"
+      }
+    ]
+  },
+  "overlay_canonical": "{\"capabilities\":[{\"capability\":\"kb.search\",\"max_risk\":\"medium\",\"principal_types\":[\"agent\",\"user\"]},{\"capability\":\"billing.lookup\",\"environments\":[\"local\",\"staging\"],\"max_risk\":\"low\",\"principal_types\":[\"agent\"]}],\"deny_agent_capabilities\":[{\"agent_id\":\"018f6b2a-7c3e-7a11-8b4d-000000000009\",\"capability\":\"kb.search\"}],\"deny_capabilities\":[\"crm.export\"],\"pre_approvals\":[{\"agent_id\":\"018f6b2a-7c3e-7a11-8b4d-000000000001\",\"capability\":\"billing.lookup\",\"max_per_day\":20}]}",
+  "overlay_digest": "sha256:e55320aa5ccfe4eafff464d81e4b3eb19c5b5f5beeff427e19debe736ded2a9c",
+  "content_digest": "sha256:b491bdd147a18236d912b82ed8119d802e897f762a323c9f1bc6e628d932ea78",
+  "published_at": "2026-10-11T09:30:00.123456Z",
+  "canonical_message": "ent-harness/policy-version/v1\ntenant_id=018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d\nversion=7\ntemplate_id=tool-access\ntemplate_digest=sha256:9fbf71341f7fef75f8f801703931e3ff6afefc47de51cbdd047351ff8be40d6e\noverlay_digest=sha256:e55320aa5ccfe4eafff464d81e4b3eb19c5b5f5beeff427e19debe736ded2a9c\npublished_at=2026-10-11T09:30:00.123456Z\n",
+  "message_sha256": "7d5143134b4f65e3f8b66c03be1175e58db31998d4b82efeeda15c35a4cc25cf",
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE9cZzFJeffVw0y+gvKC4BCBzH/J8r\nmS/t0qavEBcI5sobAmq4J+BouPRG2McAxhM95pe6XmLGroeQK6npbAsJuA==\n-----END PUBLIC KEY-----\n",
+  "key_id": "d1ab9de0df87b114b1c3ae4bf709aba1db67925499222d421e21c75956b9f9ff",
+  "signature": "MEUCIQCh9exzdnBo8frFCeu6E57Icl5O5CZWF5VFs4bFdymsJwIgEpsl6zA50TKOn7+M89heaOnenKB5HJhKXsRMpGG7Lv4="
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.shadow.connector.updated.json",
+  "title": "agp.shadow.connector.updated",
+  "description": "A shadow-discovery connector was renamed, enabled or disabled.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.shadow.connector.updated"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "kind",
+        "enabled",
+        "deleted",
+        "endpoint_sha256",
+        "auth_ref_sha256",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "The connector kind (http_inventory)."
+        },
+        "enabled": {
+          "type": "string",
+          "description": "Whether the connector is enabled after the change: true or false."
+        },
+        "deleted": {
+          "type": "string",
+          "description": "Whether the connector is deleted after the change: true or false."
+        },
+        "endpoint_sha256": {
+          "type": "string",
+          "description": "Digest of the feed endpoint (never the endpoint)."
+        },
+        "auth_ref_sha256": {
+          "type": "string",
+          "description": "Digest of the credential's SecretProvider name (never the name or the credential)."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777776a",
+      "source": "urn:pingalert:agentguard:agp:shadow",
+      "type": "agp.shadow.connector.updated",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-12-06T09:00:00.123456Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/shadow-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "kind": "http_inventory",
+        "enabled": "true",
+        "deleted": "false",
+        "endpoint_sha256": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "auth_ref_sha256": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "request_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "envelope_sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ent-harness:policy-template:tool-injection:overlay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "capabilities"
+  ],
+  "properties": {
+    "capabilities": {
+      "description": "One rule per capability. A capability with no rule is denied.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "capability",
+          "principal_types",
+          "max_risk"
+        ],
+        "properties": {
+          "capability": {
+            "$ref": "#/$defs/capability"
+          },
+          "principal_types": {
+            "description": "The principal types that may call the capability.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "agent",
+                "user",
+                "service"
+              ]
+            }
+          },
+          "max_risk": {
+            "description": "The highest risk level the capability is allowed at. Risk level HIGH is always denied.",
+            "enum": [
+              "low",
+              "medium"
+            ]
+          },
+          "environments": {
+            "description": "The environments the rule applies in. Omitted: every environment.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "local",
+                "ci",
+                "staging",
+                "prod-saas",
+                "dedicated",
+                "hybrid-control",
+                "hybrid-dp",
+                "airgap"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "deny_capabilities": {
+      "description": "Capabilities denied for every caller. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/capability"
+      }
+    },
+    "deny_agent_capabilities": {
+      "description": "One capability denied for one agent. A deny wins over a rule.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agent_id",
+          "capability"
+        ],
+        "properties": {
+          "agent_id": {
+            "$ref": "#/$defs/agent_id"
+          },
+          "capability": {
+            "$ref": "#/$defs/capability"
+          }
+        }
+      }
+    },
+    "pre_approvals": {
+      "description": "Capped pre-approvals: an agent may call a capability without a human hold up to max_per_day times a day. Read by the risk gate; the policy itself ignores them.",
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agent_id",
+          "capability",
+          "max_per_day"
+        ],
+        "properties": {
+          "agent_id": {
+            "$ref": "#/$defs/agent_id"
+          },
+          "capability": {
+            "$ref": "#/$defs/capability"
+          },
+          "max_per_day": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      }
+    },
+    "injection": {
+      "description": "Instruction checks (S3) over the instruction source and intent the Tool Gateway puts in the policy input. Omitted, or every switch off: the template decides exactly as Tool access.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "description": "Deny (or hold for approval) a call that carries an untrusted segment (tool output, web or file text) whose injection score reaches the threshold.",
+          "type": "boolean"
+        },
+        "threshold": {
+          "description": "The injection score at which an untrusted segment trips the check, on the 0..100 scale the decisions list shows. Default 70.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "outcome": {
+          "description": "What a tripped check answers: deny (default) or require_approval.",
+          "enum": [
+            "deny",
+            "require_approval"
+          ]
+        },
+        "instruction_authority": {
+          "description": "Deny a call whose tool or arguments differ from what the trusted instruction asked for (the intent) when untrusted text is present; an allowed call without an intent is recorded instruction_authority_not_checkable.",
+          "type": "boolean"
+        },
+        "task_alignment": {
+          "description": "Deny a call, made with untrusted text present, of a tool that is neither the intent's nor one the run was already allowed to call. Needs the run's history in the policy input; without it the check does nothing.",
+          "type": "boolean"
+        },
+        "on_model_unavailable": {
+          "description": "What a call does when the gateway's model classifier did not score an untrusted segment (no usable answer, the deadline, the budget, or the exec.modelgw pack off for the tenant; the segment carries the signal model_unavailable or model_pack_off and keeps its heuristic score): allow (default) decides by the other checks, deny answers deny, hold answers require_approval (at the Tool Gateway that is a 403 deny with no approval created, so it blocks exactly as deny does; only the label differs); reason injection_model_unavailable. Only matters where the gateway has a model configured.",
+          "enum": [
+            "allow",
+            "deny",
+            "hold"
+          ]
+        },
+        "require_segments": {
+          "description": "Deny a call that carries no instruction text (no segments and no instruction), reason instruction_source_missing, so the checks above cannot be skipped by sending none. Applies to every caller.",
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+  },
+  "default": {
+    "capabilities": []
+  }
+}

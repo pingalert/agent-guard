@@ -1,0 +1,66 @@
+topology: local
+# the governance plane is on in the demo topologies (local, dedicated,
+# hybrid-control). agp.core/agp.tools stay off: their fragments are global (C5-D2).
+modules:
+  quality:
+    enabled: false
+  governance:
+    enabled: true
+# demo wiring. Local is the only values file that commits packsDefault.
+# The mock model gateway renders only with an https object store (none here: values-local's MinIO
+# endpoint is plain HTTP), so a plain install renders no gateway; the kind demo sets one.
+controlApi:
+  mockAuth: true
+  packsDefault: enabled
+  auditTrail: true
+  statusPage: true
+  entitlements: all-packs
+  runtime: script
+  modelGateway:
+    mock: true
+# The compose demo identity; the UI injects it only in its own local mode.
+ui:
+  localTenantID: 018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d
+  localPrincipalID: 018f6b2a-7c3e-7a11-9b4d-9e0f1a2b3c4e
+# The superuser DSN for the migrate Job only; control-api's DSN is tenancy_app (templates/postgres.yaml).
+migrations:
+  secretName: platform-migrate-credentials
+localCredentials:
+  enabled: true
+postgres:
+  enabled: true
+idp:
+  protocol: oidc
+  issuerName: local
+  issuer: http://oidc-mock:8080/local
+  clientID: agent-guard
+  audience: agent-guard
+  secretName: oidc-client-secret
+  mock:
+    image: ghcr.io/navikt/mock-oauth2-server:6.0.2@sha256:b538810afd589d42fbfb856c588c2065eaeed1dc528d6c532972048e67fc2aff
+    config: deploy/local/oidc-mock/config.yaml
+secretProvider:
+  backend: local-stub
+  note: local stub only; not a production secret backend and not chart conformance
+session:
+  cookie:
+    name: ag_session
+    httpOnly: true
+    secure: true
+    sameSite: Lax
+  idleTTL: 15m
+  absoluteTTL: 8h
+valkey:
+  enabled: true
+  sessionPrefix: session:t/
+objectStore:
+  endpoint: http://minio:9000
+  secretName: object-store-credentials
+# when exec.temporal is enabled here, run the in-chart Temporal 1.32.0 server
+# (namespace platform-<topology>).
+temporal:
+  server:
+    enabled: true
+# No verdict signing key (the binaries write and verify rows unsigned in local only).
+verdictSigning:
+  existingSecret: ""

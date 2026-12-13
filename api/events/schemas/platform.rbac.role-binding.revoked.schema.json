@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.rbac.role-binding.revoked.json",
+  "title": "platform.rbac.role-binding.revoked",
+  "description": "A role binding was revoked.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.rbac.role-binding.revoked"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/role-binding-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "subject_kind",
+        "role",
+        "scope_kind",
+        "state",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "subject_kind": {
+          "type": "string",
+          "description": "Kind of the binding subject: principal or group."
+        },
+        "role": {
+          "type": "string",
+          "description": "Bound role name."
+        },
+        "scope_kind": {
+          "type": "string",
+          "description": "Kind of the binding scope: agent_set."
+        },
+        "state": {
+          "type": "string",
+          "description": "Binding state after the write: revoked."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "SHA-256 hex digest binding the idempotency key to the request."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the binding envelope."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777731",
+      "source": "urn:pingalert:agentguard:platform:rbac",
+      "type": "platform.rbac.role-binding.revoked",
+      "subject": "018f7777-7777-7777-8777-777777777732",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/role-binding-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "subject_kind": "principal",
+        "role": "auditor",
+        "scope_kind": "agent_set",
+        "state": "revoked",
+        "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "envelope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  ]
+}

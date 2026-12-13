@@ -1,0 +1,40 @@
+# Collector image: docker.io/otel/opentelemetry-collector-contrib:0.161.0@sha256:fd328de2552466ad78385e1b1289c3f2402b1c45f265b252aab1955b42845ac1
+# Not started by default. OTEL_EGRESS_ENDPOINT must be explicitly supplied by the operator.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: control-api
+          metrics_path: /metrics
+          static_configs:
+            - targets: ["host.docker.internal:8080"]
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+  batch:
+    send_batch_size: 256
+    timeout: 5s
+exporters:
+  otlphttp:
+    endpoint: ${env:OTEL_EGRESS_ENDPOINT}
+    sending_queue:
+      enabled: true
+      queue_size: 256
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 30s
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp]
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp]

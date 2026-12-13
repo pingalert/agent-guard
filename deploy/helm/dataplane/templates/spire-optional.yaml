@@ -1,0 +1,127 @@
+{{- /*
+Optional SPIRE agent (task text "optional ... SPIRE"). spire.enabled false
+(the default) renders nothing -- no workload, nothing desired. This is only the agent: the
+SPIRE server for the hybrid topology is the platform/control chart's own
+templates/spire-server.yaml (owned by, agp.identity.spire, not edited by this
+chart); this agent attests data-plane pods and fetches SVIDs from that already-pinned
+server over spire.serverAddress. SPIRE 1.15.3 is required in staging, dedicated and hybrid;
+FakeIssuer is local-only and is never this chart's runtime issuer. The image is the exact
+digest deploy/toolchain.toml and deploy/images.lock pin; this chart never invents a
+SPIRE version or digest.
+
+agp.hybrid.enabled false also renders nothing, even if
+spire.enabled is true. The agent now gets a minimal config
+(ConfigMap below, insecure_bootstrap true) and an emptyDir Workload API socket volume so the
+process has somewhere to read from and write to, rather than referencing paths nothing
+provides. insecure_bootstrap is a documented, deliberate limitation, not a production trust
+path: this change defines no join-token or pre-shared trust-bundle flow, so the agent cannot
+otherwise establish initial trust in the SPIRE server; a follow-on task must replace it
+before this agent is used for anything beyond a local/kind smoke of the render.
+
+the Workload API socket directory is the node path /run/spire/sockets (hostPath,
+DirectoryOrCreate), the path tool-gw mounts read-only, so its pods see the agent's agent.sock; it was a pod-private emptyDir that no workload could read.
+The kubelet creates that directory root:root 0755, so, as the platform agent does
+(deploy/helm/platform/templates/spire-agent.yaml), the container runs as UID 0 with every
+capability dropped, no privilege escalation and a read-only root filesystem; hostPID and hostNetwork
+stay false. A hostPath plus UID 0 needs a namespace Pod Security profile that admits them.
+*/ -}}
+{{- if and .Values.agp.hybrid.enabled .Values.spire.enabled }}
+{{- if not (regexMatch "^[^@\\s]+@sha256:[0-9a-f]{64}$" (.Values.spire.agentImage | toString)) }}
+{{- fail "spire.agentImage must be pinned by sha256 digest" }}
+{{- end }}
+{{- if ne .Values.spire.agentImage "ghcr.io/spiffe/spire-agent:1.15.3@sha256:41b0dcd8b258a69db9e2768292a060766fb76fd866e4bc925849981ea1b825ff" }}
+{{- fail "spire.agentImage must be the pinned SPIRE 1.15.3 agent digest from deploy/toolchain.toml" }}
+{{- end }}
+{{- if not .Values.spire.serverAddress }}
+{{- fail "spire.serverAddress is required when spire.enabled is true" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hybrid-spire-agent-config
+  labels:
+    app.kubernetes.io/name: hybrid-spire-agent
+    app.kubernetes.io/component: data-plane
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+data:
+  agent.conf: |
+    agent {
+      data_dir = "/run/spire/data"
+      log_level = "WARN"
+      server_address = {{ .Values.spire.serverAddress | quote }}
+      server_port = {{ .Values.spire.serverPort | int | quote }}
+      socket_path = "/run/spire/sockets/agent.sock"
+      trust_domain = "hybrid.agent-guard.invalid"
+      # LIMITATION: no join-token or pre-shared trust-bundle flow is
+      # defined by this chart; insecure_bootstrap is the only way this agent can reach an
+      # initial trust decision without one. Do not rely on this for a real customer install.
+      insecure_bootstrap = true
+    }
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: hybrid-spire-agent
+  labels:
+    app: hybrid-spire-agent
+    app.kubernetes.io/name: hybrid-spire-agent
+    app.kubernetes.io/component: data-plane
+    app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+    platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+spec:
+  selector:
+    matchLabels:
+      app: hybrid-spire-agent
+  template:
+    metadata:
+      labels:
+        app: hybrid-spire-agent
+        app.kubernetes.io/name: hybrid-spire-agent
+        app.kubernetes.io/component: data-plane
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
+    spec:
+      automountServiceAccountToken: false
+      hostPID: false
+      hostNetwork: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: spire-agent
+          image: {{ .Values.spire.agentImage | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config
+            - /run/spire/config/agent.conf
+          env:
+            - name: SPIRE_SERVER_ADDRESS
+              value: {{ .Values.spire.serverAddress | quote }}
+          resources:
+{{ toYaml .Values.spire.resources | indent 12 }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: config
+              mountPath: /run/spire/config
+              readOnly: true
+            - name: sockets
+              mountPath: /run/spire/sockets
+            - name: data
+              mountPath: /run/spire/data
+      volumes:
+        - name: config
+          configMap:
+            name: hybrid-spire-agent-config
+        - name: sockets
+          hostPath:
+            path: /run/spire/sockets
+            type: DirectoryOrCreate
+        - name: data
+          emptyDir: {}
+{{- end }}

@@ -1,0 +1,39 @@
+# the demo LangGraph agent (Compose service demo-agent, profile agent). The
+# one Python image of the repository, pinned by tag and index digest (deploy/toolchain.toml,
+# deploy/images.lock), and LangGraph with every transitive distribution from the hashed lock
+# examples/attach-langgraph/requirements.lock (regenerate: examples/attach-langgraph/lock.sh). The
+# build installs only what the lock names, by hash, as binary wheels, with no dependency resolution;
+# the agent source, the in-repo attach SDK and the packaged middleware over it (standard library only) are copied, not installed.
+# Build inputs are scripts/local_compose.py COPY_FILES["demoagent"] and COPY_DIRS["demoagent"];
+# scripts/test_local_compose.py checks both against this file. Local demo only.
+#
+# Stages: deps (the locked site-packages), test (the graph against a fake transport; not part of the
+# image: docker build --target test -f deploy/local/Dockerfile.demo-agent .), and the runtime.
+FROM docker.io/library/python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS deps
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /build
+COPY examples/attach-langgraph/requirements.lock ./examples/attach-langgraph/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: --no-compile \
+      --target /opt/demo-agent/site -r examples/attach-langgraph/requirements.lock
+
+FROM deps AS test
+COPY sdks/python/src/agent_guard_attach ./sdks/python/src/agent_guard_attach
+COPY sdks/python/src/agent_guard ./sdks/python/src/agent_guard
+COPY examples/attach-langgraph/demo_agent ./examples/attach-langgraph/demo_agent
+COPY examples/attach-langgraph/image_tests ./examples/attach-langgraph/image_tests
+ENV PYTHONPATH=/build/examples/attach-langgraph:/build/sdks/python/src:/opt/demo-agent/site \
+    LANGSMITH_TRACING=false
+USER 65532:65532
+RUN python -m unittest discover -v -s examples/attach-langgraph/image_tests -t examples/attach-langgraph
+
+FROM docker.io/library/python:3.14.8-slim-trixie@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LANGSMITH_TRACING=false \
+    PYTHONPATH=/opt/demo-agent/app:/opt/demo-agent/site
+WORKDIR /opt/demo-agent/app
+COPY --from=deps /opt/demo-agent/site /opt/demo-agent/site
+COPY sdks/python/src/agent_guard_attach ./agent_guard_attach
+COPY sdks/python/src/agent_guard ./agent_guard
+COPY examples/attach-langgraph/demo_agent ./demo_agent
+USER 65532:65532
+EXPOSE 8445
+ENTRYPOINT ["python", "-m", "demo_agent"]

@@ -1,0 +1,80 @@
+# agp.sre alert rules as code (DoD). A standalone PrometheusRule custom
+# resource (apiVersion monitoring.coreos.com/v1, already used by
+# deploy/helm/platform/templates/prometheusrules.yaml — not an invented pin) rather than a
+# Helm template: this change's module placement does not include editing that chart's
+# templates, so wiring this file into a live Release is a follow-on task's job, mirroring
+# how deploy/monitoring/rules/p0.yaml is hand-mirrored into its own Helm template today.
+#
+# Every metric name below is exported by internal/modules/governance/sre (cost.go, slo.go,
+# recommend.go) and cross-checked against this exact file by
+# TestMetricNamesMatchDeployArtifacts (internal/modules/governance/sre/runaway_test.go), so
+# the two cannot silently drift apart. No Grafana/Prometheus/ClickHouse version is pinned
+# here; validate_alerts.py-style structural checks are this change's own
+# TestMetricNamesMatchDeployArtifacts, since scripts/monitoring/validate_alerts.py is owned
+# by the task that introduced deploy/monitoring/rules and is not extended here.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: p5-agent-sre
+  labels:
+    app.kubernetes.io/name: p5-agent-sre
+    app.kubernetes.io/component: alerting
+spec:
+  groups:
+    - name: p5-agent-sre
+      rules:
+        - alert: AgentSRERunawayKillRecommended
+          expr: sum by (reason) (rate(agp_sre_kill_recommendations_total[5m])) > 0
+          for: 0m
+          labels:
+            severity: warning
+            service: agent-sre
+            signal: kill_recommendation
+          annotations:
+            summary: "agp.sre recommended a kill (advisory only; no kill is engaged automatically)"
+            description: "rate(agp_sre_kill_recommendations_total[5m]) by (reason) is above 0: a runaway (loop count or cost spike) was detected. An operator must review and, if warranted, engage POST /v1/kill; this alert never engages it."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+        - alert: AgentSRECostSpikeRecommendations
+          expr: sum(rate(agp_sre_kill_recommendations_total{reason=~".*cost_spike.*"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: critical
+            service: agent-sre
+            signal: cost_spike
+          annotations:
+            summary: "agp.sre cost-spike kill recommendations sustained for 5m"
+            description: "sum(rate(agp_sre_kill_recommendations_total{reason=~\".*cost_spike.*\"}[15m])) has stayed above 0 for at least 5 minutes: at least one agent run's in-window cost has repeatedly reached 3x its prior window."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+        - alert: AgentSREAvailabilitySLOBreach
+          expr: agp_sre_availability_ratio < 0.999
+          for: 10m
+          labels:
+            severity: critical
+            service: agent-sre
+            signal: availability
+          annotations:
+            summary: "agp.sre availability below its 99.9% SLO for 10m"
+            description: "agp_sre_availability_ratio has stayed below 0.999 for at least 10 minutes."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+        - alert: AgentSREMeanTimeToKillSLOBreach
+          expr: agp_sre_mttk_ms > 300000
+          for: 10m
+          labels:
+            severity: warning
+            service: agent-sre
+            signal: mttk
+          annotations:
+            summary: "agp.sre mean time to kill recommendation above its 300s SLO for 10m"
+            description: "agp_sre_mttk_ms has stayed above 300000 for at least 10 minutes."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+        - alert: AgentSREKillRecommendPrecisionSLOBreach
+          expr: agp_sre_kill_recommend_precision < 0.95
+          for: 30m
+          labels:
+            severity: warning
+            service: agent-sre
+            signal: kill_recommend_precision
+          annotations:
+            summary: "agp.sre kill recommendation precision below its 95% SLO for 30m"
+            description: "agp_sre_kill_recommend_precision has stayed below 0.95 for at least 30 minutes."
+            runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"

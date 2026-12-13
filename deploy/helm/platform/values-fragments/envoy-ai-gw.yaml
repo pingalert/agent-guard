@@ -1,0 +1,31 @@
+# Fragment owned by (Envoy AI Gateway in front of model-gw). Loaded by
+# templates/envoy-ai-gw.yaml. values.schema.json is closed and admits no exec.*, so
+# exec.models.envoy is not a key of values.yaml; this change does not run helm compose (the P5
+# helm compose owner is).
+#
+# exec.models.envoy.enabled puts a digest-pinned Envoy 1.39.1 in front of model-gw. Envoy calls
+# the model-gw ext_proc server (internal/exec/modelgw/extproc, in the cmd/control-api process)
+# over the real envoy.service.ext_proc.v3 gRPC connection; the unchanged P2
+# ModelGateway.Complete decides every request. Default false. false is the rollback: no Envoy
+# workload renders and clients call the Go proxy route POST /api/v1/model-gateway/completions
+# on control-api directly. Pooled SaaS (topology prod-saas) must
+# keep it false: the template fails the render otherwise.
+#
+# image must be the exact deploy/images.lock Envoy pin; any other value fails the render.
+exec:
+  models:
+    envoy:
+      enabled: false
+      image: docker.io/envoyproxy/envoy:v1.39.1@sha256:57e14a549d7bd43c8d3f6d03e8cfa653e037d4b38e133acd9b54f38c524401b4
+      listenerPort: 10000
+      extProc:
+        # Service rendered by templates/envoy-ai-gw.yaml, selecting the control-api pods.
+        host: model-gw-extproc
+        port: 9002
+        messageTimeout: 30s
+      upstream:
+        # The Go proxy route (rollback path). ext_proc answers every request itself, so Envoy
+        # reaches this cluster only if ext_proc returned a body CONTINUE, which it never does;
+        # even then the Go route enforces the same Complete policy.
+        host: control-api
+        port: 8080

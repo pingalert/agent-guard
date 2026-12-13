@@ -1,0 +1,81 @@
+{{- /*
+the platform services' own SPIRE registration entries, declared as
+spire-controller-manager ClusterSPIFFEID objects (spire.spiffe.io/v1alpha1). There is no hook
+Job and no admin-socket access: every SPIRE entry, platform or agent, is managed by the
+upstream spire-controller-manager that deploys beside the SPIRE server with
+class agent-guard.
+
+Three cluster-scoped objects render, and only when all of these hold:
+  - platform.spire.enabled is "true" (agp.identity on, SPIRE on, modules.governance.enabled,
+    SPIRE topology; spire-server.yaml);
+  - agp.identity.spire.platformEntries.enabled is true (values-fragments/spire.yaml);
+  - the cluster serves spire.spiffe.io/v1alpha1/ClusterSPIFFEID (installed the
+    CRD). Until then nothing renders: tool-gw has no server SVID and stays unready, and the
+    worker's control-API reads are 401 (fail closed).
+
+  agent-guard-platform-tool-gw          the gateway's server SVID for the mTLS listener
+  agent-guard-platform-worker-temporal  the worker's identity toward the control API, verified
+                                        only by allowlist; tool-gw's verifier
+                                        admits agent IDs only, so it is never accepted there
+  agent-guard-platform-control-api      control-api's server SVID for its X.509-SVID mutual-TLS
+                                        service listener (named edit); the worker
+                                        authorizes exactly this ID
+
+Each selects pods by the `app` label every pod template carries, in the release namespace,
+and pins the ServiceAccount through workloadSelectorTemplates (k8s:sa:<name>), so the SPIFFE ID
+spiffe://<td>/ns/<namespace>/sa/<serviceAccount> cannot drift from the IDs C1's allowlist names.
+platform.spire.platformEntry refuses (fails the render) any entry other than these three exact
+name/ServiceAccount pairs. SVID lifetimes come from platformEntries (x509SvidTTL default 600s,
+jwtSvidTTL default 300s) and must be whole seconds within the verifier's 900s cap. Agent entries
+(spiffe://<td>/tenant/<t>/agent/<a>) belong to (N4), never to this template.
+*/ -}}
+{{- define "platform.spire.platformEntry" -}}
+{{- $allowed := dict "tool-gw" "tool-gw" "worker-temporal" "worker-temporal" "control-api" "control-api" -}}
+{{- $name := .entry.name -}}
+{{- $sa := .entry.serviceAccount -}}
+{{- if not (hasKey $allowed $name) }}{{ fail (printf "spire-entries: unknown platform entry %q (only tool-gw, worker-temporal and control-api)" $name) }}{{ end -}}
+{{- if ne (get $allowed $name) $sa }}{{ fail (printf "spire-entries: platform entry %s must use ServiceAccount %s, not %q" $name $name $sa) }}{{ end }}
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: agent-guard-platform-{{ $name }}
+  labels:
+    app.kubernetes.io/name: spire-entries
+    app.kubernetes.io/component: workload-identity
+    {{- include "platform.labels" .root | nindent 4 }}
+spec:
+  className: agent-guard
+  spiffeIDTemplate: {{ printf "spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}" | quote }}
+  workloadSelectorTemplates:
+    - {{ printf "k8s:sa:%s" $sa | quote }}
+  ttl: {{ .ttl | quote }}
+  jwtTtl: {{ .jwtTtl | quote }}
+  hint: {{ printf "agent-guard:platform:%s" $name | quote }}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .root.Release.Namespace | quote }}
+  podSelector:
+    matchLabels:
+      app: {{ $name | quote }}
+{{- end }}
+{{- define "platform.spire.entryTTL" -}}
+{{- $value := toString .value -}}
+{{- if not (regexMatch "^[1-9][0-9]*s$" $value) }}{{ fail (printf "spire-entries: platformEntries.%s must be whole seconds like 600s" .key) }}{{ end -}}
+{{- if gt (atoi (trimSuffix "s" $value)) 900 }}{{ fail (printf "spire-entries: platformEntries.%s exceeds the 900s SVID cap" .key) }}{{ end -}}
+{{- $value -}}
+{{- end }}
+{{- if eq (include "platform.spire.enabled" .) "true" }}
+{{- $spire := include "platform.spire.fragment" . | fromYaml }}
+{{- $entries := get $spire "platformEntries" | default dict }}
+{{- $on := get $entries "enabled" | default false }}
+{{- if not (kindIs "bool" $on) }}{{ fail "values-fragments/spire.yaml: agp.identity.spire.platformEntries.enabled must be a boolean" }}{{ end }}
+{{- if and $on (.Capabilities.APIVersions.Has "spire.spiffe.io/v1alpha1/ClusterSPIFFEID") }}
+{{- $ttl := include "platform.spire.entryTTL" (dict "key" "x509SvidTTL" "value" (get $entries "x509SvidTTL" | default "600s")) }}
+{{- $jwtTtl := include "platform.spire.entryTTL" (dict "key" "jwtSvidTTL" "value" (get $entries "jwtSvidTTL" | default "300s")) }}
+{{- $platformEntries := list (dict "name" "tool-gw" "serviceAccount" "tool-gw") (dict "name" "worker-temporal" "serviceAccount" "worker-temporal") (dict "name" "control-api" "serviceAccount" "control-api") }}
+{{- range $entry := $platformEntries }}
+{{ include "platform.spire.platformEntry" (dict "root" $ "entry" $entry "ttl" $ttl "jwtTtl" $jwtTtl) }}
+{{- end }}
+{{- end }}
+{{- end }}

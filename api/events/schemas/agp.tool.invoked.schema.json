@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.tool.invoked.json",
+  "title": "agp.tool.invoked",
+  "description": "A tool call was executed through the gateway.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.tool.invoked"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tool-invocation.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "capability",
+        "tool_version",
+        "environment",
+        "envelope_sha256",
+        "output_sha256"
+      ],
+      "properties": {
+        "capability": {
+          "type": "string",
+          "description": "Tool capability name."
+        },
+        "tool_version": {
+          "type": "string",
+          "description": "Tool version, as decimal text."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "output_sha256": {
+          "type": "string",
+          "description": "Digest of the tool output."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777727",
+      "source": "urn:pingalert:agentguard:agp:tool-gateway",
+      "type": "agp.tool.invoked",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tool-invocation.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "capability": "tool.example.read",
+        "tool_version": "1",
+        "environment": "local",
+        "envelope_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "output_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    }
+  ]
+}

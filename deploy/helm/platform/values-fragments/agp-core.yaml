@@ -1,0 +1,13 @@
+# Fragment owned by (agent registry). Not merged into
+# deploy/helm/platform/values.yaml or any values-*.yaml by this change:
+# helm compose (scripts/helm/compose_p3_values.py) is owned by
+# and must not be invoked here.
+#
+# agp.core gates the agent registry HTTP API (internal/modules/governance/agent).
+# Disabled (the default) means no agent route, UI navigation, consumer, workflow
+# or desired workload, and every agent path is an indistinguishable 404. The
+# governance control migration (migrations/modules/governance/0001_agp_core)
+# still runs with the pack off, and retained agent data is never deleted.
+agp:
+  core:
+    enabled: false

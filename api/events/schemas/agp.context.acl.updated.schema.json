@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.context.acl.updated.json",
+  "title": "agp.context.acl.updated",
+  "description": "A context source ACL was created or replaced.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.context.acl.updated"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/context-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "version",
+        "max_classification",
+        "allow_purposes",
+        "allow_regions",
+        "injection_threshold",
+        "on_injection",
+        "principal_count",
+        "policy_digest",
+        "request_sha256",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Version or revision number of the resource after the change, as decimal text."
+        },
+        "max_classification": {
+          "type": "string",
+          "description": "Highest classification the source allows."
+        },
+        "allow_purposes": {
+          "type": "string",
+          "description": "Allowed purposes, comma separated."
+        },
+        "allow_regions": {
+          "type": "string",
+          "description": "Allowed regions, comma separated."
+        },
+        "injection_threshold": {
+          "type": "string",
+          "description": "Injection score threshold."
+        },
+        "on_injection": {
+          "type": "string",
+          "description": "Action on injection."
+        },
+        "principal_count": {
+          "type": "string",
+          "description": "Number of allowed principals."
+        },
+        "policy_digest": {
+          "type": "string",
+          "description": "Digest of the policy."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-77777777773e",
+      "source": "urn:pingalert:agentguard:agp:context",
+      "type": "agp.context.acl.updated",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/context-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "version": "1",
+        "max_classification": "internal",
+        "allow_purposes": "support",
+        "allow_regions": "eu",
+        "injection_threshold": "50",
+        "on_injection": "deny",
+        "principal_count": "1",
+        "policy_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+# Canonical air-gap SKU overlay. Same chart and binaries as every other
+# topology; nothing here is topology-specific code. Hybrid is not air-gap: this file is the
+# only air-gap path, and it is installed from a signed offline bundle
+# (scripts/airgap/build_bundle.sh, docs/operator/airgap-upgrade.md) with a license whose
+# digest binds that bundle.
+#
+# No egress: with topology airgap the chart renders the namespace-wide
+# airgap-default-deny-egress NetworkPolicy (templates/airgap-networkpolicy.yaml), and every
+# switch below that would open a path off the site stays off (values.schema.json pins the
+# same on airgap). Images come only from deploy/images.lock digests loaded from the bundle;
+# no registry is contacted.
+topology: airgap
+kubeVersion: "1.37"
+# Packs are off until a signed P5 policy pack in the bundle entitles them.
+modules:
+  quality:
+    enabled: false
+  governance:
+    enabled: false
+# Every binding below is a site-local destination declared in-plane for topology `airgap` in
+# the data-placement matrix (checked by the egress conformance test).
+postgres:
+  enabled: false
+  externalHost: db.airgap-site.example.invalid
+valkey:
+  enabled: false
+  externalHost: cache.airgap-site.example.invalid
+objectStore:
+  endpoint: https://objects.airgap-site.example.invalid
+localCredentials:
+  enabled: false
+# No ingress, telemetry export, outbox sink, SCIM ingress, in-chart migrations or Temporal.
+ingress:
+  enabled: false
+scim:
+  entitlement: "off"
+  ingress:
+    enabled: false
+telemetry:
+  enabled: false
+  egressEndpoint: ""
+  allowedEgressHosts: []
+outboxPublisher:
+  enabled: false
+  sinkURL: ""
+  sinkAllowedHost: ""
+migrations:
+  enabled: false
+temporal:
+  enabled: false
+  server:
+    enabled: false

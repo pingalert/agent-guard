@@ -1,0 +1,23 @@
+{
+  "description": "Recorded unusual service-account inventory feed (observe-only). Signals are a closed vocabulary; an unknown signal or a wrongly typed principal is quarantined, never guessed.",
+  "connector": {"id": "01999999-0000-7000-8000-00000000c002", "kind": "unusual_sa", "endpoint": "https://inventory.example.invalid/v1/inventory/unusual-sa", "auth_ref": "shadow/unusual-sa-feed", "observe_only": true},
+  "feed": {
+    "feed_version": "1",
+    "kind": "unusual_sa",
+    "source_feed": "unusual-service-accounts",
+    "items": [
+      {"principal": "ci-runner@acme-prod.iam.gserviceaccount.com", "signal": "broad_scope", "project": "acme-prod"},
+      {"principal": "svc-reporting@acme-data.iam.gserviceaccount.com", "signal": "unused_key"},
+      {"principal": "batch-etl@acme-data.iam.gserviceaccount.com", "signal": "not_a_signal"},
+      {"principal": 42, "signal": "broad_scope"}
+    ]
+  },
+  "expect": {
+    "discovered": [
+      "ci-runner@acme-prod.iam.gserviceaccount.com",
+      "svc-reporting@acme-data.iam.gserviceaccount.com"
+    ],
+    "names": ["ci-runner@acme-prod.iam.gserviceaccount.com", "svc-reporting@acme-data.iam.gserviceaccount.com"],
+    "quarantined": {"invalid_field": 2}
+  }
+}

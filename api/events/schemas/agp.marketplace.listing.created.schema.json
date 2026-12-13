@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.marketplace.listing.created.json",
+  "title": "agp.marketplace.listing.created",
+  "description": "A marketplace listing was created.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.marketplace.listing.created"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/marketplace-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "artifact_digest",
+        "request_sha256",
+        "envelope_sha256",
+        "kind",
+        "config_digest",
+        "sbom_digest",
+        "component_count"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "artifact_digest": {
+          "type": "string",
+          "description": "Digest of the artifact."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Kind of the subject."
+        },
+        "config_digest": {
+          "type": "string",
+          "description": "Digest of the configuration."
+        },
+        "sbom_digest": {
+          "type": "string",
+          "description": "Digest of the SBOM."
+        },
+        "component_count": {
+          "type": "string",
+          "description": "Number of components."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777752",
+      "source": "urn:pingalert:agentguard:agp:marketplace",
+      "type": "agp.marketplace.listing.created",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/marketplace-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "pending",
+        "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "request_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "envelope_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "kind": "agent",
+        "config_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "sbom_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "component_count": "1"
+      }
+    }
+  ]
+}

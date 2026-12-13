@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.audit.archive-export.json",
+  "title": "platform.audit.archive-export",
+  "description": "An audit archive segment was sealed and exported.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.audit.archive-export"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "segment_index",
+        "event_count",
+        "segment_digest",
+        "retention_class",
+        "retain_until"
+      ],
+      "properties": {
+        "segment_index": {
+          "type": "string",
+          "description": "Archive segment index."
+        },
+        "event_count": {
+          "type": "string",
+          "description": "Events in the segment."
+        },
+        "segment_digest": {
+          "type": "string",
+          "description": "Digest of the segment."
+        },
+        "retention_class": {
+          "type": "string",
+          "description": "Retention class."
+        },
+        "retain_until": {
+          "type": "string",
+          "description": "RFC 3339 retention end."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777721",
+      "source": "urn:pingalert:agentguard:audit:archive",
+      "type": "platform.audit.archive-export",
+      "subject": "audit_archive",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/audit-archive-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "archive:1:0123456789abcdef",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "segment_index": "1",
+        "event_count": "10",
+        "segment_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "retention_class": "standard",
+        "retain_until": "2026-11-30T09:00:00Z"
+      }
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/agp.approval.expired.json",
+  "title": "agp.approval.expired",
+  "description": "An approval request expired or was closed by a cascade.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "agp.approval.expired"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/approval-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "state",
+        "capability",
+        "tool_version",
+        "environment",
+        "resource_type",
+        "args_sha256",
+        "expires_at",
+        "one_shot_state",
+        "resume_state",
+        "envelope_sha256"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "Resource state after the change."
+        },
+        "capability": {
+          "type": "string",
+          "description": "Tool capability name."
+        },
+        "tool_version": {
+          "type": "string",
+          "description": "Tool version, as decimal text."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment name."
+        },
+        "resource_type": {
+          "type": "string",
+          "description": "Resource type of the call."
+        },
+        "args_sha256": {
+          "type": "string",
+          "description": "Digest of the call arguments."
+        },
+        "expires_at": {
+          "type": "string",
+          "description": "RFC 3339 expiry, or none."
+        },
+        "one_shot_state": {
+          "type": "string",
+          "description": "State of the one-shot token."
+        },
+        "resume_state": {
+          "type": "string",
+          "description": "State of the resume."
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "description": "Digest of the ActionEnvelopeV1 that bound the action."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason code."
+        },
+        "request_sha256": {
+          "type": "string",
+          "description": "Digest of the request that caused the event (idempotent replay check)."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777759",
+      "source": "urn:pingalert:agentguard:agp:approvals",
+      "type": "agp.approval.expired",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/approval-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "state": "expired",
+        "capability": "tool.example.write",
+        "tool_version": "1",
+        "environment": "local",
+        "resource_type": "tool",
+        "args_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "expires_at": "2026-11-30T09:00:00Z",
+        "one_shot_state": "none",
+        "resume_state": "none",
+        "envelope_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "reason": "example",
+        "request_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

@@ -1,0 +1,128 @@
+[
+  {
+    "name": "hosted-enforce",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a1",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "billing-copilot-hosted",
+      "origin": "hosted",
+      "attachment_mode": "hosted",
+      "control_mode": "enforce",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "version": 3,
+      "created_at": "2026-09-01T00:00:00Z",
+      "updated_at": "2026-09-20T00:00:00Z"
+    },
+    "expected_coverage_percent": 100,
+    "expected_coverage_status": "covered",
+    "expected_mode_label": "enforce",
+    "expected_available_actions": ["execute"]
+  },
+  {
+    "name": "attached-required-traces",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a2",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "support-triage-attached",
+      "origin": "attached",
+      "attachment_mode": "attached",
+      "control_mode": "enforce",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "version": 1,
+      "created_at": "2026-09-02T00:00:00Z",
+      "updated_at": "2026-09-19T00:00:00Z"
+    },
+    "expected_coverage_percent": 80,
+    "expected_coverage_status": "covered",
+    "expected_mode_label": "enforce",
+    "expected_available_actions": ["execute"]
+  },
+  {
+    "name": "attached-missing-sdk-opted-out",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a3",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "legacy-webhook-attached",
+      "origin": "attached",
+      "attachment_mode": "attached",
+      "control_mode": "observe",
+      "observation_traces": "off",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": false,
+      "version": 1,
+      "created_at": "2026-09-02T00:00:00Z",
+      "updated_at": "2026-09-19T00:00:00Z"
+    },
+    "expected_coverage_percent": 40,
+    "expected_coverage_status": "covered",
+    "expected_mode_label": "observe",
+    "expected_available_actions": ["execute"]
+  },
+  {
+    "name": "discovered-shadow-it-scan",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a4",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "unregistered-cli-scanner-find",
+      "origin": "discovered",
+      "attachment_mode": "discovered",
+      "control_mode": "observe",
+      "observation_traces": "off",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "version": 1,
+      "created_at": "2026-09-05T00:00:00Z",
+      "updated_at": "2026-09-05T00:00:00Z"
+    },
+    "expected_coverage_percent": 0,
+    "expected_coverage_status": "not_covered",
+    "expected_mode_label": "observe",
+    "expected_available_actions": []
+  },
+  {
+    "name": "shadow-saas-connector",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a5",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "unmanaged-saas-notetaker",
+      "origin": "shadow",
+      "attachment_mode": "discovered",
+      "control_mode": "observe",
+      "observation_traces": "off",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "version": 1,
+      "created_at": "2026-09-06T00:00:00Z",
+      "updated_at": "2026-09-06T00:00:00Z"
+    },
+    "expected_coverage_percent": 0,
+    "expected_coverage_status": "not_covered",
+    "expected_mode_label": "observe",
+    "expected_available_actions": []
+  },
+  {
+    "name": "unknown-origin-fails-closed",
+    "agent": {
+      "id": "01999999-1111-7000-8000-0000000000a6",
+      "tenant_id": "01999999-0000-7000-8000-0000000000tt",
+      "name": "mystery-agent",
+      "origin": "sidecar",
+      "attachment_mode": "sidecar",
+      "control_mode": "enforce",
+      "observation_traces": "required",
+      "sponsor_principal_id": "01999999-0000-7000-8000-0000000000aa",
+      "qualify_eligible": true,
+      "version": 1,
+      "created_at": "2026-09-07T00:00:00Z",
+      "updated_at": "2026-09-07T00:00:00Z"
+    },
+    "expected_coverage_percent": null,
+    "expected_coverage_status": "unknown",
+    "expected_mode_label": "enforce",
+    "expected_available_actions": []
+  }
+]

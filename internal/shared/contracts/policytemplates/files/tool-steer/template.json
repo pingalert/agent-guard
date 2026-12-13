@@ -1,0 +1,13 @@
+{
+  "id": "tool-steer",
+  "title": "Tool access with steering",
+  "description": "Tool access plus steering: per capability, answer a call with an approved alternative tool (and optional replacement arguments) instead of a plain deny. The alternative must be a tool the agent is entitled to; the original tool is never invoked. Everything else is as in Tool access.",
+  "version": 1,
+  "entrypoint": "data.templates.tool_steer.decision",
+  "list_keys": {
+    "capabilities": ["capability"],
+    "deny_agent_capabilities": ["agent_id", "capability"],
+    "pre_approvals": ["agent_id", "capability"],
+    "steers": ["capability"]
+  }
+}

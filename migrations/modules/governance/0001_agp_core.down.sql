@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS agent_runs;
+DROP TABLE IF EXISTS agent_versions;
+DROP TABLE IF EXISTS agents;
+DROP FUNCTION IF EXISTS agp_reject_mutation();
+DROP TYPE IF EXISTS agp_environment;
+DROP TYPE IF EXISTS agp_run_state;
+DROP TYPE IF EXISTS agp_observation_traces;
+DROP TYPE IF EXISTS agp_control_mode;
+DROP TYPE IF EXISTS agp_agent_mode;

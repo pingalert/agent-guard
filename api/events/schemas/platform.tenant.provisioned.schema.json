@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.agentguard.pingalert.io/v1/events/platform.tenant.provisioned.json",
+  "title": "platform.tenant.provisioned",
+  "description": "The operator tenant recorded that it provisioned a new tenant.",
+  "allOf": [
+    {
+      "$ref": "https://schemas.agentguard.pingalert.io/v1/events/envelope.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "platform.tenant.provisioned"
+    },
+    "dataschema": {
+      "const": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "to"
+      ],
+      "properties": {
+        "to": {
+          "type": "string",
+          "description": "State after the change."
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "id": "018f7777-7777-7777-8777-777777777716",
+      "source": "urn:pingalert:agentguard:tenancy:lifecycle",
+      "type": "platform.tenant.provisioned",
+      "subject": "018f7777-7777-7777-8777-777777777700",
+      "time": "2026-11-30T09:00:00.123456789Z",
+      "datacontenttype": "application/json",
+      "dataschema": "https://schemas.agentguard.pingalert.io/v1/tenant-lifecycle-event.json",
+      "tenantid": "018f7777-7777-7777-8777-777777777778",
+      "idempotencykey": "request-1",
+      "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+      "data": {
+        "to": "active"
+      }
+    }
+  ]
+}

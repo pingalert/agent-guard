@@ -1,0 +1,161 @@
+module: governance
+migrations:
+  - version: 1
+    name: agp_core
+    phase: expand
+  - version: 2
+    name: agp_tools
+    phase: expand
+  - version: 3
+    name: marketplace
+    phase: expand
+  - version: 4
+    name: shadow_inventory
+    phase: expand
+  - version: 5
+    name: agp_identity
+    phase: expand
+  - version: 6
+    name: contextfw
+    phase: expand
+  - version: 7
+    name: a2a
+    phase: expand
+  - version: 8
+    name: agent_sre
+    phase: expand
+  - version: 9
+    name: taint_ifc
+    phase: expand
+  - version: 10
+    name: hitl_approvals
+    phase: expand
+  - version: 11
+    name: policy_bundle
+    phase: expand
+  - version: 12
+    name: hybrid_dataplanes
+    phase: expand
+  - version: 13
+    name: risk_context
+    phase: expand
+  - version: 14
+    name: hybrid_work_production
+    phase: expand
+  - version: 15
+    name: hybrid_work_results
+    phase: expand
+  - version: 16
+    name: maker_checker
+    phase: expand
+  - version: 17
+    name: agent_version_runtime_digests
+    phase: expand
+  - version: 18
+    name: agent_run_attached
+    phase: expand
+  - version: 19
+    name: policy_studio
+    phase: expand
+  - version: 20
+    name: policy_advisor
+    phase: expand
+  - version: 21
+    name: policy_steer
+    phase: expand
+  - version: 22
+    name: policy_draft_documents
+    phase: expand
+  - version: 23
+    name: decision_verdicts
+    phase: expand
+  - version: 24
+    name: decision_verdicts_validate
+    phase: expand
+  - version: 25
+    name: decision_input_bound
+    phase: expand
+  - version: 26
+    name: decision_input_bound_validate
+    phase: expand
+  - version: 27
+    name: decision_steer_extras
+    phase: expand
+  - version: 28
+    name: decision_steer_extras_validate
+    phase: expand
+  - version: 29
+    name: hitl_requester_principal_type
+    phase: expand
+  - version: 30
+    name: hitl_run_bound
+    phase: expand
+  - version: 31
+    name: agent_run_events
+    phase: expand
+  - version: 32
+    name: sod_change_approver
+    phase: expand
+  - version: 33
+    name: principal_deprovision_cascades
+    phase: expand
+  - version: 34
+    name: tool_classification
+    phase: expand
+  - version: 35
+    name: agent_sponsorship
+    phase: expand
+  - version: 36
+    name: a2a_peer_call_suspension
+    phase: expand
+  - version: 37
+    name: agent_run_supervision_lease
+    phase: expand
+  - version: 38
+    name: event_subscriptions
+    phase: expand
+  - version: 39
+    name: context_injection_terms
+    phase: expand
+  - version: 40
+    name: agent_run_lineage
+    phase: expand
+  - version: 41
+    name: trusted_issuers
+    phase: expand
+  - version: 42
+    name: agent_run_taint_lost
+    phase: expand
+  - version: 43
+    name: tool_version_attributes
+    phase: expand
+  - version: 44
+    name: event_deliveries
+    phase: expand
+  - version: 45
+    name: sod_tenant_matrices
+    phase: expand
+  - version: 46
+    name: trusted_issuer_signal_directory
+    phase: expand
+  - version: 47
+    name: mcp_upstream_pins
+    phase: expand
+  - version: 48
+    name: event_subscription_sink_formats
+    phase: expand
+  - version: 49
+    name: mcp_pin_holds
+    phase: expand
+  - version: 50
+    name: shadow_connectors
+    phase: expand
+  - version: 51
+    name: shadow_connector_tenants
+    phase: expand
+  - version: 52
+    name: delegation_live_cap
+    phase: expand
+  - version: 53
+    name: shadow_vendor_sightings
+    phase: expand

@@ -1,0 +1,56 @@
+{{- /*
+ kill switch file fallback. values.schema.json is closed, so the kill
+settings live in values-fragments/kill.yaml (loaded with .Files.Get), not in .Values.
+When kill.enabled is true this renders the ConfigMap of signed KillSnapshotV1 fallback
+files ({tenant_id}.json) that tool-gw mounts at kill.fallback.mountPath
+(TOOLGW_KILL_FALLBACK_DIR). Gateways verify every file's signature, its freshness
+(issued_at within ttl + skew of now, never in the future) and anti-rollback. What
+holds: a stale, unsigned or older-than-seen file is rejected and the tenant is denied
+(fail closed); a fresh file signed with the kill key is authoritative and is exactly as
+trusted as a Valkey snapshot — it can lift a kill only if it was signed without it, so the
+signing key, not this ConfigMap, protects kills.
+*/ -}}
+{{- $raw := .Files.Get "values-fragments/kill.yaml" -}}
+{{- if $raw }}
+{{- $doc := fromYaml $raw -}}
+{{- $kill := get $doc "kill" | default dict -}}
+{{- if get $kill "enabled" }}
+{{- $ttl := 30 -}}
+{{- if hasKey $kill "ttlSeconds" }}{{ $ttl = int (get $kill "ttlSeconds") }}{{ end -}}
+{{- if or (lt $ttl 1) (gt $ttl 30) }}
+{{- fail "kill.ttlSeconds must be within 1..30" }}
+{{- end }}
+{{- $skew := 5 -}}
+{{- if hasKey $kill "skewSeconds" }}{{ $skew = int (get $kill "skewSeconds") }}{{ end -}}
+{{- if or (lt $skew 1) (gt $skew 30) }}
+{{- fail "kill.skewSeconds must be within 1..30" }}
+{{- end }}
+{{- $fallback := get $kill "fallback" | default dict -}}
+{{- $snapshots := get $fallback "snapshots" | default dict -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ get $fallback "configMapName" | default "platform-kill-fallback" }}
+  labels:
+    app.kubernetes.io/name: platform-kill-fallback
+    app.kubernetes.io/component: kill-switch
+  annotations:
+    agentguard.pingalert.io/kill-ttl-seconds: {{ $ttl | quote }}
+    agentguard.pingalert.io/kill-skew-seconds: {{ $skew | quote }}
+    agentguard.pingalert.io/kill-mount-path: {{ get $fallback "mountPath" | default "/etc/agent-guard/kill-fallback" | quote }}
+{{- if $snapshots }}
+data:
+{{- range $tenant, $snapshot := $snapshots }}
+{{- if not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" $tenant) }}
+{{- fail (printf "kill.fallback.snapshots: %q is not a UUIDv7 tenant id" $tenant) }}
+{{- end }}
+{{- if not (kindIs "string" $snapshot) }}
+{{- fail (printf "kill.fallback.snapshots[%s] must be the signed snapshot JSON string" $tenant) }}
+{{- end }}
+  {{ $tenant }}.json: {{ $snapshot | quote }}
+{{- end }}
+{{- else }}
+data: {}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,30 @@
+{
+  "agents": [
+    {
+      "name": "projects/acme-demo/locations/us-central1/agents/agentregistry-4f2c9a10-7d3e-4b8a-9c61-2e5f0a7b3d01",
+      "agentId": "urn:agent:projects-acme-demo:projects:acme-demo:locations:us-central1:aiplatform:reasoningEngines:4401",
+      "displayName": "Claims triage assistant",
+      "description": "Fictitious agent for the local demo",
+      "location": "us-central1",
+      "version": "1.4.0",
+      "protocols": [{"type": "A2A_AGENT", "protocolVersion": "0.3"}],
+      "skills": [{"id": "triage", "name": "Triage", "description": "Routes a claim"}],
+      "card": {"type": "A2A_AGENT_CARD", "content": {"name": "Claims triage assistant"}},
+      "attributes": {"agentregistry.googleapis.com/system/RuntimeReference": {"uri": "//aiplatform.googleapis.com/projects/acme-demo/locations/us-central1/reasoningEngines/4401"}},
+      "uid": "0f6c2d7e-1a2b-4c3d-8e9f-a0b1c2d3e401",
+      "createTime": "2026-11-02T09:00:00Z",
+      "updateTime": "2026-12-01T09:00:00Z"
+    },
+    {
+      "name": "projects/acme-demo/locations/us-central1/agents/agentregistry-8b1d3e22-5a6f-4c7d-8e90-1f2a3b4c5d02",
+      "agentId": "urn:agent:projects-acme-demo:projects:acme-demo:locations:us-central1:aiplatform:reasoningEngines:4402",
+      "description": "Fictitious agent with no display name",
+      "location": "us-central1",
+      "protocols": [{"type": "A2A_AGENT", "protocolVersion": "0.3"}],
+      "uid": "0f6c2d7e-1a2b-4c3d-8e9f-a0b1c2d3e402",
+      "createTime": "2026-11-03T09:00:00Z",
+      "updateTime": "2026-12-01T09:00:00Z"
+    }
+  ],
+  "nextPageToken": "p2"
+}

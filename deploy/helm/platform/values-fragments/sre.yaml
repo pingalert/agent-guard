@@ -1,0 +1,18 @@
+# Fragment owned by (agp.sre). Not merged into values.yaml:
+# deploy/helm/platform/values.schema.json is closed (top-level additionalProperties:
+# false, and modules.* only has quality/governance, each with just an `enabled` boolean),
+# so a new top-level `agp` key or an `agp.sre` sub-key is rejected the same way
+# deploy/helm/platform/values-fragments/a2a.yaml documents for agp.a2a. Editing that schema
+# is outside this change's scope, so wiring this fragment is recorded as blocked_by in
+# this change's evidence rather than merged here.
+#
+# agp.sre gates the runaway detector, cost hierarchy and SLO tracking
+# (internal/modules/governance/sre): RunawayDetector only RECOMMENDS a kill (loop_count>=50
+# or in-window cost >=3x the prior window) and never calls POST /v1/kill itself — an
+# operator must engage the P3 kill fabric separately. Disabled (the default) means no
+# recommendation emission, no cost ledger writes, no SLO metric export, and the governance
+# control migration (migrations/modules/governance/0008_agent_sre) still runs with the pack
+# off; retained cost ledger rows are never deleted. Optional pack; not v1 core path.
+agp:
+  sre:
+    enabled: false
