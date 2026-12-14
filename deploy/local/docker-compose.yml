@@ -320,7 +320,7 @@ services:
       TEMPORAL_ENVIRONMENT: local
       TEMPORAL_FRONTEND_ADDRESS: temporal:7233
       TEMPORAL_TASK_QUEUE: platform-workflows
-      TEMPORAL_WORKFLOWS: agp.identity.HITLApprovalWorkflow,agp.identity.MakerCheckerWorkflow
+      TEMPORAL_WORKFLOWS: agp.identity.HITLApprovalWorkflow,agp.identity.MakerCheckerWorkflow,agp.identity.DeprovisionCascadeWorkflow,agp.identity.DeprovisionSweepWorkflow
       PLATFORM_ENTITLEMENTS_FILE: /etc/worker-temporal/entitlements.json
       CONTROL_API_PACKS_DEFAULT: enabled
       WORKER_DATABASE_URL_FILE: /run/secrets/control-api-database-url

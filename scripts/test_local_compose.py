@@ -3097,7 +3097,7 @@ sys.exit(97)
                       "CONTROL_API_PUBLIC_BASE_URL": "${LOCAL_PUBLIC_BASE_URL:-http://localhost:3000}"}
     WORKER_ENV = {
         "TEMPORAL_ENVIRONMENT": "local", "TEMPORAL_FRONTEND_ADDRESS": "temporal:7233", "TEMPORAL_TASK_QUEUE": "platform-workflows",
-        "TEMPORAL_WORKFLOWS": "agp.identity.HITLApprovalWorkflow,agp.identity.MakerCheckerWorkflow",
+        "TEMPORAL_WORKFLOWS": "agp.identity.HITLApprovalWorkflow,agp.identity.MakerCheckerWorkflow,agp.identity.DeprovisionCascadeWorkflow,agp.identity.DeprovisionSweepWorkflow",
         "PLATFORM_ENTITLEMENTS_FILE": "/etc/worker-temporal/entitlements.json", "CONTROL_API_PACKS_DEFAULT": "enabled",
         "WORKER_DATABASE_URL_FILE": "/run/secrets/control-api-database-url",
         "WORKER_S3_ENDPOINT": "http://minio:9000", "WORKER_S3_BUCKET": "agent-guard-local", "WORKER_S3_PLAIN_HTTP_HOST": "minio",
@@ -3468,6 +3468,16 @@ sys.exit(97)
         self.assert_file_paths_only(api["environment"], api["secrets"], {b.split(":")[1] for b in binds})
         self.assertNotIn("migrate-database-url", api["secrets"])
         self.assertNotIn("postgres-password", api["secrets"])
+
+    def test_local_worker_runs_the_deprovision_cascade(self):
+        # control-api starts the cascade after a SCIM deprovision; the worker must register it with its sweep.
+        names = self.service("worker-temporal")["environment"]["TEMPORAL_WORKFLOWS"].split(",")
+        self.assertIn("agp.identity.DeprovisionCascadeWorkflow", names)
+        self.assertIn("agp.identity.DeprovisionSweepWorkflow", names)
+        text = (ROOT / "docs/operator/local-demo.md").read_text(encoding="utf-8")
+        flat = " ".join(text.split())
+        self.assertNotIn("delegations, agent tokens and pending approvals stay", flat)
+        self.assertIn("delegations they granted are revoked", flat)
 
     def test_worker_environment_is_exact(self):
         # F6: the worker's environment, secrets, binds, health port and tmpfs; it carries the same

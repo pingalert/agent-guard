@@ -2450,7 +2450,7 @@ INTERNAL_REFERENCE = re.compile(r"(?<![\w-])(?:D\d{1,2}(?:-[a-z])?|F-\d{4}|R\d{3
 class CliTextTests(unittest.TestCase):
     def test_cli_text_names_no_internal_reference(self):
         for name, text in (("run_scim", toolcall.run_scim.__doc__), ("run_injection", toolcall.run_injection.__doc__),
-                           ("NOT_REVOKED", toolcall.NOT_REVOKED)):
+                           ("CASCADE_NOTE", toolcall.CASCADE_NOTE)):
             with self.subTest(name=name):
                 self.assertIsNone(INTERNAL_REFERENCE.search(text), text[:80])
 
@@ -2470,7 +2470,7 @@ class ScimCommandTests(unittest.TestCase):
         self.assertNotIn("ev1", out)
         self.assertIn("del-1", out, "her active delegation as grantor")
         self.assertNotIn("del-2", out, "a revoked one is not listed")
-        self.assertIn("Not revoked by deprovisioning: delegations, agent tokens and pending approvals", out)
+        self.assertIn("Deprovisioning also starts the cascade: the delegations listed above are revoked, pending approvals expire and sponsored agents are suspended (audit: identity.principal.deprovision_cascade)", out)
         self.assertIn("60 s", out)
         delegations = [c for c in fx.api.calls if c[2] == "/v1/delegations"]
         self.assertEqual([(c[0]) for c in delegations], ["agent-owner"], "read with her own mock headers")

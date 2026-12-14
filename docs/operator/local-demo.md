@@ -108,8 +108,9 @@ SCIM is on in compose (`CONTROL_API_SCIM=enabled`). `init-env` writes the bearer
 named by its sha256 digest holding the Acme tenant id, which control-api mounts as its token
 directory; the token itself never reaches a container, a log or the output. `toolcall.py scim
 deprovision <user>` and `scim reactivate <user>` use it for the seven Acme users. Deprovisioning ends
-the user's sign-in within 60 seconds; delegations, agent tokens and pending approvals stay,
-and calls with the mock headers are not gated.
+the user's sign-in within 60 seconds and starts the deprovision cascade: the delegations they granted are revoked,
+their pending approvals expire, and agents they sponsor are suspended (see
+[Worker governance workflows](worker-governance-workflows.md), Deprovision cascade). Calls with the mock headers are not gated.
 
 ## Public hostname
 

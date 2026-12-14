@@ -44,6 +44,9 @@ describe('SessionIdentity', () => {
     expect(parseSession({ principal_id: SAM, role: 'operator', capabilities: ['review.submit', 'dataset.read', 'dataset.read', 'Bad', 7] })?.capabilities)
       .toEqual(['dataset.read', 'review.submit']);
     expect(parseSession({ principal_id: SAM, capabilities: ['dataset.read'] })?.capabilities).toEqual([]);
+    // A digit after a segment's first letter is well-formed (a2a.grant gates the peer-call actions); a leading digit is not.
+    expect(parseSession({ principal_id: SAM, role: 'admin', capabilities: ['a2a.grant', 'tool.classify', '2fa.check', 'a2a.9x'] })?.capabilities)
+      .toEqual(['a2a.grant', 'tool.classify']);
     expect(parseSession({ principal_id: SAM, tenant_id: 'nope' })).not.toHaveProperty('tenantId');
     for (const bad of [null, [], 'x', { tenant_id: TENANT }, { principal_id: 'not-an-id' }]) expect(parseSession(bad)).toBeNull();
   });

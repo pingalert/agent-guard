@@ -12,7 +12,7 @@ export type SessionIdentity = { principalId: string; role: string; displayName: 
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ROLE = /^[a-z][a-z-]{0,63}$/;
-const CAPABILITY = /^[a-z][a-z_]{0,31}(\.[a-z][a-z_]{0,31}){1,3}$/;
+const CAPABILITY = /^[a-z][a-z0-9_]{0,31}(\.[a-z][a-z0-9_]{0,31}){1,3}$/;
 // Control (Cc) and format (Cf) characters, such as bidi overrides and zero-width marks.
 const CONTROL = /[\p{Cc}\p{Cf}]/u;
 

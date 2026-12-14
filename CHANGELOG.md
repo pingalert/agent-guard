@@ -7,6 +7,11 @@
 - **Reset the local database once.** A comment in one database migration changed, so the migration step refuses a database created by an earlier build and the local stack does not start. Recreating the database deletes its data. Run `make down`, then `docker volume rm <project>_postgres_data`, where `<project>` is what `python3 scripts/local_compose.py project-name` prints, then `make up`. Load the demo data again (`make seed-dev`) if you used it. An installation outside the local stack needs a fresh database the same way.
 - **Air-gap bundles carry the toolchain pin file.** A bundle now holds `contract/toolchain.toml` in place of the version contract document, and this release verifies only that layout. Build bundles again with this release; one built by an earlier release is refused at verification.
 
+### Fixed
+
+- **The local demo runs the deprovision cascade.** Removing a person through SCIM now also revokes the delegations they granted, expires their pending approvals and suspends the agents they sponsor, as it does in a full installation.
+- **Peer calls can be created and revoked in the demo console.** The console dropped permissions whose names contain a digit, so the peer-call actions were disabled for every role.
+
 ## 0.1.0-beta.1 (2026-12-08)
 
 The first beta of PingAlert Agent Guard, a self-hosted control plane for governing AI agents. It runs as an open-source core with an enterprise edition switched on by a licence key, it can discover agents in AWS and Google Cloud registries, and it stops, audits and separates duties much more strictly than before. It is a local evaluation build: read the [beta guide](docs/beta/BETA.md) first.

@@ -235,7 +235,7 @@ SCIM_TOKEN_NAME = "deploy/local/.env.scim-token"
 SCIM_TOKEN_SHAPE = re.compile(r"[0-9a-f]{48}\n")
 SCIM_PATCH_ACTIVE = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{"op": "replace", "path": "active", "value": True}]}
 DEPROVISIONED = "identity.principal.deprovisioned"
-NOT_REVOKED = "Not revoked by deprovisioning: delegations, agent tokens and pending approvals"
+CASCADE_NOTE = "Deprovisioning also starts the cascade: the delegations listed above are revoked, pending approvals expire and sponsored agents are suspended (audit: identity.principal.deprovision_cascade)"
 SCIM_GATE_SECONDS = 60  # cmd/control-api/scim.go loginGateTTL: a session's resolution is cached at most this long
 
 # The injection scenario. Two raw calls of kb.search with the text the call acts on: a plain tool output, then one
@@ -1720,7 +1720,7 @@ def run_scim(session, action, user, as_json):
     active = [g for g in grants if isinstance(g, dict) and g.get("state") == "active" and g.get("grantor_principal_id") in (None, principal)]
     if as_json:
         w(json.dumps({"action": action, "user": user, "principal": principal, "http_status": status, "audit": row, "active_delegations": active,
-                      "not_revoked": NOT_REVOKED, "ok": True}, sort_keys=True) + "\n")
+                      "cascade": CASCADE_NOTE, "ok": True}, sort_keys=True) + "\n")
         return 0
     w(f"deprovisioned {name} ({principal}): DELETE /scim/v2/Users/{principal} answered {status}\n")
     w(f"sign-in     her next request with a session answers 401 within {SCIM_GATE_SECONDS} s (the login gate caches a session's "
@@ -1734,7 +1734,7 @@ def run_scim(session, action, user, as_json):
     for g in active:
         w(f"  {g.get('id')}  to {g.get('grantee_principal_id')}  {', '.join(g.get('capabilities') or [])}  "
           f"({', '.join(g.get('environments') or [])}, until {g.get('expires_at')})\n")
-    w(NOT_REVOKED + "\n")
+    w(CASCADE_NOTE + "\n")
     w(f"restore     python3 deploy/local/demo/toolcall.py scim reactivate {user}\n")
     return 0
 
