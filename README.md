@@ -78,7 +78,7 @@ Enterprise features run only with a valid licence key; see docs/product/editions
 
 ## Status
 
-This is a beta. There is no hosted or staging environment, so everything has been checked on developer machines only.
+This is a beta, tested on a staging environment. There is no hosted service yet.
 It is not for real workloads, real secrets or real customers, and no production licence has been issued yet.
 
 The [beta guide](docs/beta/BETA.md) lists the known limits, and it can lag the code.

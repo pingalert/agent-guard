@@ -10,9 +10,9 @@ This page says what the beta is, who it is for, how to run it, and, plainly, wha
 ## What the beta is
 
 - **A local evaluation build.** You run the whole control plane on one machine with Docker Compose, sign in to a demo
-  UI, and walk through a seeded demo tenant. Everything is checked in development only.
-- **Not a hosted service and not a production release.** There is no hosted or staging environment, so nothing
-  here has been proven there. Treat every status in this document as "works on a developer machine".
+  UI, and walk through a seeded demo tenant. The beta is tested on a staging environment.
+- **Not a hosted service and not a production release.** There is no hosted service yet, and nothing here has run
+  at production scale.
 - **Governance and control only.** Datasets, review and evaluation live in a separate data-plane project. This
   repository holds the control plane and agrees a written contract with it
   (data-plane contracts).
@@ -239,8 +239,8 @@ project. Like AWS, it has never been run against a real account.
 
 Stated plainly. If something here matters to you, assume it is worse than it sounds.
 
-1. **No staging or hosted environment exists.** Every claim is development-only. Nothing has been run on staging,
-   in a hosted service or at production scale. Restore drills, alert paging and image admission are blocked on that.
+1. **Tested on staging, not hosted.** The beta is tested on a staging environment. Nothing has run in a hosted
+   service or at production scale. Restore drills, alert paging and image admission are not proven yet.
 2. **No production licence has been issued.** The enterprise edition is local-only, on a development licence. Every
    non-local install runs the open-source edition. The enterprise licence text (`ee/LICENSE`) is a draft and has not
    had legal review; do not rely on it. The open-source tree does not yet build on its own: some enterprise code still
