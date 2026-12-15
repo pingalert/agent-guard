@@ -1,6 +1,6 @@
 [project]
 name = "pingalert-agent-guard"
-version = "0.1.0b1"
+version = "0.1.0b2"
 description = "PingAlert Agent Guard for Python: an attach client for the Tool and Model Gateways (agent_guard_attach) and before-tool middleware for agent frameworks (agent_guard)."
 readme = "README.md"
 license = "Apache-2.0"

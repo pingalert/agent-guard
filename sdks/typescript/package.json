@@ -1,6 +1,6 @@
 {
   "name": "@pingalert/agent-guard-attach",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "PingAlert Agent Guard attach SDK: wraps Tool/Model Gateway base URLs, injects ActionEnvelopeV1, emits required OTel attributes.",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/pingalert/agent-guard.git", "directory": "sdks/typescript" },

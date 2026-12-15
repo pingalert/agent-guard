@@ -12,6 +12,10 @@
 - **The local demo runs the deprovision cascade.** Removing a person through SCIM now also revokes the delegations they granted, expires their pending approvals and suspends the agents they sponsor, as it does in a full installation.
 - **Peer calls can be created and revoked in the demo console.** The console dropped permissions whose names contain a digit, so the peer-call actions were disabled for every role.
 
+### Changed
+
+- **A release workflow for the SDKs.** The repository has a workflow that publishes the Python SDK and the npm packages through trusted publishing, with no stored registry token, so each package it publishes records the workflow and commit that built it. The SDK versions are now 0.1.0b2 (Python) and 0.1.0-beta.2 (npm).
+
 ## 0.1.0-beta.1 (2026-12-08)
 
 The first beta of PingAlert Agent Guard, a self-hosted control plane for governing AI agents. It runs as an open-source core with an enterprise edition switched on by a licence key, it can discover agents in AWS and Google Cloud registries, and it stops, audits and separates duties much more strictly than before. It is a local evaluation build: read the [beta guide](docs/beta/BETA.md) first.

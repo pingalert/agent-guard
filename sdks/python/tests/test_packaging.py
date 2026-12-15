@@ -16,7 +16,7 @@ def project() -> dict:
 
 class PackagingTest(unittest.TestCase):
     def test_version_is_the_first_beta(self):
-        self.assertEqual(project()["project"]["version"], "0.1.0b1")
+        self.assertEqual(project()["project"]["version"], "0.1.0b2")
 
     def test_name_licence_readme_and_no_dependencies(self):
         p = project()["project"]

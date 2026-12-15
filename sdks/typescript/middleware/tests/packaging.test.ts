@@ -8,7 +8,7 @@ const INTERNAL = /\b(AH-\d|AR-\d|F-0\d|KF-\d|R\d{2,})|ent-?harness/i;
 describe("@pingalert/agent-guard packaging", () => {
   it("is public at the first beta with the decided entry points", () => {
     expect(pkg.private).toBeUndefined();
-    expect(pkg.version).toBe("0.1.0-beta.1");
+    expect(pkg.version).toBe("0.1.0-beta.2");
     expect(pkg.license).toBe("Apache-2.0");
     expect(pkg.type).toBe("module");
     expect(pkg.main).toBe("./dist/index.js");
@@ -20,7 +20,7 @@ describe("@pingalert/agent-guard packaging", () => {
   });
 
   it("depends on the exact published client version, not a local path", () => {
-    expect(pkg.dependencies).toEqual({ "@pingalert/agent-guard-attach": "0.1.0-beta.1" });
+    expect(pkg.dependencies).toEqual({ "@pingalert/agent-guard-attach": "0.1.0-beta.2" });
   });
 
   it("points at the public repository and runs no install-time script", () => {
