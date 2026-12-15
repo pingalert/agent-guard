@@ -3,7 +3,7 @@
 PingAlert Agent Guard is a self-hosted control plane for governing AI agents: who an agent is, what it may call, what it may see, who approves
 risky actions, how to stop it, and a tamper-evident record of all of it.
 
-**Status: beta.** A local evaluation build, not a production release. Start with the [beta guide](docs/beta/BETA.md).
+**Status: beta, tested on a staging environment.** Start with the [beta guide](docs/beta/BETA.md).
 
 ## What it does
 
@@ -79,6 +79,3 @@ Enterprise features run only with a valid licence key; see docs/product/editions
 ## Status
 
 This is a beta, tested on a staging environment. There is no hosted service yet.
-It is not for real workloads, real secrets or real customers, and no production licence has been issued yet.
-
-The [beta guide](docs/beta/BETA.md) lists the known limits, and it can lag the code.
