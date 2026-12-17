@@ -27,8 +27,16 @@ It is not for running real workloads, holding real secrets or putting in front o
 
 ## Getting the code
 
-`<CODE-ACCESS-PLACEHOLDER>` (how beta users receive the repository has not been decided yet; this line will be
-replaced with the answer).
+The repository is public on GitHub. Clone it and work from the latest beta tag:
+
+```bash
+git clone https://github.com/pingalert/agent-guard.git
+cd agent-guard
+git checkout "$(git describe --tags --abbrev=0)"    # the latest v0.1.0-beta.N tag
+```
+
+Each tag is listed, with its notes, under [Releases](https://github.com/pingalert/agent-guard/releases) and in
+[`CHANGELOG.md`](../../CHANGELOG.md).
 
 ## Two editions, one binary
 
@@ -271,9 +279,10 @@ Stated plainly. If something here matters to you, assume it is worse than it sou
 
 ## Reporting issues
 
-- Open an issue at: `<ISSUES-URL-PLACEHOLDER>`
-- Security problems: do not open a public issue. Write to `<SECURITY-CONTACT-PLACEHOLDER>`.
-- Questions and feedback: `<FEEDBACK-CHANNEL-PLACEHOLDER>`
+- Bugs: open an issue at https://github.com/pingalert/agent-guard/issues.
+- Security problems: do not open a public issue. Report them privately at
+  https://github.com/pingalert/agent-guard/security/advisories/new (GitHub private vulnerability reporting).
+- Questions and feedback: open an issue at the same address.
 
 Please include: the edition badge text and `GET /v1/edition` output (it carries no key material), the command you ran,
 the Compose service logs around the failure (`python3 scripts/local_compose.py ps` for status), and your OS and Docker
