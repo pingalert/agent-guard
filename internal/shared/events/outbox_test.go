@@ -3,6 +3,7 @@ package events
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -127,6 +128,46 @@ func TestBackoffAndPoisonThreshold(t *testing.T) {
 	}
 }
 
+// publisherTemplateFuncs are the functions outbox-publisher.yaml names, for a render with the publisher's webhook
+// delivery off (scripts/helm/event_subscriptions_render_test.py renders delivery on with helm). include answers the
+// platform.webhooks helper's off value and nothing else, so the helper's body never runs: the functions only that body
+// uses fail when called. What the Deployment itself calls does its real work.
+func publisherTemplateFuncs() template.FuncMap {
+	funcs := template.FuncMap{
+		"required": func(msg string, v any) (any, error) {
+			if fmt.Sprint(v) == "" {
+				return nil, fmt.Errorf("%s", msg)
+			}
+			return v, nil
+		},
+		"quote": func(v any) string { return fmt.Sprintf("%q", v) },
+		"include": func(name string, _ any) (string, error) {
+			if name != "platform.webhooks" {
+				return "", fmt.Errorf("unexpected include %q", name)
+			}
+			return `{"enabled":false,"hosts":[],"ports":[],"tenant":""}`, nil
+		},
+		"fromJson": func(text string) (map[string]any, error) {
+			var out map[string]any
+			err := json.Unmarshal([]byte(text), &out)
+			return out, err
+		},
+		"join": func(sep string, items []any) string {
+			parts := make([]string, len(items))
+			for i, item := range items {
+				parts[i] = fmt.Sprint(item)
+			}
+			return strings.Join(parts, sep)
+		},
+	}
+	for _, name := range []string{"append", "concat", "default", "dict", "fail", "has", "int", "last", "list", "splitList", "toJson", "uniq"} {
+		funcs[name] = func(...any) (any, error) {
+			return nil, fmt.Errorf("%s called: only the platform.webhooks helper uses it", name)
+		}
+	}
+	return funcs
+}
+
 func TestPublisherTemplateStructure(t *testing.T) {
 	values, err := os.ReadFile("../../../deploy/helm/platform/values.yaml")
 	if err != nil {
@@ -151,15 +192,8 @@ func TestPublisherTemplateStructure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := template.New("publisher").Funcs(template.FuncMap{
-		"required": func(msg string, v any) (any, error) {
-			if fmt.Sprint(v) == "" {
-				return nil, fmt.Errorf("%s", msg)
-			}
-			return v, nil
-		},
-		"quote": func(v any) string { return fmt.Sprintf("%q", v) },
-	}).Parse(string(body))
+	// missingkey: a value this test does not set fails the render instead of printing "<no value>".
+	parsed, err := template.New("publisher").Option("missingkey=error").Funcs(publisherTemplateFuncs()).Parse(string(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,5 +239,10 @@ func TestPublisherTemplateStructure(t *testing.T) {
 	}
 	if manifest.Kind != "Deployment" || manifest.Spec.Replicas != 1 || len(manifest.Spec.Template.Spec.Containers) != 1 || manifest.Spec.Template.Spec.Containers[0].Image != cfg.OutboxPublisher.Image || len(manifest.Spec.Template.Spec.Volumes) != 1 || manifest.Spec.Template.Spec.Volumes[0].Secret.SecretName != cfg.OutboxPublisher.SecretName {
 		t.Fatal("single publisher deployment structure invalid")
+	}
+	for _, variable := range manifest.Spec.Template.Spec.Containers[0].Env {
+		if strings.HasPrefix(variable.Name, "OUTBOX_WEBHOOK") {
+			t.Fatalf("webhook delivery is off, but the publisher has %s", variable.Name)
+		}
 	}
 }

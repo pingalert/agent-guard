@@ -54,13 +54,13 @@ func readMatrixFixture(t *testing.T) ([]string, []string, map[string][]string, m
 	return fixture.Actions, order, fixture.Roles, fixture.Scoped
 }
 
-// TestRoleCapabilityMatrix: the reviewed YAML has the 8 roles and 22 actions of rbac.matrix.v2, in
+// TestRoleCapabilityMatrix: the reviewed YAML has the 8 roles and 23 actions of rbac.matrix.v2, in
 // the order of Roles() and Actions(), every role x action of it matches Allowed, and every role x
 // action of its scoped table matches AllowedScoped, both ways.
 func TestRoleCapabilityMatrix(t *testing.T) {
 	actions, order, roles, scoped := readMatrixFixture(t)
-	if len(roles) != 8 || len(order) != 8 || len(actions) != 22 {
-		t.Fatalf("matrix fixture has %d roles and %d actions, want 8 and 22", len(roles), len(actions))
+	if len(roles) != 8 || len(order) != 8 || len(actions) != 23 {
+		t.Fatalf("matrix fixture has %d roles and %d actions, want 8 and 23", len(roles), len(actions))
 	}
 	for role, held := range scoped {
 		if !slices.Contains(order, role) {
@@ -149,7 +149,7 @@ func TestMatrixV2DefaultGrants(t *testing.T) {
 		"admin": {"agent.manage", "agent.sponsor", "audit.read", "entitlement.manage", "directory.read", "tool.register",
 			"tool.classify", "mcp.register", "delegation.grant", "delegation.revoke", "approval.decide", "approval.deny",
 			"riskcontext.approve", "riskcontext.reject", "policy.draft", "policy.propose", "kill.engage", "a2a.grant",
-			"marketplace.approve"},
+			"marketplace.approve", "session.manage"},
 		"operator": {"agent.manage", "directory.read", "tool.register", "tool.classify", "mcp.register", "delegation.grant",
 			"delegation.revoke", "approval.decide", "approval.deny", "riskcontext.approve", "riskcontext.reject",
 			"policy.draft", "policy.propose", "kill.engage", "kill.recover.make", "a2a.grant", "marketplace.approve"},
@@ -158,7 +158,7 @@ func TestMatrixV2DefaultGrants(t *testing.T) {
 		"agent-owner": {"agent.manage", "directory.read", "tool.register", "mcp.register", "policy.draft", "a2a.grant",
 			"marketplace.approve"},
 		"auditor":         {"audit.read", "directory.read"},
-		"security-lead":   {"break_glass.approve_beyond_cap"},
+		"security-lead":   {"break_glass.approve_beyond_cap", "session.manage"},
 		"change-approver": {"change_request.decide"},
 	}
 	if len(want) != len(Roles()) {
@@ -281,14 +281,14 @@ func TestNonRolesHoldNothing(t *testing.T) {
 	}
 }
 
-// TestSecurityLeadRoleCapabilities: security-lead holds exactly one
-// capability, break_glass.approve_beyond_cap, and no write capability; no other role holds it.
+// TestSecurityLeadRoleCapabilities (console P0-3): security-lead holds exactly
+// break_glass.approve_beyond_cap and session.manage, and no other capability; no other role holds the first.
 func TestSecurityLeadRoleCapabilities(t *testing.T) {
 	if !Allowed("security-lead", BreakGlassApproveBeyondCap) {
 		t.Fatal("security-lead must hold break_glass.approve_beyond_cap")
 	}
 	for _, write := range append([]string{"dataset.write", "review.submit", "adjudication.publish", "dataset.read"}, Actions()...) {
-		if write != BreakGlassApproveBeyondCap && Allowed("security-lead", write) {
+		if write != BreakGlassApproveBeyondCap && write != SessionManage && Allowed("security-lead", write) {
 			t.Errorf("security-lead holds %s", write)
 		}
 	}
@@ -297,8 +297,8 @@ func TestSecurityLeadRoleCapabilities(t *testing.T) {
 			t.Errorf("role %q holds %s", role, BreakGlassApproveBeyondCap)
 		}
 	}
-	if got := Capabilities("security-lead"); len(got) != 1 || got[0] != BreakGlassApproveBeyondCap {
-		t.Fatalf("security-lead capabilities = %v, want exactly [%s]", got, BreakGlassApproveBeyondCap)
+	if got := Capabilities("security-lead"); !slices.Equal(got, []string{BreakGlassApproveBeyondCap, SessionManage}) {
+		t.Fatalf("security-lead capabilities = %v, want exactly [%s %s]", got, BreakGlassApproveBeyondCap, SessionManage)
 	}
 }
 
@@ -322,5 +322,23 @@ func TestChangeApproverRoleCapabilities(t *testing.T) {
 	}
 	if got := Capabilities("auditor"); len(got) != 2 || got[0] != AuditRead || got[1] != DirectoryRead {
 		t.Fatalf("auditor capabilities = %v, want exactly [audit.read directory.read]", got)
+	}
+}
+
+// TestSessionManageGrantedToAdminAndSecurityLead (console P0-3): session.manage, listing and ending another
+// person's sessions, is held tenant-wide by admin and security-lead and by no other matrix role or non-role, and by
+// nobody scoped.
+func TestSessionManageGrantedToAdminAndSecurityLead(t *testing.T) {
+	if SessionManage != "session.manage" || !slices.Contains(Actions(), SessionManage) {
+		t.Fatalf("SessionManage = %q, not a matrix action", SessionManage)
+	}
+	for _, role := range append(Roles(), nonRoles...) {
+		want := role == "admin" || role == "security-lead"
+		if got := Allowed(role, SessionManage); got != want {
+			t.Errorf("session.manage: Allowed(%q) = %v, want %v", role, got, want)
+		}
+		if AllowedScoped(role, SessionManage) {
+			t.Errorf("session.manage: %q holds it scoped", role)
+		}
 	}
 }

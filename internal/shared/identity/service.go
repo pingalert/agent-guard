@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"time"
 
@@ -23,9 +24,10 @@ type Config struct {
 	IdleTTL     time.Duration
 	AbsoluteTTL time.Duration
 	StateTTL    time.Duration
-	// RoleOf resolves a session's groups to its one role, the same resolution the request path
-	// applies; GET /auth/session reports "" when it is nil or resolves no role.
-	RoleOf func(groups []string) (string, bool)
+	// RoleOf resolves a session's groups to its one role in its tenant, the same resolution the request
+	// path applies; GET /auth/session reports "" when it is nil or resolves no role, and answers 503
+	// (keeping the session) when it returns an error.
+	RoleOf func(ctx context.Context, tenantID string, groups []string) (string, bool, error)
 	// CapabilitiesOf lists what the resolved role may do; GET /auth/session reports the list
 	// sorted (empty when it is nil or no role resolved). The UI only gates on it: the API
 	// still authorizes every request.
@@ -38,6 +40,12 @@ type Config struct {
 	// TenantName returns the tenant's display name (its organization's name); GET /auth/session
 	// reports it as tenant_name and omits the field when it is nil or returns "".
 	TenantName func(ctx context.Context, tenantID string) string
+	// BootstrapAdmin reports whether a session's groups hold the install's bootstrap admin group (console P0-5);
+	// GET /auth/session reports it as bootstrap_admin, false when it is nil.
+	BootstrapAdmin func(groups []string) bool
+	// Tenant decides which tenant a verified sign-in belongs to; nil is ClaimTenant (the token's
+	// tenant_id claim). A self-hosted install sets InstallTenant.
+	Tenant TenantResolver
 }
 
 type Deps struct {
@@ -46,6 +54,14 @@ type Deps struct {
 	Store SessionStore
 	Clock Clock
 	Audit AuditSink
+	// Logins, when set, keeps in the database which principal each sign-in identity acts as (login_principals.go);
+	// nil leaves it to the session store alone. A sign-in it cannot record is refused (503).
+	Logins LoginRecords
+	// LoginRecorded, when set, counts each sign-in that reached Logins, by one of LoginRecordResults.
+	LoginRecorded func(result string)
+	// Health, when set, lets a completed sign-in record whether a person signing in while setup is open is a
+	// bootstrap admin (console P0-7); the other health facts are recorded without it.
+	Health *HealthHooks
 }
 
 type service struct {
@@ -77,7 +93,9 @@ func (s *service) adapter(protocol string) (LoginAdapter, error) {
 	}
 }
 
-func (s *service) begin(ctx context.Context, protocol string) (string, error) {
+// begin starts a sign-in and stores its login state under the state token (OIDC state, SAML RelayState), with
+// returnPath as SafeReturnPath leaves it: the callback reads the page to return to only from there.
+func (s *service) begin(ctx context.Context, protocol, returnPath string) (string, error) {
 	if protocol == "" {
 		protocol = "oidc"
 	}
@@ -101,7 +119,8 @@ func (s *service) begin(ctx context.Context, protocol string) (string, error) {
 		}
 		return "", ErrUnavailable
 	}
-	pending := Pending{Nonce: nonce, RedirectURI: redirectURI, Protocol: protocol, ExpiresAt: s.now().Add(s.cfg.StateTTL), Verifier: started.Verifier}
+	pending := Pending{Nonce: nonce, RedirectURI: redirectURI, Protocol: protocol, ExpiresAt: s.now().Add(s.cfg.StateTTL), Verifier: started.Verifier,
+		ReturnPath: SafeReturnPath(returnPath)}
 	if err := s.deps.Store.SavePending(ctx, state, pending, s.cfg.StateTTL); err != nil {
 		return "", ErrUnavailable
 	}
@@ -114,23 +133,33 @@ type callbackInput struct {
 	SAMLResponse string
 	RelayState   string
 	SessionID    string
+	// UserAgent is the callback request's User-Agent; only its BrowserFamily is kept (console P0-2).
+	UserAgent string
+	// IdPError is the OIDC callback's error parameter: the IdP refused the sign-in.
+	IdPError string
 }
 
-func (s *service) complete(ctx context.Context, in callbackInput) (Session, error) {
+// complete finishes a sign-in and returns the new session with the page to return to: the stored login state's
+// return path, checked again with SafeReturnPath, never a value of the callback request.
+func (s *service) complete(ctx context.Context, in callbackInput) (Session, string, error) {
 	state := in.State
 	if state == "" {
 		state = in.RelayState
 	}
 	pending, err := s.deps.Store.ConsumePending(ctx, state)
 	if err != nil {
-		return Session{}, ErrUnauthenticated
+		return Session{}, "", ErrUnauthenticated
 	}
 	if s.now().After(pending.ExpiresAt) || subtle.ConstantTimeCompare([]byte(state), []byte(state)) != 1 {
-		return Session{}, ErrUnauthenticated
+		return Session{}, "", ErrUnauthenticated
+	}
+	if in.IdPError != "" && (pending.Protocol == "" || pending.Protocol == "oidc") {
+		logCallbackError(in.IdPError)
+		return Session{}, "", ErrUnauthenticated
 	}
 	adapter, err := s.adapter(pending.Protocol)
 	if err != nil {
-		return Session{}, err
+		return Session{}, "", err
 	}
 	claims, err := adapter.Finish(ctx, FinishInput{
 		Code: in.Code, SAMLResponse: in.SAMLResponse, Nonce: pending.Nonce, State: state,
@@ -138,38 +167,50 @@ func (s *service) complete(ctx context.Context, in callbackInput) (Session, erro
 	})
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
-			return Session{}, ErrUnavailable
+			return Session{}, "", ErrUnavailable
 		}
-		return Session{}, ErrUnauthenticated
+		return Session{}, "", ErrUnauthenticated
 	}
 	if subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(pending.Nonce)) != 1 || claims.Nonce == "" {
-		return Session{}, ErrUnauthenticated
+		return Session{}, "", ErrUnauthenticated
 	}
-	if !uuidV7.MatchString(claims.TenantID) || claims.Subject == "" || claims.Issuer == "" {
-		return Session{}, ErrUnauthenticated
+	if claims.Subject == "" || claims.Issuer == "" {
+		return Session{}, "", ErrUnauthenticated
 	}
+	tenant, err := s.tenants().ResolveTenant(ctx, claims)
+	if err != nil {
+		if errors.Is(err, ErrUnavailable) {
+			return Session{}, "", ErrUnavailable
+		}
+		return Session{}, "", ErrUnauthenticated
+	}
+	if !uuidV7.MatchString(tenant) {
+		return Session{}, "", ErrUnauthenticated
+	}
+	claims.TenantID = tenant
 	if in.SessionID != "" {
 		_ = s.deps.Store.DeleteSession(ctx, in.SessionID)
 	}
-	session, err := s.newSession(ctx, claims)
+	session, err := s.newSession(ctx, claims, pending.Protocol, BrowserFamily(in.UserAgent))
 	if err != nil {
-		return Session{}, err
+		return Session{}, "", err
 	}
 	if session.ID == in.SessionID {
-		return Session{}, ErrUnauthenticated
+		return Session{}, "", ErrUnauthenticated
 	}
 	if err := s.deps.Store.PutSession(ctx, session, s.cfg.AbsoluteTTL); err != nil {
-		return Session{}, ErrUnavailable
+		return Session{}, "", ErrUnavailable
 	}
 	if err := s.emit(ctx, "login", "ok", session, "identity.login", "session.create", session.ID); err != nil {
 		_ = s.deps.Store.DeleteSession(ctx, session.ID)
-		return Session{}, ErrUnavailable
+		return Session{}, "", ErrUnavailable
 	}
-	return session, nil
+	s.recordLoginHealth(ctx, session)
+	return session, SafeReturnPath(pending.ReturnPath), nil
 }
 
-func (s *service) newSession(ctx context.Context, claims IdentityClaims) (Session, error) {
-	principal, err := s.principalID(ctx, claims)
+func (s *service) newSession(ctx context.Context, claims IdentityClaims, protocol, browser string) (Session, error) {
+	principal, err := s.principalID(ctx, claims, protocol)
 	if err != nil {
 		return Session{}, err
 	}
@@ -186,7 +227,7 @@ func (s *service) newSession(ctx context.Context, claims IdentityClaims) (Sessio
 		ID: id, TenantID: claims.TenantID, PrincipalID: principal, Issuer: claims.Issuer,
 		Subject: claims.Subject, Groups: append([]string(nil), claims.Groups...), CSRF: csrf,
 		CreatedAt: now, AbsoluteExpiry: now.Add(s.cfg.AbsoluteTTL), IdleExpiry: now.Add(s.cfg.IdleTTL),
-		UserName: claims.UserName, DisplayName: claims.DisplayName,
+		UserName: claims.UserName, DisplayName: claims.DisplayName, LastSeenAt: now, Browser: browser,
 	}, nil
 }
 
@@ -200,7 +241,7 @@ func LoginPrincipalKey(issuer, subject string) string {
 
 // LookupLoginPrincipal returns the login principal id minted for (issuer, subject), where issuer
 // is the claims issuer (the OIDC discovery issuer with trailing "/" trimmed). found is false when
-// none is recorded (the user never logged in, or the 365-day key expired) or the stored value is
+// none is recorded (the user never logged in, or not for 365 days) or the stored value is
 // not a UUIDv7; an error is only a store failure (ErrUnavailable).
 func LookupLoginPrincipal(ctx context.Context, store SessionStore, issuer, subject string) (string, bool, error) {
 	if store == nil {
@@ -219,32 +260,78 @@ func LookupLoginPrincipal(ctx context.Context, store SessionStore, issuer, subje
 	return raw, true, nil
 }
 
-func (s *service) principalID(ctx context.Context, claims IdentityClaims) (string, error) {
-	key := LoginPrincipalKey(claims.Issuer, claims.Subject)
-	existing, err := s.deps.Store.GetOpaque(ctx, key)
-	if err == nil && uuidV7.MatchString(existing) {
-		return existing, nil
+// LoginRecordResults are the results LoginRecorded counts: recorded, refused because it could not be recorded, and
+// recorded under another principal than the session store held.
+var LoginRecordResults = []string{"ok", "failed", "differs"}
+
+func (s *service) loginRecorded(result string) {
+	if s.deps.LoginRecorded != nil {
+		s.deps.LoginRecorded(result)
 	}
+}
+
+// principalTTL is how long the session store keeps a sign-in's principal, renewed at each sign-in.
+const principalTTL = 365 * 24 * time.Hour
+
+// principalID returns the principal the sign-in acts as: the one recorded for its identity in its tenant, else the
+// one the session store holds (recorded now), else a new one (recorded now). The id is never the directory entry's:
+// it stands on requests, approvals and sessions, and a person whose id changed could approve their own request. The
+// session store is written at every sign-in, so a release without the record finds the same id.
+func (s *service) principalID(ctx context.Context, claims IdentityClaims, protocol string) (string, error) {
+	key := LoginPrincipalKey(claims.Issuer, claims.Subject)
+	stored, err := s.deps.Store.GetOpaque(ctx, key)
 	if err != nil && err != errNotFound {
 		return "", ErrUnavailable
 	}
-	id, err := newUUIDv7(s.now())
-	if err != nil {
-		return "", ErrUnavailable
+	held := err == nil && uuidV7.MatchString(stored)
+	id := stored
+	if !held {
+		if id, err = newUUIDv7(s.now()); err != nil {
+			return "", ErrUnavailable
+		}
 	}
-	if err := s.deps.Store.PutOpaque(ctx, key, id, 365*24*time.Hour); err != nil {
+	if s.deps.Logins != nil {
+		if protocol == "" {
+			protocol = "oidc"
+		}
+		login := LoginIdentity{TenantID: claims.TenantID, Protocol: protocol, Issuer: claims.Issuer, Subject: claims.Subject, UserName: claims.UserName}
+		if !login.recordable() {
+			slog.Warn("identity.login_identity_refused") // too long, or not text; no value in the log
+			s.loginRecorded("failed")
+			return "", ErrUnauthenticated
+		}
+		if id, err = s.deps.Logins.Record(ctx, login, id); err != nil || !uuidV7.MatchString(id) {
+			slog.Warn("identity.login_record_unavailable", "op", "write", "cause", loginRecordCause(err))
+			s.loginRecorded("failed")
+			return "", ErrUnavailable
+		}
+		result := "ok"
+		if held && id != stored {
+			result = "differs"
+			slog.Warn("identity.login_principal_differs") // the record wins; no ids in the log
+		}
+		s.loginRecorded(result)
+	}
+	if err := s.deps.Store.PutOpaque(ctx, key, id, principalTTL); err != nil {
 		return "", ErrUnavailable
 	}
 	return id, nil
 }
 
 func (s *service) current(ctx context.Context, id string) (Session, error) {
+	return s.currentSession(ctx, id, false)
+}
+
+// currentSession resolves a session id and enforces both expiries: an expired session is deleted, its expiry
+// audited, and refused. A live session slides its idle expiry (capped at the absolute expiry) and is written
+// back, unless passive (IsPassive, console P0-1): then it is returned as stored and nothing is written.
+func (s *service) currentSession(ctx context.Context, id string, passive bool) (Session, error) {
 	if id == "" {
 		return Session{}, ErrUnauthenticated
 	}
 	session, err := s.deps.Store.GetSession(ctx, id)
 	if err != nil {
-		return Session{}, ErrUnauthenticated
+		return Session{}, storeErr(err)
 	}
 	now := s.now()
 	if !now.Before(session.AbsoluteExpiry) || !now.Before(session.IdleExpiry) {
@@ -252,15 +339,30 @@ func (s *service) current(ctx context.Context, id string) (Session, error) {
 		_ = s.emit(ctx, "session_expired", "expired", session, "identity.session_expire", "session.revoke", id)
 		return Session{}, ErrUnauthenticated
 	}
+	if passive {
+		return session, nil
+	}
+	session.LastSeenAt = now
 	session.IdleExpiry = now.Add(s.cfg.IdleTTL)
 	if session.IdleExpiry.After(session.AbsoluteExpiry) {
 		session.IdleExpiry = session.AbsoluteExpiry
 	}
 	ttl := session.AbsoluteExpiry.Sub(now)
-	if err := s.deps.Store.PutSession(ctx, session, ttl); err != nil {
-		return Session{}, ErrUnauthenticated
+	// RefreshSession, never PutSession: a session revoked since the GET above stays revoked (ErrSessionGone, 401).
+	if err := s.deps.Store.RefreshSession(ctx, session, ttl); err != nil {
+		return Session{}, storeErr(err)
 	}
 	return session, nil
+}
+
+// storeErr is a session-store error as the /auth handler answers it (console P0-1): an outage
+// (ErrUnavailable) stays ErrUnavailable, 503 with the session kept; anything else (not found, a malformed record)
+// is ErrUnauthenticated.
+func storeErr(err error) error {
+	if errors.Is(err, ErrUnavailable) {
+		return ErrUnavailable
+	}
+	return ErrUnauthenticated
 }
 
 func (s *service) logout(ctx context.Context, id, csrf, idempotency string) error {
@@ -301,8 +403,28 @@ func logoutReplayValue(csrf string) string {
 }
 
 func (s *service) emit(ctx context.Context, outcome, result string, session Session, purpose, capability, idem string) error {
+	return s.emitRecord(ctx, outcome, result, session, purpose, capability, idem, revocation{})
+}
+
+// revocation is what a session_revoked record adds (console P0-2): who ended the session and why. The envelope's
+// principal is the actor; the record keeps the session's principal too (AuditRecord).
+type revocation struct {
+	actorID, capability, reason, ref string
+}
+
+// emitRevoked audits one ended session (console P0-2): outcome session_revoked, before the session is deleted.
+func (s *service) emitRevoked(ctx context.Context, session Session, actorID, capability, reason, idem string) error {
+	return s.emitRecord(ctx, "session_revoked", "ok", session, "identity.session_revoke", capability, idem,
+		revocation{actorID: actorID, capability: capability, reason: reason, ref: SessionRef(session.ID)})
+}
+
+func (s *service) emitRecord(ctx context.Context, outcome, result string, session Session, purpose, capability, idem string, rev revocation) error {
 	if s.deps.Audit == nil {
 		return nil
+	}
+	actor := session.PrincipalID
+	if rev.actorID != "" {
+		actor = rev.actorID
 	}
 	now := s.now()
 	actionID, err := newUUIDv7(now)
@@ -331,7 +453,7 @@ func (s *service) emit(ctx context.Context, outcome, result string, session Sess
 	occurred := now.Format(time.RFC3339Nano)
 	envelope := map[string]any{
 		"version": actionID, "action_id": actionID, "tenant_id": session.TenantID,
-		"principal": map[string]string{"id": session.PrincipalID, "type": "PRINCIPAL_TYPE_V1_USER"},
+		"principal": map[string]string{"id": actor, "type": "PRINCIPAL_TYPE_V1_USER"},
 		"purpose":   purpose, "capability": capability,
 		"resource":        map[string]string{"type": "session", "id": resourceID},
 		"environment":     "local",
@@ -368,7 +490,8 @@ func (s *service) emit(ctx context.Context, outcome, result string, session Sess
 	return s.deps.Audit.Record(ctx, AuditRecord{
 		Outcome: outcome, Result: result, IssuerName: s.cfg.IssuerName, TenantID: session.TenantID,
 		RequestID: actionID, ActionID: actionID, EventID: eventID, TraceID: traceID, SpanID: spanID, IdempotencyKey: idem,
-		PrincipalID: session.PrincipalID,
+		PrincipalID: session.PrincipalID, ActorID: rev.actorID, Capability: rev.capability, Reason: rev.reason,
+		SessionRef: rev.ref,
 	})
 }
 
@@ -376,7 +499,7 @@ func outcomeLabel(outcome string) string {
 	switch outcome {
 	case "login":
 		return "created"
-	case "logout":
+	case "logout", "session_revoked":
 		return "revoked"
 	default:
 		return "expired"

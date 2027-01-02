@@ -28,7 +28,7 @@ export const CHANGE_REQUEST_DECIDE = 'change_request.decide';
 export const RBAC_ACTIONS: readonly string[] = ['agent.manage', 'agent.sponsor', 'audit.read', 'entitlement.manage', 'directory.read',
   'tool.register', 'tool.classify', 'mcp.register', 'delegation.grant', 'delegation.revoke', 'approval.decide', 'approval.deny',
   'riskcontext.approve', 'riskcontext.reject', 'policy.draft', 'policy.propose', 'kill.engage', 'kill.recover.make', 'a2a.grant',
-  'marketplace.approve', 'break_glass.approve_beyond_cap', 'change_request.decide'];
+  'marketplace.approve', 'break_glass.approve_beyond_cap', 'change_request.decide', 'session.manage'];
 
 /**
  * The actions a role may hold only on the agents it sponsors or that a role binding covers (the matrix's `scoped`
@@ -55,7 +55,8 @@ export function scopedActionsOf(access: Access | null): string[] {
  */
 export const LOCAL_ADMIN_CAPABILITIES: readonly string[] = ['a2a.grant', 'agent.manage', 'agent.sponsor', 'approval.decide', 'approval.deny',
   'audit.read', 'delegation.grant', 'delegation.revoke', 'directory.read', 'entitlement.manage', 'kill.engage', 'marketplace.approve',
-  'mcp.register', 'policy.draft', 'policy.propose', 'riskcontext.approve', 'riskcontext.reject', 'tool.classify', 'tool.register'];
+  'mcp.register', 'policy.draft', 'policy.propose', 'riskcontext.approve', 'riskcontext.reject', 'session.manage', 'tool.classify',
+  'tool.register'];
 
 /**
  * Who may read maker-checker change requests: the governance capabilities of the sod read roles

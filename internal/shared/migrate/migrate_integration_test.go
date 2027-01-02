@@ -69,7 +69,7 @@ func TestMigrateFromNMinusTwo(t *testing.T) {
 	if err := r.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assertVersions(t, r, "[{shared 30} {governance 3}]")
+	assertVersions(t, r, "[{shared 36} {governance 3}]")
 	var revision bool
 	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='entitlements' AND column_name='revision')").Scan(&revision); err != nil || !revision {
 		t.Fatalf("N-2 revision missing: %v", err)
@@ -104,11 +104,11 @@ func TestModuleMigrationsExecute(t *testing.T) {
 	if err := r.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := "[shared/1:applied shared/2:applied shared/3:applied shared/4:applied shared/5:applied shared/6:applied shared/7:applied shared/8:applied shared/9:applied shared/10:applied shared/11:applied shared/12:applied shared/13:applied shared/14:applied shared/15:applied shared/16:applied shared/17:applied shared/18:applied shared/19:applied shared/20:applied shared/21:applied shared/22:applied shared/23:applied shared/24:applied shared/25:applied shared/26:applied shared/27:applied shared/28:applied shared/29:applied shared/30:applied governance/1:applied governance/2:applied governance/3:applied]"
+	want := "[shared/1:applied shared/2:applied shared/3:applied shared/4:applied shared/5:applied shared/6:applied shared/7:applied shared/8:applied shared/9:applied shared/10:applied shared/11:applied shared/12:applied shared/13:applied shared/14:applied shared/15:applied shared/16:applied shared/17:applied shared/18:applied shared/19:applied shared/20:applied shared/21:applied shared/22:applied shared/23:applied shared/24:applied shared/25:applied shared/26:applied shared/27:applied shared/28:applied shared/29:applied shared/30:applied shared/31:applied shared/32:applied shared/33:applied shared/34:applied shared/35:applied shared/36:applied governance/1:applied governance/2:applied governance/3:applied]"
 	if got := fmt.Sprint(log); got != want {
 		t.Fatalf("execution order = %s, want %s", got, want)
 	}
-	assertVersions(t, r, "[{shared 30} {governance 3}]")
+	assertVersions(t, r, "[{shared 36} {governance 3}]")
 	var rows int
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM platform_migration_ledger WHERE module = 'governance' AND length(checksum)=64 AND NOT dirty").Scan(&rows); err != nil || rows != 3 {
 		t.Fatalf("module ledger rows = %d: %v", rows, err)
@@ -131,7 +131,7 @@ func TestModuleMigrationsExecute(t *testing.T) {
 	if got := fmt.Sprint(log[len(log)-2:]); got != "[governance/1:applied governance/2:failed]" {
 		t.Fatalf("failure log = %s", got)
 	}
-	assertVersions(t, f, "[{shared 30} {governance 1}]")
+	assertVersions(t, f, "[{shared 36} {governance 1}]")
 
 	// Down safeguards cover modules: shared 1 with a module applied is refused.
 	early := emptyDB(t)
@@ -304,6 +304,11 @@ func TestAuditEventsTenantTraceIndex(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	// On an empty table the planner likes audit_events_tenant_time (0035) as much. Without it, for this transaction only,
+	// the plan shows whether the lookup can use the pair.
+	if _, err := tx.ExecContext(ctx, "DROP INDEX audit_events_tenant_time"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := tx.QueryContext(ctx, "EXPLAIN SELECT actor FROM audit_events WHERE tenant_id = '01999999-0000-7000-8000-000000000001' AND trace_id = '0123456789abcdef0123456789abcdef'")

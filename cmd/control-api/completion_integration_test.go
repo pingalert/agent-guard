@@ -490,7 +490,7 @@ func TestCostRollupMounted(t *testing.T) {
 func (fx *compFx) recompose(t *testing.T) *compFx {
 	t.Helper()
 	d := &deps{cfg: fx.d.cfg, db: fx.app, objects: fx.d.objects, ents: entitlement.NewPostgres(fx.app, nil, nil, fx.d.install),
-		install: fx.d.install, resolved: fx.d.resolved, sessions: fx.d.sessions, policies: fx.d.policies, risk: fx.d.risk,
+		install: fx.d.install, resolved: fx.d.resolved, sessions: fx.d.sessions, roles: fx.d.roles, policies: fx.d.policies, risk: fx.d.risk,
 		metrics: newCompositionMetrics()}
 	d.cfg.completion = completionConfig{}
 	comp, err := compose(d)

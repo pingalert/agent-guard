@@ -19,9 +19,10 @@ import (
 
 // the tenant's kills as a list, so the operator console can show what exists without
 // anyone knowing an id. ListRoute is registered with the recovery routes
-// (RegisterRecoveryRoutes) and is exactly as open as ViewRoute: the same authorize (tenant,
-// operator or admin, a well-formed Idempotency-Key), the same tenant-bound read, the same
-// item (KillRecoveryViewV1, which carries no principal id) and the same error envelope.
+// (RegisterRecoveryRoutes) and is exactly as open as ViewRoute: the same authorizeRead (tenant,
+// operator or admin; no Idempotency-Key, any given is ignored), the same tenant-bound read, the same
+// item (KillRecoveryViewV1: when and by whom a kill was engaged, acknowledged and re-enabled, never
+// the tenant, the idempotency key, a request digest or the evidence) and the same error envelope.
 // Both reads append an audit.read row (: counts and a digest of the id, never a
 // record) and write no event.
 const ListRoute = "GET /v1/kill"
@@ -101,10 +102,10 @@ func statusPredicate(status string, now time.Time, arg func(any) string) (string
 }
 
 // List returns one page of the authenticated tenant's kills (401/403/400/503; never
-// mutates). The read is bound to the tenant twice, as findByID is: forced RLS through
-// tenancy.BindTx and an explicit tenant predicate.
+// mutates; no Idempotency-Key needed). The read is bound to the tenant twice, as findByID
+// is: forced RLS through tenancy.BindTx and an explicit tenant predicate.
 func (s *Service) List(ctx context.Context, f ListFilter) (KillListV1, error) {
-	scope, actor, err := s.authorize(ctx)
+	scope, actor, err := s.authorizeRead(ctx)
 	if err != nil {
 		return KillListV1{}, err
 	}
@@ -239,7 +240,7 @@ func listHandler(svc *Service) http.Handler {
 			span.SetStatus(codes.Error, publicMessage(err))
 			writeError(w, r, err)
 		}
-		if _, _, err := svc.authorize(ctx); err != nil {
+		if _, _, err := svc.authorizeRead(ctx); err != nil {
 			fail(err)
 			return
 		}

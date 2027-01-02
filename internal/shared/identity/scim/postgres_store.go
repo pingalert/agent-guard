@@ -65,21 +65,29 @@ func (s *PostgresStore) Create(ctx context.Context, p Principal) error {
 	})
 }
 
-// Update writes every mutable column. It never sets audited (only MarkAudited does, and the
-// MemoryStore keeps Audited the same way); an active-to-inactive transition records
+// Update writes every mutable column, but only over the row as read: state, audit mark, external id and both names. Zero
+// rows is ErrUnavailable, because another request changed the row since then (or no such row exists), so a deactivation
+// that commits in between is never undone, and an old display name is never written over a new one. It never sets audited
+// (only MarkAudited does, and the MemoryStore keeps Audited the same way); an active-to-inactive transition records
 // deactivated_at and clears audited, exactly as Disable does.
-func (s *PostgresStore) Update(ctx context.Context, p Principal) error {
+func (s *PostgresStore) Update(ctx context.Context, read, p Principal) error {
 	if err := validPrincipal(p); err != nil {
 		return err
 	}
-	return s.inTenant(ctx, p.TenantID, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.inTenant(ctx, p.TenantID, func(ctx context.Context, tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE principals SET external_id = $3, user_name = $4, display_name = $5, active = $6,
 			deactivated_at = CASE WHEN active AND NOT $6::boolean THEN now() ELSE deactivated_at END,
 			audited = CASE WHEN active AND NOT $6::boolean THEN false ELSE audited END,
-			members = $7::uuid[], updated_at = now() WHERE id = $1 AND tenant_id = $2`,
-			p.ID, p.TenantID, p.ExternalID, p.UserName, p.DisplayName, p.Active, pq.Array(members(p)))
+			members = $7::uuid[], updated_at = now() WHERE id = $1 AND tenant_id = $2
+			AND active = $8 AND audited = $9 AND external_id = $10 AND user_name = $11 AND display_name = $12`,
+			p.ID, p.TenantID, p.ExternalID, p.UserName, p.DisplayName, p.Active, pq.Array(members(p)),
+			read.Active, read.Audited, read.ExternalID, read.UserName, read.DisplayName)
 		return oneRow(res, err)
 	})
+	if errors.Is(err, ErrNotFound) {
+		return ErrUnavailable
+	}
+	return err
 }
 
 func (s *PostgresStore) Get(ctx context.Context, tenantID, id string) (Principal, error) {

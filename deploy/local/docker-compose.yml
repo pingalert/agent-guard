@@ -79,6 +79,8 @@ services:
 
   # One-shot: gives tenancy_app (NOSUPERUSER, NOBYPASSRLS) a login with the generated password.
   # The password reaches psql through its own \set from the secret file, never through argv.
+  # It also writes the demo tenant (the SQL of scripts/seed_dev.sh --plan), so the tenant exists before control-api
+  # boots: control-api seeds role-map.json only into tenants that exist at boot.
   db-app-login:
     image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
     restart: "no"
@@ -96,6 +98,12 @@ services:
         PGPASSWORD="$$(cat /run/secrets/postgres-password)" exec psql -X -q -v ON_ERROR_STOP=1 -h postgres -U postgres -d local_preview <<'SQL'
         \set pw `cat /run/secrets/tenancy-app-password`
         ALTER ROLE tenancy_app WITH LOGIN PASSWORD :'pw';
+        BEGIN;
+        INSERT INTO organizations (id, name, tenant_id)
+        VALUES ('018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4f', 'Demo Organization', '018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d') ON CONFLICT (id) DO NOTHING;
+        INSERT INTO tenants (id, organization_id, slug, state, tenant_id, lifecycle_revision, state_changed_at)
+        VALUES ('018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d', '018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4f', 'demo', 'active', '018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d', 1, now()) ON CONFLICT (id) DO NOTHING;
+        COMMIT;
         SQL
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -139,6 +147,8 @@ services:
       CONTROL_API_OIDC_CLIENT_ID: agent-guard
       CONTROL_API_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc-client-secret
       CONTROL_API_ROLE_MAP_FILE: /etc/control-api/role-map.json
+      # The demo personas' admin group is the bootstrap admin group, so role-map.json does not map it.
+      CONTROL_API_BOOTSTRAP_ADMIN_GROUP: admin
       CONTROL_API_PUBLIC_BASE_URL: ${LOCAL_PUBLIC_BASE_URL:-http://localhost:3000}
       CONTROL_API_POLICY_DIR: /etc/control-api/policies
       CONTROL_API_MAKER_CHECKER_FILE: /etc/control-api/maker-checker.yaml
@@ -202,6 +212,9 @@ services:
       # aws_agent_registry connector for us-east-1 and syncs it, with no network and no signing.
       CONTROL_API_SHADOW_VENDOR_FEEDS: recorded
       CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: agent-registry-control.us-east-1.api.aws:443,agentregistry.googleapis.com:443,oauth2.googleapis.com:443
+      # Event subscriptions may name this one endpoint: an address reserved for examples. No outbox-publisher runs
+      # locally, so nothing is ever sent to it; the demo's delivery log is seeded.
+      CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS: hooks.example.com:443
       # the development licence init-env mints (demokeys licence): edition development, every enterprise
       # feature, 365 days. Its public key is trusted only because the image is a devlicence build (Dockerfile.control-api)
       # and CONTROL_API_ENVIRONMENT is local; GET /v1/edition shows trust development. To renew, remove both
@@ -253,6 +266,27 @@ services:
       DEMO_AGENT_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}
     ports:
       - "127.0.0.1:3000:3000"
+    depends_on:
+      control-api: {condition: service_started}
+    networks: [local, edge]
+
+  # The console, the production web interface, on http://localhost:3001. It forwards its API calls to the
+  # in-network control-api. To sign in through it, start the stack with DEMO_PUBLIC_URL=http://localhost:3001
+  # (docs/operator/local-demo.md): control-api has one public origin for its sign-in redirects.
+  console:
+    build:
+      context: ../../console
+      dockerfile: Dockerfile
+      labels:
+        io.pingalert.agentguard.local.console-source-sha256: ${LOCAL_CONSOLE_SOURCE_SHA256:?use scripts/local_compose.py}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CONSOLE_CONTROL_API_ORIGIN: http://control-api:8080
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:3001:3000"
     depends_on:
       control-api: {condition: service_started}
     networks: [local, edge]

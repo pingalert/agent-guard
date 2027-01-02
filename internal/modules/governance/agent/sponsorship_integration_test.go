@@ -493,7 +493,7 @@ func TestClaimSkipsResponsored(t *testing.T) {
 	}
 }
 
-// TestSponsorDepartedRefused (F10): a departed user, by SCIM id or by the login id of a cascade, is refused as a
+// TestSponsorDepartedRefused (F10): a departed user, by SCIM id or by any covered login id of a cascade, is refused as a
 // sponsor on create and update with 412 "sponsor is a deprovisioned user" and nothing is written; an active or
 // unknown sponsor passes; tenant B's departed users never refuse a sponsor in tenant A.
 func TestSponsorDepartedRefused(t *testing.T) {
@@ -503,6 +503,13 @@ func TestSponsorDepartedRefused(t *testing.T) {
 	cascadeScim, at := spUser(t, tenant, false)
 	login := mustID(t)
 	spCascade(t, tenant, cascadeScim, at, login)
+	severalScim, severalAt := spUser(t, tenant, false)
+	first, second, unclear := mustID(t), mustID(t), mustID(t)
+	if _, err := mustFixture(t).admin.Exec(`INSERT INTO principal_deprovision_cascades (id, tenant_id, scim_principal_id, deactivated_at, login_principal_id,
+		sessions_revoked, created_at, login_principal_ids, unclear_login_ids) VALUES ($1, $2, $3, $4, $5::uuid, 0, now(), ARRAY[$5, $6]::uuid[], ARRAY[$7]::uuid[])`,
+		mustID(t), tenant, severalScim, severalAt, first, second, unclear); err != nil {
+		t.Fatal(err)
+	}
 	foreignScim, foreignAt := spUser(t, other, false)
 	foreignLogin := mustID(t)
 	spCascade(t, other, foreignScim, foreignAt, foreignLogin)
@@ -510,7 +517,7 @@ func TestSponsorDepartedRefused(t *testing.T) {
 	body := func(name, sponsor string) *bytes.Buffer {
 		return bytes.NewBufferString(`{"name":"` + name + `","origin":"hosted","attachment_mode":"hosted","control_mode":"enforce","observation_traces":"required","sponsor_principal_id":"` + sponsor + `"}`)
 	}
-	for name, sponsor := range map[string]string{"scim": departedScim, "login": login} {
+	for name, sponsor := range map[string]string{"scim": departedScim, "login": login, "first": first, "second": second} {
 		rec := call(t, handler, http.MethodPost, "/v1/agents", tenant, "admin", "dep-create-"+name, "", body("dep-"+name, sponsor))
 		assertError(t, rec, 412, "ERROR_CODE_V1_FAILED_PRECONDITION", "sponsor is a deprovisioned user")
 	}
@@ -521,7 +528,7 @@ func TestSponsorDepartedRefused(t *testing.T) {
 		t.Fatalf("%d audit rows or events written", n)
 	}
 	var kept Agent
-	for name, sponsor := range map[string]string{"active": active, "unknown": mustID(t), "foreign scim": foreignScim, "foreign login": foreignLogin} {
+	for name, sponsor := range map[string]string{"active": active, "unknown": mustID(t), "foreign scim": foreignScim, "foreign login": foreignLogin, "unclear login": unclear} {
 		rec := call(t, handler, http.MethodPost, "/v1/agents", tenant, "admin", "ok-create-"+strings.ReplaceAll(name, " ", "-"), "", body("ok", sponsor))
 		kept = decodeOK[Agent](t, rec, 201)
 		if kept.State != StateActive {

@@ -104,7 +104,8 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// writeError emits ErrorV1{code,message,request_id} with a fixed, non-disclosing message.
+// writeError emits ErrorV1{code,message,request_id,details} with a fixed, non-disclosing message; details is always a
+// list (errorDetails), of fixed reasons and field names only.
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := StatusOf(err)
 	requestID := ""
@@ -114,5 +115,5 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		requestID = id
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, status, map[string]string{"code": code, "message": publicMessage(err), "request_id": requestID})
+	writeJSON(w, status, map[string]any{"code": code, "message": publicMessage(err), "request_id": requestID, "details": errorDetails(err)})
 }

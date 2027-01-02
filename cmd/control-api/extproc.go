@@ -40,7 +40,7 @@ func (unavailableGateway) Complete(context.Context, modelgw.ModelRequest) (model
 func (d *deps) extprocAuthenticator() extproc.AuthenticatorFunc {
 	// the same SCIM login gate as the HTTP chain (nil unless SCIM is enabled), so a
 	// deprovisioned principal's live session is refused here too (and deleted, and audited).
-	auth := authenticator{sessions: sessionAuth{store: d.sessions, roles: d.cfg.roleMap}, local: d.cfg.local, gate: d.loginGate()}
+	auth := authenticator{sessions: d.sessionResolver(), local: d.cfg.local, gate: d.loginGate()}
 	if d.metrics != nil {
 		auth.refusals = d.metrics.scimLoginRefusals
 	}

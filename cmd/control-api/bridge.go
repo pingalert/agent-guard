@@ -35,6 +35,7 @@ import (
 	"github.com/pingalert/agent-guard/internal/modules/governance/verdicts"
 	"github.com/pingalert/agent-guard/internal/shared/audit"
 	"github.com/pingalert/agent-guard/internal/shared/audit/decisionlog"
+	"github.com/pingalert/agent-guard/internal/shared/identity/setup"
 	"github.com/pingalert/agent-guard/internal/shared/kill"
 	"github.com/pingalert/agent-guard/internal/shared/rbac/binding"
 	"github.com/pingalert/agent-guard/internal/shared/tenancy"
@@ -103,7 +104,8 @@ func bindActors(ctx context.Context, b bridged) (context.Context, error) {
 	ctx = shadow.WithActor(ctx, shadow.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env})
 	ctx = marketplace.WithActor(ctx, marketplace.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env})
 	ctx = graph.WithActor(ctx, graph.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, Environment: env})
-	ctx = hitl.WithActor(ctx, hitl.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env, PrincipalType: b.PrincipalType})
+	ctx = hitl.WithActor(ctx, hitl.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env, PrincipalType: b.PrincipalType,
+		Subject: b.Subject, UserName: b.UserName})
 	ctx = bundle.WithActor(ctx, bundle.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env})
 	ctx = delegation.WithActor(ctx, delegation.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env})
 	ctx = agent.WithActor(ctx, agent.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env, PrincipalType: b.PrincipalType})
@@ -123,6 +125,7 @@ func bindActors(ctx context.Context, b bridged) (context.Context, error) {
 	ctx = kill.WithActor(ctx, kill.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key})
 	ctx = tenancy.WithLifecycleActor(ctx, tenancy.LifecycleActor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key})
 	ctx = audit.WithVerifiedIdentity(ctx, role, p)
+	ctx = setup.WithActor(ctx, setup.Actor{PrincipalID: p, Role: role, RequestID: req, IdempotencyKey: key, BootstrapAdmin: b.BootstrapAdmin})
 	ctx = decisionlog.WithActor(ctx, decisionlog.Actor{PrincipalID: p, Role: role, RequestID: req, TraceID: tr})
 	// role bindings and binding.Covers, which alone reads Subject (the session's IdP subject).
 	ctx = binding.WithActor(ctx, binding.Actor{PrincipalID: p, Role: role, Subject: b.Subject, RequestID: req, TraceID: tr, SpanID: sp, IdempotencyKey: key, Environment: env})

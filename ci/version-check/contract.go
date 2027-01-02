@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -33,11 +34,28 @@ var digest = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 var checksum = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var exact = regexp.MustCompile(`^(?:v?[0-9]+(?:\.[0-9]+){1,3}|RELEASE\.[0-9TZ-]+|release-[0-9.]+)$`)
 var exactGoModule = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+incompatible)?$`)
-var nextIntegrity = regexp.MustCompile(`(?m)^  next@16\.4\.6:\n    resolution: \{integrity: (sha512-[A-Za-z0-9+/=]+)\}`)
+var nextIntegrity = regexp.MustCompile(`(?m)^  next@16\.5\.3:\n    resolution: \{integrity: (sha512-[A-Za-z0-9+/=]+)\}`)
 
-// https://registry.npmjs.org/next/16.4.6 dist.integrity (publisher tarball).: bumped from 16.3.6.
-// 16.3.6 was the first release fixing GHSA-vcvr-r3jv-pc5j (16.3.5 is vulnerable).
-const approvedNextIntegrity = "sha512-QZJiYhaZLJMo2KpkQGQIwvmd79WVsAWeYIU554a8d7zArS3si/IRy3lBNV/rtYhE70oLwdLYhPAXLPx8HwcwtA=="
+// https://registry.npmjs.org/next/16.5.3 dist.integrity (publisher tarball). Eight security advisories of
+// 2026-12-15 affect 16.0.0 to 16.5.1; 16.5.2 is the first release that fixes them.
+const approvedNextIntegrity = "sha512-B70cRnJcU6bYtTNOp3dA2kQypTQ1hLvqUvKqK/nsuRDXOj6dMpsC3KLk2AFCE3ZAM22/9ZRRbnOkuonQN4k1tA=="
+
+// https://registry.npmjs.org/pnpm/12.29.0 dist.integrity (publisher tarball). pnpm 12.0.0 to 12.9.x carry the
+// critical GHSA-jg5c-8mvg-5wph. The pin file must name this version, the lock must record this integrity, and the
+// root packageManager must carry the same digest in hex, the form Corepack checks a download against.
+const approvedPnpmVersion = "12.29.0"
+const approvedPnpmIntegrity = "sha512-3q6a4pKKUXx0tiL0aCmoYSZcAk2KJvCQDVUaiU8CaVG4w6i/oJzM2hUtNUra4p/eozZn9nrWsZwHlFClI5oocQ=="
+
+var pnpmIntegrity = regexp.MustCompile(`(?m)^  pnpm@` + regexp.QuoteMeta(approvedPnpmVersion) + `:\n    resolution: \{integrity: (sha512-[A-Za-z0-9+/=]+)\}`)
+
+// corepackDigest gives an npm sha512 integrity in the form packageManager carries it: sha512.<hex>.
+func corepackDigest(integrity string) string {
+	sum, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(integrity, "sha512-"))
+	if err != nil || len(sum) != 64 {
+		return ""
+	}
+	return "sha512." + hex.EncodeToString(sum)
+}
 
 // pnpm 12 writes the package-manager lock and application lock as separate
 // YAML documents. The application importer in the second document is effective.
@@ -470,7 +488,10 @@ func Validate(root, source string) ([]Entry, error) {
 	if err := json.Unmarshal([]byte(read("package.json")), &pkg); err != nil {
 		problems = append(problems, "package.json: "+err.Error())
 	}
-	compare("pnpm", "pnpm@"+versions["pnpm"], pkg.PackageManager, "package.json")
+	if versions["pnpm"] != approvedPnpmVersion {
+		problems = append(problems, fmt.Sprintf("pnpm: expected the approved version %s, got %s", approvedPnpmVersion, versions["pnpm"]))
+	}
+	compare("pnpm", "pnpm@"+versions["pnpm"]+"+"+corepackDigest(approvedPnpmIntegrity), pkg.PackageManager, "package.json")
 	packages := map[string]string{"next": "Next.js", "react": "React / React DOM", "react-dom": "React / React DOM", "typescript": "TypeScript", "vitest": "Vitest", "@playwright/test": "Playwright"}
 	for name := range pkg.Dependencies {
 		if packages[name] == "" {
@@ -489,7 +510,10 @@ func Validate(root, source string) ([]Entry, error) {
 	}
 	matches := nextIntegrity.FindAllStringSubmatch(lock, -1)
 	if len(matches) != 1 || matches[0][1] != approvedNextIntegrity {
-		problems = append(problems, "pnpm-lock.yaml: next@16.4.6 integrity differs from publisher tarball")
+		problems = append(problems, "pnpm-lock.yaml: next@16.5.3 integrity differs from publisher tarball")
+	}
+	if found := pnpmIntegrity.FindAllStringSubmatch(lock, -1); len(found) != 1 || found[0][1] != approvedPnpmIntegrity {
+		problems = append(problems, "pnpm-lock.yaml: pnpm@"+approvedPnpmVersion+" integrity differs from publisher tarball")
 	}
 	compare("pnpm lock", versions["pnpm"], locked["packageManagerDependencies/pnpm"][0], "pnpm-lock.yaml")
 	compare("pnpm resolved", versions["pnpm"], locked["packageManagerDependencies/pnpm"][1], "pnpm-lock.yaml")

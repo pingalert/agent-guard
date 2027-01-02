@@ -1,4 +1,8 @@
 {{- if .Values.ingress.enabled }}
+{{- /* The web interface at the root: the console, or the demo UI when the console is disabled. The console compares a
+write's Origin with the Host and X-Forwarded-Proto the ingress controller sends it, so nothing here may rewrite Host or
+the forwarded headers (see the chart README). */}}
+{{- $root := ternary "console" "ui" .Values.console.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -26,7 +30,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: ui
+                name: {{ $root }}
                 port:
                   name: http
 {{- end }}

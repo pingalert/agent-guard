@@ -20,8 +20,12 @@ const (
 	// verdict format signs: the signature covers EvidenceDomain, one NUL byte and the canonical
 	// document (decisionlog.VerdictSigner.SignBytes).
 	EvidenceDomain = "ent-harness/deprovision-evidence/v1"
-	// evidenceVersion is the document's version field.
-	evidenceVersion = "1"
+	// evidenceVersion is the document's version field; evidenceVersionLogins that of a document with the two lists of
+	// logins, evidenceVersionReturned that of one with the third. Digest, signature and domain are formed alike for all,
+	// so one procedure verifies each.
+	evidenceVersion         = "1"
+	evidenceVersionLogins   = "2"
+	evidenceVersionReturned = "3"
 	// evidenceTimeLayout is RFC 3339 in UTC with microseconds.
 	evidenceTimeLayout = "2006-01-02T15:04:05.000000Z"
 	// maxEvidenceBytes is the table's CHECK on the stored document (8 MiB, about 120 000 items).
@@ -47,12 +51,34 @@ type Evidence struct {
 	TenantID         string  `json:"tenant_id"`
 	SCIMPrincipalID  string  `json:"scim_principal_id"`
 	LoginPrincipalID *string `json:"login_principal_id"`
-	DeactivatedAt    string  `json:"deactivated_at"`
-	CompletedAt      string  `json:"completed_at"`
-	Outcome          string  `json:"outcome"`
-	SessionsRevoked  int     `json:"sessions_revoked"`
+	// Version 2: every login the deactivation covered, LoginPrincipalID the first of them, and the logins it left alone
+	// because nothing proves them to be the person's. The cascade settled the covered ones, except those that version 3
+	// names besides: they belonged to an active user again when it came to them, and it ended nothing more of theirs.
+	LoginPrincipalIDs         []string `json:"login_principal_ids,omitzero"`
+	UnclearLoginPrincipalIDs  []string `json:"unclear_login_principal_ids,omitzero"`
+	ReturnedLoginPrincipalIDs []string `json:"returned_login_principal_ids,omitzero"`
+
+	DeactivatedAt   string `json:"deactivated_at"`
+	CompletedAt     string `json:"completed_at"`
+	Outcome         string `json:"outcome"`
+	SessionsRevoked int    `json:"sessions_revoked"`
 	// Steps maps each step name to its items ordered by id; an empty object when superseded.
 	Steps map[string][]EvidenceItem `json:"steps"`
+}
+
+// setLogins names the logins. With at most one, and none left alone, the document is version 1, byte for byte as before
+// a row could hold several; with returned ones, which are among logins, it is version 3; else it is version 2.
+func (e *Evidence) setLogins(logins, unclear, returned []string) {
+	if len(logins) > 0 {
+		e.LoginPrincipalID = &logins[0]
+	}
+	if len(logins) > 1 || len(unclear) > 0 || len(returned) > 0 {
+		e.Version = evidenceVersionLogins
+		e.LoginPrincipalIDs, e.UnclearLoginPrincipalIDs = append([]string{}, logins...), append([]string{}, unclear...)
+	}
+	if len(returned) > 0 {
+		e.Version, e.ReturnedLoginPrincipalIDs = evidenceVersionReturned, returned
+	}
 }
 
 // evidenceTime is t in the document's layout (UTC, microseconds).
@@ -103,7 +129,8 @@ func cascadeDigest(s string) string {
 
 // appendCascadeAudit writes the cascade's one audit row in the completing transaction: the
 // SHA-256 of the SCIM principal id, the evidence digest, the key id (or "unsigned"), the outcome
-// and the counts, all strings, no id.
+// and the counts, all strings, no id. logins_returned, the number of logins left alone because their person was back, is
+// there only when there are any.
 func appendCascadeAudit(ctx context.Context, tx *sql.Tx, ev Evidence, s sealed, requestID, traceID string, at time.Time) error {
 	keyID := s.keyID
 	if keyID == "" {
@@ -115,6 +142,9 @@ func appendCascadeAudit(ctx context.Context, tx *sql.Tx, ev Evidence, s sealed, 
 		"key_id":           keyID,
 		"outcome":          ev.Outcome,
 		"sessions_revoked": strconv.Itoa(ev.SessionsRevoked),
+	}
+	if n := len(ev.ReturnedLoginPrincipalIDs); n > 0 {
+		payload["logins_returned"] = strconv.Itoa(n)
 	}
 	for step, items := range ev.Steps {
 		payload[step] = strconv.Itoa(len(items))

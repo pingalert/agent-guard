@@ -2,7 +2,8 @@
 # Allowed is the explicit allowlist of `roles` (tenant-wide grants), AllowedScoped of `scoped` (actions a role
 # holds only on the agents binding.Covers admits: those it sponsors and the agent sets its role bindings name).
 # BundleID hashes these bytes. The data-plane actions dataset.read, dataset.write, review.submit and
-# adjudication.publish are retired; reviewer and adjudicator hold nothing.
+# adjudication.publish are retired; reviewer and adjudicator hold nothing. session.manage (console P0-3) lets
+# admin and security-lead list and end another person's sessions.
 actions:
   - agent.manage
   - agent.sponsor
@@ -26,14 +27,15 @@ actions:
   - marketplace.approve
   - break_glass.approve_beyond_cap
   - change_request.decide
+  - session.manage
 roles:
-  admin: [agent.manage, agent.sponsor, audit.read, entitlement.manage, directory.read, tool.register, tool.classify, mcp.register, delegation.grant, delegation.revoke, approval.decide, approval.deny, riskcontext.approve, riskcontext.reject, policy.draft, policy.propose, kill.engage, a2a.grant, marketplace.approve]
+  admin: [agent.manage, agent.sponsor, audit.read, entitlement.manage, directory.read, tool.register, tool.classify, mcp.register, delegation.grant, delegation.revoke, approval.decide, approval.deny, riskcontext.approve, riskcontext.reject, policy.draft, policy.propose, kill.engage, a2a.grant, marketplace.approve, session.manage]
   operator: [agent.manage, directory.read, tool.register, tool.classify, mcp.register, delegation.grant, delegation.revoke, approval.decide, approval.deny, riskcontext.approve, riskcontext.reject, policy.draft, policy.propose, kill.engage, kill.recover.make, a2a.grant, marketplace.approve]
   reviewer: []
   adjudicator: []
   agent-owner: [agent.manage, directory.read, tool.register, mcp.register, policy.draft, a2a.grant, marketplace.approve]
   auditor: [audit.read, directory.read]
-  security-lead: [break_glass.approve_beyond_cap]
+  security-lead: [break_glass.approve_beyond_cap, session.manage]
   change-approver: [change_request.decide]
 scoped:
   agent-owner: [delegation.revoke, approval.deny, riskcontext.reject]

@@ -34,6 +34,12 @@ func beforeKillAgent(t *testing.T) fstest.MapFS {
 		t.Fatal("shared manifest has no version 21")
 	}
 	fsys["manifests/shared.yaml"] = &fstest.MapFile{Data: []byte(manifest[:cut+1])}
+	gov := string(fsys["manifests/governance.yaml"].Data)
+	govCut := strings.Index(gov, "\n  - version: 54\n")
+	if govCut < 0 {
+		t.Fatal("governance manifest has no version 54")
+	}
+	fsys["manifests/governance.yaml"] = &fstest.MapFile{Data: []byte(gov[:govCut+1])}
 	for _, path := range []string{"sql/0021_kill_record_agent.up.sql", "sql/0021_kill_record_agent.down.sql"} {
 		if _, ok := fsys[path]; !ok {
 			t.Fatalf("%s is not embedded", path)

@@ -15,6 +15,10 @@ const (
 	// deliveriesPage is the most rows one deliveries read returns; maxReplay the most one replay queues.
 	deliveriesPage = 100
 	maxReplay      = 500
+
+	// boundStateRead limits a read by state: a rare state can walk a subscription's whole log. Past ten seconds the
+	// database stops the statement and the read is 503.
+	boundStateRead = "SET LOCAL statement_timeout = 10000"
 )
 
 // ReplayResult is how many deliveries a replay queued (on a replay of the key, the count it recorded).
@@ -22,10 +26,17 @@ type ReplayResult struct {
 	Replayed int `json:"replayed"`
 }
 
-// Deliveries returns a subscription's delivery log (active or deleted), lowest id first, after the
-// delivery id after ("" from the start), at most deliveriesPage rows. An unknown or foreign subscription is
-// ErrNotFound; a malformed after is ErrInvalid.
-func (s *Service) Deliveries(ctx context.Context, id, after string) ([]Delivery, error) {
+// DeliveryQuery is one read of the delivery log: After the id of the last delivery already read ("" from the start),
+// NewestFirst the highest id first, so After continues to lower ids, and State only deliveries in that state ("" all).
+type DeliveryQuery struct {
+	After       string
+	NewestFirst bool
+	State       string
+}
+
+// Deliveries returns a subscription's delivery log (active or deleted) as q asks, lowest id first by default, at
+// most deliveriesPage rows. An unknown or foreign subscription is ErrNotFound; a malformed After is ErrInvalid.
+func (s *Service) Deliveries(ctx context.Context, id string, q DeliveryQuery) ([]Delivery, error) {
 	scope, actor, err := s.authorize(ctx, false)
 	if err != nil {
 		return nil, err
@@ -33,9 +44,7 @@ func (s *Service) Deliveries(ctx context.Context, id, after string) ([]Delivery,
 	if !types.Valid(types.PrincipalID(id)) {
 		return nil, ErrNotFound
 	}
-	if after == "" {
-		after = noCursor
-	} else if !types.Valid(types.PrincipalID(after)) {
+	if q.After != "" && !types.Valid(types.PrincipalID(q.After)) {
 		return nil, ErrInvalid
 	}
 	tx, err := s.begin(ctx, scope, actor, false)
@@ -46,7 +55,12 @@ func (s *Service) Deliveries(ctx context.Context, id, after string) ([]Delivery,
 	if _, err := subscriptionByID(ctx, tx, id); err != nil {
 		return nil, storeErr(err)
 	}
-	list, err := listDeliveries(ctx, tx, id, after, deliveriesPage)
+	if q.State != "" {
+		if _, err := tx.ExecContext(ctx, boundStateRead); err != nil {
+			return nil, storeErr(err)
+		}
+	}
+	list, err := listDeliveries(ctx, tx, id, q, deliveriesPage)
 	if err != nil {
 		return nil, storeErr(err)
 	}

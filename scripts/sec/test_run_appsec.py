@@ -136,7 +136,7 @@ class VersionParsingTests(unittest.TestCase):
 class PinnedToolReadinessTests(unittest.TestCase):
     def test_trivy_and_pnpm_are_pinned(self):
         self.assertEqual(run_appsec.PINNED_TOOLS["trivy"]["pin"], "0.74.0")
-        self.assertEqual(run_appsec.PINNED_TOOLS["pnpm"]["pin"], "12.4.2")
+        self.assertEqual(run_appsec.PINNED_TOOLS["pnpm"]["pin"], "12.29.0")
 
     def test_missing_binary_is_blocked_not_skipped(self):
         with mock.patch("run_appsec.shutil.which", return_value=None):
@@ -179,7 +179,28 @@ class RealScannerResultsFailClosedTests(unittest.TestCase):
         self.assertEqual(summary["blocked_by"], [])
         expected = {("pnpm-audit" if n == "pnpm" else n): "pass" for n in SCANNERS}
         self.assertEqual({s["tool"]: s["status"] for s in summary["scanners"]}, expected)
-        self.assertEqual(sorted(c[0] for c in calls), sorted(SCANNERS))
+        self.assertEqual(sorted(c[0] for c in calls), sorted(SCANNERS + ("pnpm",)))
+
+    def test_pnpm_audit_covers_the_root_and_the_console(self):
+        _, calls = self.assess(CLEAN)
+        self.assertEqual([c for c in calls if c[0] == "pnpm"], [["pnpm", "audit", "--audit-level", "critical"],
+                                                                ["pnpm", "audit", "--audit-level", "critical", "--dir",
+                                                                 "console"]])
+
+    def test_a_console_critical_finding_fails_the_pnpm_audit(self):
+        run, _ = fake_run(CLEAN)
+
+        def console_fails(cmd, **kwargs):
+            if cmd[0] == "pnpm" and "console" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "1 critical", "")
+            return run(cmd, **kwargs)
+
+        with all_ready(), mock.patch("run_appsec.subprocess.run", side_effect=console_fails):
+            summary = run_appsec.assess_toolchain()
+        entry = next(s for s in summary["scanners"] if s["tool"] == "pnpm-audit")
+        self.assertEqual((entry["status"], entry["exit_status"]), ("fail", 1))
+        self.assertIn("--dir console", entry["result"])
+        self.assertTrue(any(r.startswith("pnpm") for r in summary["blocked_by"]))
 
     def test_scanner_commands_cover_the_whole_repository(self):
         _, calls = self.assess(CLEAN)
@@ -487,7 +508,7 @@ class GovulncheckExclusionTests(unittest.TestCase):
                 self.assertEqual(e["module"], "github.com/docker/docker")
                 self.assertEqual(e["version"], "v28.5.2+incompatible")
                 self.assertEqual(e["owner"], "appsec maintainers")
-                self.assertEqual(e["review_by"], "2026-12-30")
+                self.assertEqual(e["review_by"], "2027-06-30")
                 self.assertIn("namesgenerator.init", e["trace"])
                 self.assertIn("testkit", e["trace"])
                 self.assertIn("no fixed release", e["reason"])
@@ -501,7 +522,7 @@ class GovulncheckExclusionTests(unittest.TestCase):
         self.assertEqual(result["exit_status"], 3)
         self.assertEqual(result["reachable"], ["GO-2026-4887", "GO-2026-4883"])
         self.assertEqual(sorted(x["id"] for x in result["excluded"]), ["GO-2026-4883", "GO-2026-4887"])
-        self.assertTrue(all(x["owner"] == "appsec maintainers" and x["review_by"] == "2026-12-30" for x in result["excluded"]))
+        self.assertTrue(all(x["owner"] == "appsec maintainers" and x["review_by"] == "2027-06-30" for x in result["excluded"]))
         self.assertEqual(result["unexcluded"], [])
         self.assertIn("2 excluded", result["result"])
 
@@ -545,8 +566,8 @@ class GovulncheckExclusionTests(unittest.TestCase):
                 self.assertEqual(result["unexcluded"], ["GO-2026-4883"])
 
     def test_exclusion_lapses_after_review_date(self):
-        self.assertEqual(self.scan(3, DOCKER_ONLY, today=run_appsec.date(2026, 12, 30))["status"], "pass")
-        result = self.scan(3, DOCKER_ONLY, today=run_appsec.date(2026, 12, 31))
+        self.assertEqual(self.scan(3, DOCKER_ONLY, today=run_appsec.date(2027, 6, 30))["status"], "pass")
+        result = self.scan(3, DOCKER_ONLY, today=run_appsec.date(2027, 7, 1))
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["unexcluded"], ["GO-2026-4887", "GO-2026-4883"])
         self.assertIn("expired", result["result"])

@@ -639,6 +639,14 @@ func scimUser(t *testing.T, tenant string) (string, time.Time) {
 	return id, at
 }
 
+// oneLogin is the one login of a row, or none for "".
+func oneLogin(login string) []string {
+	if login == "" {
+		return nil
+	}
+	return []string{login}
+}
+
 // seedCascade records a pending cascade for a freshly deprovisioned SCIM user of tenant.
 func seedCascade(t *testing.T, tenant, login string, sessions int, created time.Time) (cascadeID, scimID string) {
 	t.Helper()
@@ -646,7 +654,7 @@ func seedCascade(t *testing.T, tenant, login string, sessions int, created time.
 	cascadeID = newID(t)
 	mustApp(t, tenant, func(ctx context.Context, tx *sql.Tx) error {
 		return InsertTx(ctx, tx, Request{ID: cascadeID, TenantID: tenant, SCIMPrincipalID: scimID, DeactivatedAt: at,
-			LoginPrincipalID: login, SessionsRevoked: sessions, CreatedAt: created})
+			Logins: oneLogin(login), SessionsRevoked: sessions, CreatedAt: created})
 	})
 	return cascadeID, scimID
 }
@@ -962,8 +970,9 @@ func TestCascadeSupersededWhenReactivated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Active = true
-	if err = store.Update(context.Background(), p); err != nil {
+	again := p
+	again.Active = true
+	if err = store.Update(context.Background(), p, again); err != nil {
 		t.Fatal(err)
 	}
 	signer, _ := newSigner(t)
@@ -1330,7 +1339,7 @@ func deprovisionUser(t *testing.T, tenant, scimID, login string) string {
 	}
 	cascadeID := newID(t)
 	mustApp(t, tenant, func(ctx context.Context, tx *sql.Tx) error {
-		return InsertTx(ctx, tx, Request{ID: cascadeID, TenantID: tenant, SCIMPrincipalID: scimID, DeactivatedAt: at, LoginPrincipalID: login,
+		return InsertTx(ctx, tx, Request{ID: cascadeID, TenantID: tenant, SCIMPrincipalID: scimID, DeactivatedAt: at, Logins: oneLogin(login),
 			CreatedAt: time.Now().UTC()})
 	})
 	return cascadeID

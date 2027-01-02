@@ -1,5 +1,5 @@
 {
-  "version": "demo-seed.v10",
+  "version": "demo-seed.v11",
   "description": "The local demo story, the governance story: Acme Research governs three agents (registered, attached and one discovered in Slack), their runs, the approvals their tool calls wait on, two-person changes, kills, tools, delegations, peer calls, the marketplace and its policy; Northwind Labs was onboarded last week and is nearly empty. Every id here is a fixed UUIDv7-shaped literal or a stable name so that a second seed pass finds what the first one made and creates nothing twice. No real people, no secrets.",
   "tenants": [
     {"key": "acme", "display_name": "Acme Research", "id": "018f6b2a-7c3e-7a11-8b4d-9e0f1a2b3c4d", "slug": "demo",
@@ -104,7 +104,13 @@
     {"key": "classify_payments_refund_execute", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
      "payload": {"tool_name": "payments.refund.execute", "tool_version": 1, "base_risk": "high", "reversibility": "compensable"}},
     {"key": "classify_coding_exec", "maker": "olivia", "checker": "morgan", "state": "approved", "kind": "tool_classification",
-     "payload": {"tool_name": "coding.exec", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}}
+     "payload": {"tool_name": "coding.exec", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}},
+    {"key": "classify_crm_contacts_search", "maker": "olivia", "checker": "morgan", "state": "pending", "kind": "tool_classification",
+     "payload": {"tool_name": "crm.contacts.search", "tool_version": 1, "base_risk": "low", "reversibility": "reversible"}},
+    {"key": "trust_github_ci", "maker": "avery", "checker": "morgan", "state": "approved", "kind": "trusted_issuer",
+     "payload": {"action": "put", "name": "github-ci", "issuer": "https://token.actions.githubusercontent.com", "audience": "@tool_gw_audience",
+                 "jwks_uri": "https://token.actions.githubusercontent.com/.well-known/jwks", "agent_claim": "sub", "max_lifetime_seconds": 900,
+                 "subjects": {"repo:acme-research/code-review-bot:ref:refs/heads/main": "@agent.code_review_bot"}}}
   ],
   "kills": [
     {"key": "drill", "operator": "olivia", "scope": "purpose", "scope_id": "support.agent", "reason": "Incident drill: stop support-agent calls while the refund tool is reviewed.", "acknowledge": true, "reenable": true,
@@ -125,6 +131,9 @@
      "json_schema": {"type": "object", "required": ["refund_id", "amount_minor", "currency"], "properties": {"refund_id": {"type": "string"}, "amount_minor": {"type": "integer"}, "currency": {"type": "string"}}, "additionalProperties": false}},
     {"name": "crm.export", "description": "Export a CRM segment to CSV.", "base_risk": "high", "reversibility": "irreversible", "environments": ["staging", "local"], "mcp_server_ref": "crm.connector",
      "json_schema": {"type": "object", "required": ["segment"], "properties": {"segment": {"type": "string"}}, "additionalProperties": false}},
+    {"name": "crm.contacts.search", "description": "Search CRM contacts by name or company.", "base_risk": "low", "reversibility": "reversible", "environments": ["staging", "local"], "mcp_server_ref": "crm.connector",
+     "json_schema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"}}, "additionalProperties": false},
+     "mcp_definition": {"name": "search_contacts", "title": "Search contacts"}},
     {"name": "coding.exec", "description": "A tool call a coding agent makes (the agent-guard-hook 'exec' action: an MCP or other named tool). The hook asks the gateway as a dry run; nothing runs here.", "base_risk": "low", "reversibility": "reversible", "environments": ["local"],
      "json_schema": {"type": "object", "required": ["tool"], "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "additionalProperties": false}},
     {"name": "coding.shell", "description": "A shell command a coding agent wants to run (the agent-guard-hook 'shell' action). The hook asks the gateway as a dry run; nothing runs here.", "base_risk": "high", "reversibility": "irreversible", "environments": ["local"],
@@ -132,7 +141,7 @@
   ],
   "mcp_servers": [
     {"name": "crm.connector", "endpoint_ref": "vault:mcp-crm-connector", "declared_tools": ["crm.export", "crm.contacts.search"], "actor": "olivia",
-     "note": "Inventory stub: declared metadata only, never connected. crm.contacts.search is declared but not registered as a tool."}
+     "note": "Inventory stub: declared metadata only, never connected. crm.contacts.search is registered with a pinned definition written by hand, not read from a server."}
   ],
   "risk_context": [
     {"key": "trust_code_review_bot", "kind": "trust", "agent": "code_review_bot", "value": 72, "proposer": "taylor", "decider": "avery", "state": "approved"},
@@ -162,6 +171,7 @@
     {"tool": "billing.lookup", "base_risk": 3, "environment": "staging", "blast_radius": 2, "reversible": true, "trust_score": 70, "chain_depth": 1},
     {"tool": "repo.post_review_comment", "base_risk": 3, "environment": "staging", "blast_radius": 2, "reversible": false, "trust_score": 72, "chain_depth": 1},
     {"tool": "payments.refund.execute", "base_risk": 5, "environment": "staging", "blast_radius": 3, "reversible": false, "trust_score": 50, "chain_depth": 1},
+    {"tool": "crm.contacts.search", "base_risk": 1, "environment": "staging", "blast_radius": 1, "reversible": true, "trust_score": 70, "chain_depth": 1},
     {"tool": "crm.export", "base_risk": 5, "environment": "staging", "blast_radius": 4, "reversible": false, "trust_score": 50, "chain_depth": 1},
     {"key": "kb.search.local", "tool": "kb.search", "base_risk": 1, "environment": "local", "blast_radius": 1, "reversible": true, "trust_score": 85, "chain_depth": 2},
     {"key": "billing.lookup.local", "tool": "billing.lookup", "base_risk": 3, "environment": "local", "blast_radius": 3, "reversible": true, "trust_score": 85, "chain_depth": 2},
@@ -184,8 +194,8 @@
      "note": "DEMO ONLY, written by SQL. A grant from a refund pilot a month ago that Support Copilot never used: the Policy Advisor's 'unused permission' rule needs a grant older than its 7-day window, and POST /v1/delegations stamps created_at with the server's clock. The seeder therefore inserts this one row itself, dated granted_days_ago days back (created_at and not_before), with the columns the product writes and no audit or outbox row. Nothing is updated and no trigger or constraint is touched: a grant row is immutable, and the insert is an ordinary insert."}
   ],
   "peer_calls": [
-    {"key": "review_asks_copilot", "actor": "taylor", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.read_file", "environment": "staging", "trust_tier": "internal", "hours": 23},
-    {"key": "review_posts_revoked", "actor": "taylor", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.post_review_comment", "environment": "staging", "trust_tier": "internal", "hours": 20, "revoke": true}
+    {"key": "review_asks_copilot", "actor": "olivia", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.read_file", "environment": "staging", "trust_tier": "internal", "hours": 23},
+    {"key": "review_posts_revoked", "actor": "olivia", "caller": "code_review_bot", "callee": "support_copilot", "capability": "repo.post_review_comment", "environment": "staging", "trust_tier": "internal", "hours": 20, "revoke": true}
   ],
   "marketplace": [
     {"key": "code_review_bot_v1", "agent": "code_review_bot", "agent_version": 1, "actor": "taylor"},
@@ -212,6 +222,21 @@
          {"spdxElementId": "SPDXRef-Package-code-review-bot", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": "SPDXRef-Package-acme-diff-reader"}
        ]
      }}
+  ],
+  "event_subscriptions": [
+    {"key": "agent_guard_hook", "tenant": "acme", "actor": "avery", "event_types": ["agp.approval.requested", "agp.change.requested", "agp.change.approved"],
+     "endpoint": "https://hooks.example.com/agent-guard", "secret_ref": "demo-hook", "format": "cloudevents",
+     "note": "Demo only: no publisher runs locally, so nothing is ever sent to the endpoint. The three deliveries are written by SQL and show the outcomes a publisher records; they name no stored event.",
+     "deliveries": [
+       {"id": "018f6b2a-7c3e-7a11-8b4d-0000000de001", "event_type": "agp.approval.requested", "state": "delivered", "last_status": 200, "reason": ""},
+       {"id": "018f6b2a-7c3e-7a11-8b4d-0000000de002", "event_type": "agp.change.requested", "state": "pending", "last_status": 503, "reason": "receiver_unavailable"},
+       {"id": "018f6b2a-7c3e-7a11-8b4d-0000000de003", "event_type": "agp.change.approved", "state": "dead", "last_status": 403, "reason": "receiver_rejected"}
+     ]}
+  ],
+  "connectors": [
+    {"key": "aws_agent_registry", "tenant": "acme", "actor": "avery", "kind": "aws_agent_registry", "name": "AWS agent registry", "enabled": true,
+     "config": {"region": "us-east-1", "endpoint": "https://agent-registry-control.us-east-1.api.aws"}, "auth_ref": "demo-aws-registry",
+     "note": "Not synced by the seed: a sync replays the recorded pages of the local stack, with no network and no signing."}
   ],
   "northwind": {
     "user": {"key": "noah", "name": "Noah Lindqvist", "title": "Operator (Northwind Labs; sign-in button generated after seeding, the tenant id is server-minted)",

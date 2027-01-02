@@ -25,14 +25,17 @@ type Config struct {
 	Issuer     string
 	ClientID   string
 	SecretName string
-	HTTPClient *http.Client
-	Now        func() time.Time
+	// ExtraScopes are requested after openid profile email, in order (ParseExtraScopes's rule).
+	ExtraScopes []string
+	HTTPClient  *http.Client
+	Now         func() time.Time
 }
 
 type Adapter struct {
 	issuer     string
 	clientID   string
 	secretName string
+	scope      string
 	http       *http.Client
 	now        func() time.Time
 	secrets    secrets.SecretProvider
@@ -55,13 +58,17 @@ func New(cfg Config, provider secrets.SecretProvider) (*Adapter, error) {
 	if _, err := url.Parse(issuer); err != nil {
 		return nil, err
 	}
+	if err := checkExtraScopes(cfg.ExtraScopes); err != nil {
+		return nil, err
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Adapter{
 		issuer: issuer, clientID: cfg.ClientID, secretName: cfg.SecretName,
-		http: cfg.HTTPClient, now: now, secrets: provider,
+		scope: strings.Join(append(append([]string(nil), defaultScopes...), cfg.ExtraScopes...), " "),
+		http:  cfg.HTTPClient, now: now, secrets: provider,
 	}, nil
 }
 
@@ -79,7 +86,7 @@ func (a *Adapter) Begin(state, nonce, redirectURI string) (identity.BeginResult,
 	q.Set("response_type", "code")
 	q.Set("client_id", a.clientID)
 	q.Set("redirect_uri", redirectURI)
-	q.Set("scope", "openid")
+	q.Set("scope", a.scope)
 	q.Set("state", state)
 	q.Set("nonce", nonce)
 	q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(sum[:]))
@@ -181,9 +188,10 @@ func (a *Adapter) verify(ctx context.Context, meta *providerMetadata, raw, nonce
 	if nbf, ok := numeric(claims["nbf"]); ok && now.Add(30*time.Second).Before(time.Unix(nbf, 0)) {
 		return identity.IdentityClaims{}, identity.ErrUnauthenticated
 	}
-	tenant, _ := claims["tenant_id"].(string)
+	rawTenant, tenantPresent := claims["tenant_id"]
+	tenant, _ := rawTenant.(string)
 	return identity.IdentityClaims{
-		Issuer: meta.Issuer, Subject: stringClaim(claims, "sub"), TenantID: tenant,
+		Issuer: meta.Issuer, Subject: stringClaim(claims, "sub"), TenantID: tenant, TenantClaimPresent: tenantPresent,
 		Groups: groupClaim(claims["groups"]), Nonce: gotNonce, Audience: aud, UserName: userNameClaim(claims),
 		DisplayName: displayNameClaim(claims),
 	}, nil
@@ -244,35 +252,67 @@ func (a *Adapter) load(ctx context.Context) (*providerMetadata, error) {
 	if cached != nil {
 		return cached, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.issuer+"/.well-known/openid-configuration", nil)
+	meta, err := fetchMetadata(ctx, a.client(), a.issuer)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.client().Do(req)
+	a.mu.Lock()
+	a.discovery = meta
+	a.mu.Unlock()
+	return meta, nil
+}
+
+// Discovery failures of CheckDiscovery. Their texts are fixed: never a URL, a response body or the IdP's own error.
+var (
+	ErrDiscoveryUnreachable = errors.New("oidc discovery: unreachable")
+	ErrDiscoveryMalformed   = errors.New("oidc discovery: malformed")
+	ErrDiscoveryIssuer      = errors.New("oidc discovery: issuer mismatch")
+)
+
+// CheckDiscovery fetches issuer's discovery document once, under the rules the login path applies (load): HTTP
+// 200, at most 1 MiB of JSON, the issuer equal to the configured one (trailing "/" trimmed), and the authorization,
+// token and JWKS endpoints on the issuer's origin; redirects stay on that origin. client nil is
+// http.DefaultClient; the caller bounds the time through ctx. The error is one of the three fixed errors above.
+func CheckDiscovery(ctx context.Context, client *http.Client, issuer string) error {
+	issuer = strings.TrimRight(issuer, "/")
+	_, err := fetchMetadata(ctx, originClient(client, issuer), issuer)
+	return err
+}
+
+// maxDiscoveryBytes caps the discovery document; a longer one is read short and fails as malformed JSON.
+const maxDiscoveryBytes = 1 << 20
+
+// fetchMetadata is the discovery fetch and validation shared by load and CheckDiscovery.
+func fetchMetadata(ctx context.Context, client *http.Client, issuer string) (*providerMetadata, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
 	if err != nil {
-		return nil, err
+		return nil, ErrDiscoveryUnreachable
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ErrDiscoveryUnreachable
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return nil, errors.New("discovery failed")
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDiscoveryBytes))
+	if err != nil {
+		return nil, ErrDiscoveryUnreachable
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, ErrDiscoveryMalformed
 	}
 	var meta providerMetadata
 	if err := json.Unmarshal(body, &meta); err != nil {
-		return nil, err
+		return nil, ErrDiscoveryMalformed
 	}
 	meta.Issuer = strings.TrimRight(meta.Issuer, "/")
-	if meta.Issuer != a.issuer {
-		return nil, errors.New("issuer mismatch")
+	if meta.Issuer != issuer {
+		return nil, ErrDiscoveryIssuer
 	}
 	for _, endpoint := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.JWKSURI} {
-		if err := sameOrigin(a.issuer, endpoint); err != nil {
-			return nil, err
+		if err := sameOrigin(issuer, endpoint); err != nil {
+			return nil, ErrDiscoveryMalformed
 		}
 	}
-	a.mu.Lock()
-	a.discovery = &meta
-	a.mu.Unlock()
 	return &meta, nil
 }
 
@@ -293,14 +333,16 @@ func (a *Adapter) jwks(ctx context.Context, endpoint string) (jwks.Set, error) {
 	return jwks.Parse(body, 0)
 }
 
-func (a *Adapter) client() *http.Client {
-	base := a.http
+func (a *Adapter) client() *http.Client { return originClient(a.http, a.issuer) }
+
+// originClient is a copy of base (nil: http.DefaultClient) that follows at most two redirects, each on issuer's origin.
+func originClient(base *http.Client, issuer string) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
 	}
 	clone := *base
 	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if err := sameOrigin(a.issuer, req.URL.String()); err != nil || len(via) > 2 {
+		if err := sameOrigin(issuer, req.URL.String()); err != nil || len(via) > 2 {
 			return identity.ErrUnavailable
 		}
 		return nil

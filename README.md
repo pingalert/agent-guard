@@ -9,6 +9,8 @@ risky actions, how to stop it, and a tamper-evident record of all of it.
 
 - **Governance plane.** Agent identity, tool, model and context gateways, risk scoring, human approvals and a kill switch.
 - **Trust fabric.** Always on: identity, tenancy, entitlements, policy (OPA), audit and events.
+- **Web console.** Set up the installation, manage agents, decide approvals and changes, and read the audit trail in the
+  browser. Each person sees what their role allows.
 - **Two editions.** An open-source core, and an enterprise edition switched on by a signed licence key. See [Editions](docs/product/editions.md).
 - **Governance only.** Datasets, review and evaluation live in a separate project.
 
@@ -36,9 +38,22 @@ For the full demo story (seeded agents, approvals, kills), first build the MinIO
 `python3 scripts/local_compose.py build-minio` (several minutes, needs the network; step 1 of the [beta guide](docs/beta/BETA.md)
 explains why), then run `deploy/local/demo/up.sh`, then `deploy/local/demo/up.sh --status` for the URLs and users.
 
-> **Demo UI.** The web UI at http://localhost:3000 is for demos: it shows the governance features, one seeded person
-> at a time. It is not a supported production interface; the control API and the SDKs are the product surface. See
-> [ui/README.md](ui/README.md) and the [demo flows, one per persona](ui/demos/README.md).
+### The console and the demo UI
+
+**The console** is the product's web interface. The local stack serves it at http://localhost:3001. Sign-in returns to one
+address only, so name the console's address before you start the stack:
+
+```bash
+export DEMO_PUBLIC_URL=http://localhost:3001
+deploy/local/demo/up.sh
+```
+
+Then open http://localhost:3001 and pick a person on the sign-in page, for example **Avery Stone**, an admin. So far the
+console has been tried on the local stack only, not on a deployed installation.
+
+**The demo UI** at http://localhost:3000 is for demos: it shows the governance features, one seeded person at a time. It is
+not for production. Without the setting above, sign-in returns to the demo UI. See [ui/README.md](ui/README.md) and the
+[demo flows, one per persona](ui/demos/README.md).
 
 The audit archive uses a MinIO image that you build yourself from upstream source, because it is not distributed with
 this repository. The [beta guide](docs/beta/BETA.md) has every step, including that build, and says what to expect.
@@ -55,6 +70,7 @@ edition is running. Details: [Editions](docs/product/editions.md).
 | Path | What it is |
 |---|---|
 | [`cmd/`](cmd/) | The Go services: control API, worker and the other binaries |
+| [`console/`](console/) | The web console |
 | [`ui/`](ui/README.md) | The demo web UI and its [persona demo flows](ui/demos/README.md) |
 | [`ee/`](ee/README.md) | Enterprise-edition code, under the enterprise licence |
 | [`deploy/`](deploy/) | Local Compose files and image pins |

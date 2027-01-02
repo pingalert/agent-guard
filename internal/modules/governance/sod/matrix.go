@@ -47,6 +47,8 @@ var matrix = map[Kind]Rule{
 	KindToolAttributes: {Makers: []string{"admin", "operator"}, Checkers: []string{"change-approver"}, BeyondCapCheckers: []string{}},
 	// the tenant's own matrix (sod_matrix) is made by an admin and checked by change-approver only.
 	KindSoDMatrix: {Makers: []string{"admin"}, Checkers: []string{"change-approver"}, BeyondCapCheckers: []string{}},
+	// the tenant's role mapping (role_mapping) is made by an admin and checked by change-approver only.
+	KindRoleMapping: {Makers: []string{"admin"}, Checkers: []string{"change-approver"}, BeyondCapCheckers: []string{}},
 }
 
 // makerActions binds the makers of a kind to an rbac.matrix.v2 action, as CheckChecker binds the
@@ -60,6 +62,7 @@ var makerActions = map[Kind]string{
 	KindTrustedIssuer:      rbac.EntitlementManage,
 	KindToolAttributes:     rbac.ToolClassify,
 	KindSoDMatrix:          rbac.EntitlementManage,
+	KindRoleMapping:        rbac.EntitlementManage,
 }
 
 // Party is one side of a change: the authenticated principal and its RBAC role.

@@ -32,6 +32,9 @@
 //     platform floor stricter (tenant_matrix.go): made by an admin (entitlement.manage), checked by a
 //     change-approver, and decided under the matrix it replaces. A kind the tenant's matrix requires more
 //     than one checker for stays pending until that many distinct checkers have approved it.
+//   - a role_mapping change replaces the tenant's IdP group -> role mapping at a named base
+//     revision: made by an admin (entitlement.manage), checked by a change-approver, and applied in the
+//     approve transaction itself (role_mapping.go), never by the workflow's execute step.
 //
 // Every decision writes an append-only audit row, a PlatformCloudEventV1 and an immutable
 // evidence object sod/{tenant_id}/{change_id}.json (maker and checker principal IDs, kind,
@@ -42,6 +45,7 @@ package sod
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
@@ -73,6 +77,8 @@ const (
 	KindToolAttributes Kind = "tool_attributes"
 	// KindSoDMatrix sets the tenant's maker-checker matrix above the platform floor (tenant_matrix.go).
 	KindSoDMatrix Kind = "sod_matrix"
+	// KindRoleMapping replaces the tenant's IdP group -> role mapping (role_mapping.go).
+	KindRoleMapping Kind = "role_mapping"
 )
 
 // The data-plane kinds left with the data plane. They are in neither Kinds nor
@@ -87,7 +93,7 @@ const (
 
 // Kinds lists every kind in matrix order.
 var Kinds = []Kind{KindPolicyChange, KindBreakGlass, KindEntitlementProd, KindKillRecovery, KindAuditAdmin, KindToolClassification,
-	KindTrustedIssuer, KindToolAttributes, KindSoDMatrix}
+	KindTrustedIssuer, KindToolAttributes, KindSoDMatrix, KindRoleMapping}
 
 func validKind(k Kind) bool { return slices.Contains(Kinds, k) }
 
@@ -140,6 +146,18 @@ const (
 	// ReasonSoDMatrixNotApplicable: a sod_matrix change request names a base_version that is not the tenant's
 	// current matrix version (tenant_matrix.go). Filing or approving it is refused (412); rejecting it is not.
 	ReasonSoDMatrixNotApplicable = "sod_matrix_not_applicable"
+	// ReasonRoleMappingNotApplicable: a role_mapping change request names a base_revision that is not the tenant's
+	// latest role-mapping revision (role_mapping.go). Filing or approving it is refused (412); rejecting it is not.
+	ReasonRoleMappingNotApplicable = "role_mapping_not_applicable"
+	// ReasonRoleMappingNoAdmin: with no bootstrap admin group configured, the document maps no group to admin
+	// (the lockout guard, rolemap.ErrNoAdmin). Filing or approving it is refused (412).
+	ReasonRoleMappingNoAdmin = "role_mapping_no_admin"
+	// ReasonRoleMappingBootstrapGroup: the document maps the bootstrap admin group (rolemap.ErrBootstrapGroupMapped).
+	// Filing or approving it is refused (412).
+	ReasonRoleMappingBootstrapGroup = "role_mapping_bootstrap_group"
+	// ReasonRoleMappingNoChecker: the document maps no group to change-approver, the only checker of role_mapping,
+	// so no later mapping change could be approved. Filing or approving it is refused (412).
+	ReasonRoleMappingNoChecker = "role_mapping_no_checker"
 )
 
 var (
@@ -168,6 +186,14 @@ var (
 	ErrToolAttributesNotApplicable = &PreconditionDenyError{Reason: ReasonToolAttributesNotApplicable}
 	// ErrSoDMatrixNotApplicable: 412 sod_matrix_not_applicable.
 	ErrSoDMatrixNotApplicable = &PreconditionDenyError{Reason: ReasonSoDMatrixNotApplicable}
+	// ErrRoleMappingNotApplicable: 412 role_mapping_not_applicable.
+	ErrRoleMappingNotApplicable = &PreconditionDenyError{Reason: ReasonRoleMappingNotApplicable}
+	// ErrRoleMappingNoAdmin: 412 role_mapping_no_admin.
+	ErrRoleMappingNoAdmin = &PreconditionDenyError{Reason: ReasonRoleMappingNoAdmin}
+	// ErrRoleMappingBootstrapGroup: 412 role_mapping_bootstrap_group.
+	ErrRoleMappingBootstrapGroup = &PreconditionDenyError{Reason: ReasonRoleMappingBootstrapGroup}
+	// ErrRoleMappingNoChecker: 412 role_mapping_no_checker.
+	ErrRoleMappingNoChecker = &PreconditionDenyError{Reason: ReasonRoleMappingNoChecker}
 )
 
 // PreconditionDenyError is a 412 refusal with an audited reason.
@@ -281,6 +307,30 @@ type ChangeRequest struct {
 	ExpiresAt          time.Time      `json:"expires_at"`
 	DecidedAt          *time.Time     `json:"decided_at"`
 	ExecutedAt         *time.Time     `json:"executed_at"`
+	// ApproverPrincipalIDs are the approvals recorded while the request was pending (sod_change_request_approvals),
+	// oldest first. The decider is CheckerPrincipalID and may also be listed: a recorded approver may reject, or may
+	// decide alone after the matrix drops to 1. ApprovalsRequired is the number of distinct checkers the kind needs
+	// under the tenant's effective matrix now (Matrix.Required, at least 1); it is not a count of approvals remaining.
+	ApproverPrincipalIDs []string `json:"approver_principal_ids"`
+	ApprovalsRequired    int      `json:"approvals_required"`
+	// BaseDocument is, on a role_mapping change only, the tenant's stored mapping at the payload's
+	// base_revision (JSON null at revision 0 or when that revision is not the tenant's); absent on other kinds.
+	BaseDocument json.RawMessage `json:"base_document,omitempty"`
+}
+
+// ChangeRequestDetail is the single read's answer: the view, what the change replaces (Review, null for a kind
+// without one and when the tool or version is gone; review.go) and the display names of the people and agents it
+// names by id (Names; an id without a name is absent).
+type ChangeRequestDetail struct {
+	ChangeRequest
+	Review any               `json:"review"`
+	Names  map[string]string `json:"names"`
+}
+
+// ChangeRequestPage is the list's answer: the views and one map of names for the whole page.
+type ChangeRequestPage struct {
+	Items []ChangeRequest   `json:"items"`
+	Names map[string]string `json:"names"`
 }
 
 // CreateInput is the POST /v1/change-requests body. renewal_of is accepted for compatibility

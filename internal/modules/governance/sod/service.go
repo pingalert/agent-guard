@@ -206,6 +206,9 @@ type Service struct {
 	outbox    events.OutboxWriter
 	// kindAllowed is the licence seam of the enterprise kinds; nil allows every kind.
 	kindAllowed func(Kind) bool
+	// roleMappings and bootstrapGroup serve the role_mapping kind (WithRoleMappings; role_mapping.go).
+	roleMappings   RoleMappings
+	bootstrapGroup string
 }
 
 func NewService(db *sql.DB, opts ...Option) *Service {
@@ -450,6 +453,12 @@ func fields(p map[string]any, spec fieldSpec) (map[string]any, bool) {
 				return nil, false
 			}
 			out[key] = v
+		case "role_mapping":
+			v, ok := roleMappingDocumentValue(raw)
+			if !ok {
+				return nil, false
+			}
+			out[key] = v
 		default:
 			if v, ok, handled := trustedIssuerField(kind, raw); handled {
 				if !ok {
@@ -552,6 +561,9 @@ func validatePayload(kind Kind, p map[string]any, now time.Time) (validated, err
 	case KindSoDMatrix:
 		spec = sodMatrixSpec
 		subject = func(map[string]any) string { return SoDMatrixSubject }
+	case KindRoleMapping:
+		spec = roleMappingSpec
+		subject = func(map[string]any) string { return RoleMappingSubject }
 	default:
 		return validated{}, ErrInvalid
 	}
@@ -752,7 +764,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ChangeRequest, er
 		if err != nil {
 			return ChangeRequest{}, storeErr(err)
 		}
-		return stored, commit(tx)
+		return s.viewAndCommit(ctx, tx, scope.TenantID, nil, stored)
 	}
 	// a key already recorded as a checker's approval is never reused to file (409).
 	if _, found, kerr := s.approvalByKey(ctx, tx, scope.TenantID, actor.IdempotencyKey); kerr != nil {
@@ -775,6 +787,12 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ChangeRequest, er
 	}
 	if req.kind == KindSoDMatrix {
 		if err = sodMatrixOpen(m, v.payload); err != nil {
+			return ChangeRequest{}, s.deny(ctx, tx, scope, actor, now, m, req.kind, err)
+		}
+	}
+	// a role_mapping change must pass the lockout guard and name the tenant's latest revision.
+	if req.kind == KindRoleMapping {
+		if err = s.checkRoleMapping(ctx, tx, scope.TenantID, v.payload); err != nil {
 			return ChangeRequest{}, s.deny(ctx, tx, scope, actor, now, m, req.kind, err)
 		}
 	}
@@ -818,14 +836,24 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ChangeRequest, er
 	if err = s.emit(ctx, tx, scope, actor, now, "agp.change.request", id, id, EventRequested, data); err != nil {
 		return ChangeRequest{}, err
 	}
+	// The view's facts are read before the workflow starts, so a refused read starts nothing. A request filed in
+	// this transaction has no recorded approvals: only its base document is read.
+	facts, err := s.readViewFacts(ctx, tx, scope.TenantID, []ChangeRequest{r}, false)
+	if err != nil {
+		return ChangeRequest{}, err
+	}
 	if err = s.workflows.StartChange(ctx, scope.TenantID, id, s.timeout); err != nil {
 		return ChangeRequest{}, ErrUnavailable
 	}
-	return r, commit(tx)
+	created := []ChangeRequest{r}
+	applyViews(created, m, facts)
+	return created[0], commit(tx)
 }
 
+// Get is one request's view, for callers inside the platform; the API's single read is Detail.
 func (s *Service) Get(ctx context.Context, id string) (ChangeRequest, error) {
-	if _, _, err := s.authorize(ctx, false); err != nil {
+	scope, _, err := s.authorize(ctx, false)
+	if err != nil {
 		return ChangeRequest{}, err
 	}
 	tx, err := s.begin(ctx, false)
@@ -837,41 +865,168 @@ func (s *Service) Get(ctx context.Context, id string) (ChangeRequest, error) {
 	if err != nil {
 		return ChangeRequest{}, storeErr(err)
 	}
-	return r, commit(tx)
+	return s.viewAndCommit(ctx, tx, scope.TenantID, nil, r)
 }
 
-// List is the auditor-visible inbox: every request of the tenant (optionally one state and
-// kind), oldest first.
-func (s *Service) List(ctx context.Context, state string, kind Kind) ([]ChangeRequest, error) {
-	if _, _, err := s.authorize(ctx, false); err != nil {
-		return nil, err
-	}
-	if !slices.Contains([]string{"", StatePending, StateApproved, StateRejected, StateExpired}, state) || (kind != "" && !validKind(kind)) {
-		return nil, ErrInvalid
+// Detail is the single read: the view, what the change replaces and the names of who and what it names
+// (review.go), read in one tenant-bound transaction after the same authorization as Get. Any read error refuses
+// (ErrUnavailable).
+func (s *Service) Detail(ctx context.Context, id string) (ChangeRequestDetail, error) {
+	scope, _, err := s.authorize(ctx, false)
+	if err != nil {
+		return ChangeRequestDetail{}, err
 	}
 	tx, err := s.begin(ctx, false)
 	if err != nil {
-		return nil, err
+		return ChangeRequestDetail{}, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, selectColumns+` WHERE ($2 = '' OR state = $2) AND ($3 = '' OR kind = $3) ORDER BY created_at, id LIMIT $1`,
-		listLimit, state, string(kind))
+	r, err := rowByID(ctx, tx, id, false)
 	if err != nil {
-		return nil, ErrUnavailable
+		return ChangeRequestDetail{}, storeErr(err)
 	}
-	defer rows.Close()
-	items := []ChangeRequest{}
-	for rows.Next() {
-		r, err := scanRow(rows)
+	rs := []ChangeRequest{r}
+	if err = s.withViews(ctx, tx, scope.TenantID, nil, rs); err != nil {
+		return ChangeRequestDetail{}, err
+	}
+	out := ChangeRequestDetail{ChangeRequest: rs[0]}
+	if out.Review, err = s.review(ctx, tx, scope.TenantID, rs[0]); err != nil {
+		return ChangeRequestDetail{}, err
+	}
+	if out.Names, err = s.names(ctx, tx, scope.TenantID, rs, out.Review); err != nil {
+		return ChangeRequestDetail{}, err
+	}
+	return out, commit(tx)
+}
+
+// viewFacts are the reads behind the view fields of a set of change requests: the checkers recorded per
+// request and the stored role mappings per base revision.
+type viewFacts struct {
+	approvers map[string][]string
+	bases     map[int64]json.RawMessage
+}
+
+// readViewFacts reads the view facts of rs in the caller's tenant-bound transaction: one read of the recorded
+// approvals of every request in rs (skipped when recorded is false: a request filed in this transaction has none)
+// and at most one read of the tenant's stored mappings at the role_mapping requests' base revisions. Any read
+// error refuses (ErrUnavailable).
+func (s *Service) readViewFacts(ctx context.Context, tx *sql.Tx, tenantID string, rs []ChangeRequest, recorded bool) (viewFacts, error) {
+	facts := viewFacts{approvers: map[string][]string{}}
+	ids, revisions := make([]string, 0, len(rs)), []int64{}
+	for _, r := range rs {
+		ids = append(ids, r.ID)
+		if base, ok := roleMappingBase(r); ok && base > 0 && !slices.Contains(revisions, base) {
+			revisions = append(revisions, base)
+		}
+	}
+	var err error
+	if recorded && len(ids) > 0 {
+		if facts.approvers, err = s.approversOf(ctx, tx, tenantID, ids); err != nil {
+			return viewFacts{}, err
+		}
+	}
+	if facts.bases, err = s.baseDocuments(ctx, tx, tenantID, revisions); err != nil {
+		return viewFacts{}, err
+	}
+	return facts, nil
+}
+
+// applyViews sets the view fields of rs from facts and m (the tenant's effective matrix): approvals_required,
+// approver_principal_ids (never null) and, on role_mapping only, base_document (null when the base revision is 0
+// or not the tenant's). It reads nothing.
+func applyViews(rs []ChangeRequest, m Matrix, facts viewFacts) {
+	for i := range rs {
+		r := &rs[i]
+		r.ApproverPrincipalIDs = append([]string{}, facts.approvers[r.ID]...)
+		r.ApprovalsRequired = m.Required(r.Kind)
+		r.BaseDocument = nil
+		if r.Kind == KindRoleMapping {
+			r.BaseDocument = json.RawMessage("null")
+			if base, ok := roleMappingBase(*r); ok && facts.bases[base] != nil {
+				r.BaseDocument = facts.bases[base]
+			}
+		}
+	}
+}
+
+// withViews reads the view facts of rs and applies them under m (the tenant's effective matrix, read here when m
+// is nil). Any read error refuses (ErrUnavailable).
+func (s *Service) withViews(ctx context.Context, tx *sql.Tx, tenantID string, m *Matrix, rs []ChangeRequest) error {
+	if len(rs) == 0 {
+		return nil
+	}
+	if m == nil {
+		read, err := s.tenantMatrix(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
+		m = &read
+	}
+	facts, err := s.readViewFacts(ctx, tx, tenantID, rs, true)
+	if err != nil {
+		return err
+	}
+	applyViews(rs, *m, facts)
+	return nil
+}
+
+// viewAndCommit fills r's view fields (withViews) and commits the transaction.
+func (s *Service) viewAndCommit(ctx context.Context, tx *sql.Tx, tenantID string, m *Matrix, r ChangeRequest) (ChangeRequest, error) {
+	rs := []ChangeRequest{r}
+	if err := s.withViews(ctx, tx, tenantID, m, rs); err != nil {
+		return ChangeRequest{}, err
+	}
+	return rs[0], commit(tx)
+}
+
+// List is the auditor-visible inbox: every request of the tenant (optionally one state and
+// kind), oldest first, with the names of who and what the page names (review.go).
+func (s *Service) List(ctx context.Context, state string, kind Kind) (ChangeRequestPage, error) {
+	scope, _, err := s.authorize(ctx, false)
+	if err != nil {
+		return ChangeRequestPage{}, err
+	}
+	if !slices.Contains([]string{"", StatePending, StateApproved, StateRejected, StateExpired}, state) || (kind != "" && !validKind(kind)) {
+		return ChangeRequestPage{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, false)
+	if err != nil {
+		return ChangeRequestPage{}, err
+	}
+	defer tx.Rollback()
+	items, err := func() ([]ChangeRequest, error) {
+		rows, err := tx.QueryContext(ctx, selectColumns+` WHERE ($2 = '' OR state = $2) AND ($3 = '' OR kind = $3) ORDER BY created_at, id LIMIT $1`,
+			listLimit, state, string(kind))
 		if err != nil {
 			return nil, ErrUnavailable
 		}
-		items = append(items, r)
+		defer rows.Close()
+		items := []ChangeRequest{}
+		for rows.Next() {
+			r, err := scanRow(rows)
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			items = append(items, r)
+		}
+		if rows.Err() != nil {
+			return nil, ErrUnavailable
+		}
+		return items, nil
+	}()
+	if err != nil {
+		return ChangeRequestPage{}, err
 	}
-	if rows.Err() != nil {
-		return nil, ErrUnavailable
+	// The page's view fields: one matrix read, one approvals read and at most one base-document read; then at most
+	// one read of principals and one of agents for its names.
+	if err = s.withViews(ctx, tx, scope.TenantID, nil, items); err != nil {
+		return ChangeRequestPage{}, err
 	}
-	return items, commit(tx)
+	names, err := s.names(ctx, tx, scope.TenantID, items, nil)
+	if err != nil {
+		return ChangeRequestPage{}, err
+	}
+	return ChangeRequestPage{Items: items, Names: names}, commit(tx)
 }
 
 // Approve records an independent checker's approval (pending -> approved), writes the
@@ -924,7 +1079,7 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision string) (ChangeRe
 		return ChangeRequest{}, storeErr(err)
 	}
 	if done {
-		return r, commit(tx)
+		return s.viewAndCommit(ctx, tx, scope.TenantID, nil, r)
 	}
 	// Serialize every decision on one break-glass subject so two concurrent grants cannot
 	// both count as the same renewal, then re-read the row under its lock.
@@ -1015,7 +1170,11 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision string) (ChangeRe
 	}
 	// approving a trusted_issuer needs the change still applicable.
 	if decision == DecisionApprove && r.Kind == KindTrustedIssuer {
-		if terr := trustedIssuerOpen(ctx, tx, scope.TenantID, r.Payload); terr != nil {
+		terr := trustedIssuerOpen(ctx, tx, scope.TenantID, r.Payload)
+		if terr == nil {
+			terr = trustedIssuerSame(ctx, tx, r)
+		}
+		if terr != nil {
 			return ChangeRequest{}, s.deny(ctx, tx, scope, actor, now, m, r.Kind, terr)
 		}
 	}
@@ -1036,6 +1195,13 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision string) (ChangeRe
 			return ChangeRequest{}, s.deny(ctx, tx, scope, actor, now, m, r.Kind, serr)
 		}
 	}
+	// approving a role_mapping change needs it to pass the lockout guard with the install's
+	// bootstrap group now and to name the tenant's latest revision.
+	if decision == DecisionApprove && r.Kind == KindRoleMapping {
+		if rerr := s.checkRoleMapping(ctx, tx, scope.TenantID, r.Payload); rerr != nil {
+			return ChangeRequest{}, s.deny(ctx, tx, scope, actor, now, m, r.Kind, rerr)
+		}
+	}
 	// a kind the tenant's matrix requires more than one checker for is approved only by the
 	// required number of distinct checkers. Each earlier approval is recorded while the request stays
 	// pending; the last one decides it, counting only earlier approvals that still qualify now.
@@ -1054,6 +1220,11 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision string) (ChangeRe
 	ev := Evidence{Schema: EvidenceSchema, ChangeID: r.ID, TenantID: r.TenantID, Kind: r.Kind, Subject: r.Subject, PayloadDigest: r.PayloadDigest,
 		MakerPrincipalID: r.MakerPrincipalID, MakerRole: r.MakerRole, CheckerPrincipalID: actor.PrincipalID, CheckerRole: actor.Role,
 		Decision: state, ChainReset: reset, DecidedAt: now, CoCheckers: coCheckers, SoDMatrixDigest: m.Digest(), SoDMatrixVersion: m.Version}
+	// The view's facts are read before the evidence object is written, so a refused read writes nothing.
+	facts, err := s.readViewFacts(ctx, tx, scope.TenantID, []ChangeRequest{r}, true)
+	if err != nil {
+		return ChangeRequest{}, err
+	}
 	ref, sum, err := s.writeEvidence(scope.TenantID, ev)
 	if err != nil {
 		return ChangeRequest{}, err
@@ -1083,8 +1254,21 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision string) (ChangeRe
 			return ChangeRequest{}, err
 		}
 	}
+	// an approved role_mapping change is applied in this transaction (role_mapping.go).
+	applyRoleMapping := decision == DecisionApprove && r.Kind == KindRoleMapping
+	if applyRoleMapping {
+		if r, err = s.applyRoleMapping(ctx, tx, scope, actor, now, r); err != nil {
+			return ChangeRequest{}, err
+		}
+	}
+	decided := []ChangeRequest{r}
+	applyViews(decided, m, facts)
+	r = decided[0]
 	if err = commit(tx); err != nil {
 		return ChangeRequest{}, err
+	}
+	if applyRoleMapping {
+		s.roleMappings.Invalidate(scope.TenantID) // this replica resolves the new mapping at once
 	}
 	if err = s.workflows.SignalChange(ctx, scope.TenantID, r.ID, decision); err != nil {
 		s.logger.WarnContext(ctx, "sod.signal_failed", "kind", string(r.Kind), "decision", decision)
@@ -1593,6 +1777,12 @@ func (s *Service) execute(ctx context.Context, tenantID, changeID string, failed
 			return "", false, err
 		}
 		outcome = ExecExecuted
+	case r.Kind == KindRoleMapping:
+		// a role_mapping change is applied by its approve transaction, which records it executed or
+		// failed. One still waiting here was never applied and the worker cannot apply it (no bootstrap group):
+		// failed, never recorded.
+		s.logger.WarnContext(ctx, "sod.role_mapping_unavailable", "cause", "not_applied")
+		outcome = ExecFailed
 	case r.Kind == KindTrustedIssuer:
 		// a refused INSERT aborts the transaction, so the apply runs under a savepoint; a change
 		// governance 0041 refuses (trustedIssuerInapplicable) is rolled back to it and recorded failed
@@ -1605,6 +1795,7 @@ func (s *Service) execute(ctx context.Context, tenantID, changeID string, failed
 			if !trustedIssuerInapplicable(err) {
 				return "", false, storeErr(err)
 			}
+			s.logger.WarnContext(ctx, "sod.trusted_issuer_apply_refused", "cause", trustedIssuerApplyCause(err))
 			if _, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT trusted_issuer_apply`); err != nil {
 				return "", false, ErrUnavailable
 			}
@@ -1720,33 +1911,45 @@ func NewConsequenceSource(db *sql.DB) *ConsequenceSource {
 }
 
 // HighConsequence reports the flag of (capability, toolVersion) in tenantID.
+// It is true when Read cannot tell.
 func (c *ConsequenceSource) HighConsequence(ctx context.Context, tenantID, capability string, toolVersion int) bool {
+	high, err := c.Read(ctx, tenantID, capability, toolVersion)
+	return high || err != nil
+}
+
+// Read is HighConsequence for a caller that must tell a version without a flag (true, no error: the worst case) from a
+// flag that could not be read (ErrUnavailable: the database, the timeout, or no valid tenant or tool).
+func (c *ConsequenceSource) Read(ctx context.Context, tenantID, capability string, toolVersion int) (bool, error) {
 	if c == nil || c.db == nil || ctx == nil || !types.Valid(types.TenantID(tenantID)) || !toolName.MatchString(capability) || len(capability) > 128 || toolVersion < 1 {
-		return true
+		return true, ErrUnavailable
 	}
 	if scope, ok := tenancy.FromContext(ctx); ok && scope.TenantID != tenantID {
-		return true
+		return true, ErrUnavailable
 	}
 	bound, err := tenancy.WithTenant(ctx, tenantID)
 	if err != nil {
-		return true
+		return true, ErrUnavailable
 	}
 	bound, cancel := context.WithTimeout(bound, c.timeout)
 	defer cancel()
 	tx, err := c.db.BeginTx(bound, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return true
+		return true, ErrUnavailable
 	}
 	defer tx.Rollback()
 	if err = tenancy.BindTx(bound, tx); err != nil {
-		return true
+		return true, ErrUnavailable
 	}
 	var flag bool
-	if err = tx.QueryRowContext(bound, `SELECT high_consequence FROM tool_high_consequence WHERE tool_name = $1 AND tool_version = $2`,
-		capability, toolVersion).Scan(&flag); err != nil {
-		return true
+	err = tx.QueryRowContext(bound, `SELECT high_consequence FROM tool_high_consequence WHERE tool_name = $1 AND tool_version = $2`,
+		capability, toolVersion).Scan(&flag)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
 	}
-	return flag
+	if err != nil {
+		return true, ErrUnavailable
+	}
+	return flag, nil
 }
 
 // ---- public-contract executors -------------------------------------------------------------

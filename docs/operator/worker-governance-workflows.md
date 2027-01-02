@@ -164,8 +164,12 @@ end `execution_state = failed`, with their `agp.change.execute` audit row.
 renewal cap. An auditor reads change requests and never decides them. Before the upgrade, map an
 IdP group to `change-approver` in the `control-api-role-map` Secret and add it to `precedence`.
 Otherwise every pending change request, `kill_recovery` and within-cap `break_glass` included,
-waits and expires at its window. If that was missed, the urgent path is: map the group, roll
-control-api, and the maker files again any request that expired.
+waits and expires at its window. If that was missed, do not change the Secret: control-api copies it
+into the database once, at its first start, and takes no role from it after that. While setup is
+open, a member of the bootstrap admin group maps the group in the console, under
+**Set up > Groups and roles** (the mapping also needs a group for `admin` besides the bootstrap admin
+group); then the maker files again any request that expired. Once setup is finished, a change to the
+mapping needs a change approver itself.
 
 ### Packs default
 
@@ -179,26 +183,104 @@ setting drives both processes. The values are:
 
 Any other value is a start error.
 
+## Turn the Temporal worker on
+
+Change requests and the [deprovision cascade](#deprovision-cascade) run in `worker-temporal`, which is off in the Helm
+chart. Change requests also need the steps of [Turn agent governance on](tool-gateway.md#turn-agent-governance-on). This is what a Helm installation needs, in order. Topology `airgap` has no worker. The chart refuses
+`agp.identity.HITLApprovalWorkflow`, so a call held for approval still cannot be completed on a Helm installation.
+
+**1. Run a Temporal server.** Outside `local` and `ci` the chart runs none. The worker needs exactly version 1.32.0 and is
+never ready on another one. control-api and the worker connect to it without TLS and without a login. The chart's job
+`temporal-bootstrap` registers the Temporal namespace `platform-<topology>` and the search attribute `TenantID` in it.
+
+**2. Set the values.**
+
+| Value | When | What |
+|---|---|---|
+| `temporal.enabled` | always | `true` |
+| `temporal.external.host`, `temporal.external.port` | always | your Temporal server's full DNS name, and its port if it is not 7233 |
+| `temporal.worker.image` | always | the digest of the image [you built](identity-provider.md#build-the-images) |
+| `temporal.worker.workflows` | always | for change requests `agp.identity.MakerCheckerWorkflow`; for SCIM `agp.identity.DeprovisionCascadeWorkflow` and `agp.identity.DeprovisionSweepWorkflow`, always both. Where SCIM has deactivated people before, first do [section 9 of the SCIM runbook](../runbooks/scim-provisioning.md#9-keep-what-a-colleague-holds-before-the-workflows-run): the first run settles every deactivation that waited. SCIM alone does not need the governance module |
+| `temporal.entitledPacks` | always | `[agp.identity]`; to publish policies `[agp.identity, agp.policy]`. Without `agp.identity` the release installs, but no workflow runs. Without `agp.policy` an approved policy is not published |
+| `temporal.worker.spireEntries.apiServerCIDRs` | with `modules.governance.enabled: true` | the CIDRs of your Kubernetes API server, for example `["203.0.113.10/32"]`; a `/0` is refused. SPIRE uses the same list |
+| `policyStudio.enabled`, `policyStudio.signingKeySecretName`, `policyStudio.publicKeySecretName` | to publish policies | `true`, and the names of the two Secrets with the [policy keys](policy-studio.md). Without the signing key an approved policy is not published |
+
+Deciding a change request also needs the object store: `objectStore.endpoint`, an `https` address, with its Secret.
+
+**3. Create the objects** in the release namespace, before you install or upgrade. The worker's pod does not start while one
+that it needs is missing.
+
+| Object | Key | When |
+|---|---|---|
+| Secret `worker-temporal-db` | `database-url`: the connection string of the application role `tenancy_app`, never the owner's | always |
+| ConfigMap `agent-spire-entries-tenant-namespaces` | `tenant-namespaces.json`, see below | with `modules.governance.enabled: true` |
+| Secret `deprovision-evidence-key` | `seed`, see [The evidence key](#the-evidence-key) | with the two deprovision workflows, outside `local` |
+| Secret `deprovision-evidence-keyring` | `keyring.json`, from the same steps | with the two deprovision workflows, outside `local` |
+| the Secret that `policyStudio.signingKeySecretName` names | `private-key.pem` | to publish policies |
+| the Secret that `policyStudio.publicKeySecretName` names | `public-keys.pem` | to publish policies |
+| the Secret that `kill.signingKeySecretName` names | `private-key.pem`, the one control-api uses | with `kill.enabled` in `values-fragments/kill.yaml` |
+| the Secret that `valkey.secretName` names | `password` | with `kill.enabled` |
+| the Secret that `valkey.tls.caSecretName` names | `ca.crt` | with `kill.enabled` and Valkey over TLS with your own CA |
+
+The ConfigMap says in which namespace each tenant's agents run:
+
+```bash
+kubectl -n <release namespace> create configmap agent-spire-entries-tenant-namespaces \
+  --from-literal=tenant-namespaces.json='{"<tenant id>": "<agents namespace>"}'
+```
+
+On a first install, choose the tenant id and set it as `tenant.id` in your values file, because the ConfigMap needs it before
+`helm install` prints it. The value is one JSON object. Each namespace belongs to one tenant, and it cannot be `kube-system`, `kube-public` or the release
+namespace: with such a map the worker stops at its start.
+
+**4. Install or upgrade, this first time without `--wait`.** The job of step 1 runs after the wait, and the worker is not
+ready before the job is done. Then `kubectl -n <release namespace> get deployment worker-temporal` shows `1/1`.
+
 ## Deprovision cascade
 
 A SCIM deprovision of a user records a pending row in `principal_deprovision_cascades`
 (governance 0033) in its own audit transaction, and control-api then starts
-`agp.identity.DeprovisionCascadeWorkflow` for it on `TEMPORAL_TASK_QUEUE`. The cascade:
+`agp.identity.DeprovisionCascadeWorkflow` for it on `TEMPORAL_TASK_QUEUE`. The row names every login
+principal of the user that is proven to be theirs, at most 100 (governance 0056,
+[which logins a deactivation covers](../runbooks/scim-provisioning.md#which-logins-a-deactivation-covers)).
+A login that is proven later, while the user stays inactive, gets a further row (`part` 2 and up). The
+cascade:
 
 1. reads the row and the SCIM principal. A principal that is active again, or gone, supersedes
    the cascade: nothing is revoked;
-2. revokes, page by page (500 rows per transaction), every active delegation the user's login
-   principal granted and every active descendant of one, also under a root someone else revoked
+2. revokes, login by login and page by page (500 rows per transaction), every active delegation the
+   user's logins granted and every active descendant of one, also under a root someone else revoked
    (audit `agp.delegation.revoke`, reason `grantor_deprovisioned`);
 3. expires the user's pending approvals and fails the resume of their approved, not yet resumed
    calls (audit `agp.approval.expire` and `agp.approval.resume`, reason
    `requester_deprovisioned`). A resume that already holds a token finishes (`in_flight`);
-4. suspends, page by page, every live agent the user sponsors, by the SCIM principal or by the
-   recorded login principal, also when no login was recorded (see Sponsorless agents below);
+4. suspends, page by page, every live agent the user sponsors, by the SCIM principal or by one of
+   the row's logins, also when no login was recorded (see Sponsorless agents below);
 5. completes the row once with an evidence document (ids and result words only) signed with
-   the dedicated evidence key, and one `identity.principal.deprovision_cascade` audit row. The
+   the dedicated evidence key, and one `identity.principal.deprovision_cascade` audit row (with
+   `logins_returned`, a number, when logins were left alone because their person was back). The
    document's `steps.agents` lists every agent the cascade suspended, result
-   `suspended_pending_sponsor`.
+   `suspended_pending_sponsor`. Logins that nothing proves to be the user's are named in the
+   document and not touched ([finish them](../runbooks/scim-provisioning.md#7-finish-a-deactivation-that-left-sign-ins-to-you)).
+
+Before each page the cascade looks whether the login belongs to an active user by now: the subject of the
+sign-in is that user's external id, and its latest sign-in belonged to them. Then it ends nothing more of
+that login's, and the document names it. A match by user name alone is no proof
+([who keeps what they hold](../runbooks/scim-provisioning.md#deprovision-semantics), and
+[how to see it before the first run](../runbooks/scim-provisioning.md#9-keep-what-a-colleague-holds-before-the-workflows-run)).
+If that user is deactivated in turn, their own cascade settles the login, if the external id is still the
+subject. A person who comes back while a page runs can lose what that page holds; the document lists it.
+A worker of an earlier release does not look: it ends what such a login holds. So let every worker run
+this release before you switch the workflows on.
+
+A row with several logins is completed only when each step is done for all of them that were not left
+alone (`steps_done`). A worker of an earlier release settles the first login only and cannot complete
+such a row, nor one with an unclear login, which its evidence would not name; the row stays pending
+until a worker of this release takes it.
+
+A cascade whose user was reactivated before it ended completes as `superseded`, with empty steps. That
+does not mean that nothing was revoked: an earlier attempt may have settled a part, which the audit
+trail shows.
 
 Every step is idempotent, so a re-run is safe. The cascade runs whatever the tenant's
 `agp.identity` state (revocation is fail-safe). A cascade recorded before sponsorless-agent handling replays with
@@ -295,8 +377,9 @@ The manual kill's `kill.engage` audit row is the record.
 
 **Agents still active with a departed sponsor.** No cascade suspends the agents of users whose
 cascade completed before this release, of cascades in flight at rollout (they replay with two
-steps), or of an agent created or re-sponsored just as its sponsor was deprovisioned. List them per
-tenant, as `tenancy_app`:
+steps), or of an agent created or re-sponsored just as its sponsor was deprovisioned. Nor does one
+suspend the agents of a login that it left alone because its person came back: they are in the list too,
+and may stay as they are. List them per tenant, as `tenancy_app`:
 
 ```sql
 BEGIN; SET LOCAL app.tenant_id = '<tenant>';
@@ -305,7 +388,7 @@ WHERE a.deleted_at IS NULL AND a.state = 'active'
   AND (EXISTS (SELECT 1 FROM principals p WHERE p.id = a.sponsor_principal_id AND p.kind = 'user' AND NOT p.active)
     OR EXISTS (SELECT 1 FROM principal_deprovision_cascades c
        JOIN principals p ON p.id = c.scim_principal_id AND p.tenant_id = c.tenant_id
-       WHERE c.login_principal_id = a.sponsor_principal_id AND NOT p.active));
+       WHERE (c.login_principal_id = a.sponsor_principal_id OR a.sponsor_principal_id = ANY(c.login_principal_ids)) AND NOT p.active));
 COMMIT;
 ```
 
@@ -355,6 +438,25 @@ keys, no white space; `policyversion.CanonicalJSON`). Check that its SHA-256 is
 `VerdictKeyring.VerifyBytes(deprovision.EvidenceDomain, canonical, key_id, signature,
 completed_at)` over the evidence keyring.
 
+The document has three versions, and this procedure is the same for all, so a verifier that follows it
+needs no change:
+
+- `version` `"1"`: `login_principal_id` is the one login the cascade covered, or null. Every record
+  written before governance 0056 has it, and so does each later one with at most one login and none left
+  alone, byte for byte in the same form.
+- `version` `"2"`: the same fields, and two lists more. `login_principal_ids` are all logins the cascade
+  covered, with `login_principal_id` the first of them. `unclear_login_principal_ids` are logins the
+  cascade left alone, because nothing proved them to be the user's. Read these two fields before you
+  conclude that everything of a user was settled.
+- `version` `"3"`: the same fields as `"2"`, and `returned_login_principal_ids`. These are covered logins
+  that the cascade did **not** settle, because they belonged to an active user again when it came to them.
+  They are also in `login_principal_ids`, which says what the deactivation covered. In a `completed`
+  document, what the cascade had ended of theirs before it found that is listed in `steps`; a
+  `superseded` one has empty steps. A call of such a login that was already running is not listed.
+
+No document names a login that the deactivation did not find, for example one that nobody has signed in
+with since shared 0036. [Find what it still holds](../runbooks/scim-provisioning.md#8-find-what-people-who-left-still-hold).
+
 ### Stale cascades
 
 Run as the tenant (`app.tenant_id` bound):
@@ -366,6 +468,27 @@ WHERE state = 'pending' AND created_at < now() - interval '1 hour';
 
 A row stays pending while its cascade fails (`worker_deprovision_cascade_errors_total`), while no
 worker runs the two workflows, or when its tenant has no sweep schedule and the start was lost.
+
+Three cases need more than a retry:
+
+- **A worker of an earlier release** leaves rows with several logins, or with an unclear one, pending.
+  They end when a worker of this release runs. Before you roll the worker back, let them finish. Run
+  this for every tenant that uses SCIM, with the tenant bound; it must list nothing for each. Without a
+  bound tenant it lists nothing even when rows are waiting:
+
+  ```sql
+  SELECT id, created_at FROM principal_deprovision_cascades WHERE state = 'pending'
+    AND (cardinality(login_principal_ids) > 1 OR cardinality(unclear_login_ids) > 0);
+  ```
+
+- **The worker cannot read `login_principals`:** shared migration 0036 is missing, or `tenancy_app` has no
+  right to read the table. Then every row with a login waits, nothing is settled, and
+  `worker_deprovision_cascade_errors_total{activity="step"}` rises.
+  `SELECT has_table_privilege('tenancy_app', 'login_principals', 'SELECT');` must answer `t`. An error that
+  the table does not exist means that the migration is missing.
+- **An evidence document over 8 MiB** (about 100,000 settled rows) is never stored:
+  `worker_deprovision_cascade_errors_total{activity="complete"}` rises with each sweep. Everything was
+  revoked; only the record is missing, and the audit trail has each step.
 
 **Re-running one cascade** (safe at any time; a completed cascade returns `completed`):
 
@@ -405,11 +528,10 @@ only, never an id: `conflict`, `invalid`, `forbidden`, `unavailable` or `other`.
 ### Chart
 
 `agp.identity.DeprovisionCascadeWorkflow` and `agp.identity.DeprovisionSweepWorkflow` are in
-`$production` under `agp.identity`; requesting one without the other fails the render. With them
-the worker gets the database Secret and, outside topology `local`, the Secrets
-`deprovision-evidence-key` (item `seed`) and `deprovision-evidence-keyring` (item
-`keyring.json`), mounted read-only. A pod whose Secret is missing does not start. It never gets the
-verdict signing Secret. With `kill.enabled` in `values-fragments/kill.yaml` the worker's kill
+`$production` under `agp.identity`; requesting one without the other fails the render.
+`temporal.entitledPacks` must contain `agp.identity`, and the worker needs the Secret `worker-temporal-db` (item `database-url`).
+[Turn the Temporal worker on](#turn-the-temporal-worker-on) has every value to set and every object to create. The worker never
+gets the verdict signing Secret. With `kill.enabled` in `values-fragments/kill.yaml` the worker's kill
 executors cover the deprovision sponsor kills too: a worker running the deprovision workflows gets
 the kill settings, the kill signing key mount, the fallback volume and Valkey exactly as the
 maker-checker kill recovery executor does. No values key is added.

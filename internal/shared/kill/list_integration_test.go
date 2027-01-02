@@ -226,8 +226,8 @@ func TestKillListAgainstPostgres(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil || len(envelope) != 2 || envelope["items"] == nil || envelope["next_cursor"] == nil {
 			t.Fatalf("envelope = %s (%v)", w.Body.String(), err)
 		}
-		always := []string{"id", "scope", "scope_id", "reason", "expires_at", "ack_at", "mttk_ms", "status"}
-		allowed := map[string]bool{"reenabled_at": true, "audit_event_id": true}
+		always := []string{"id", "scope", "scope_id", "reason", "expires_at", "ack_at", "mttk_ms", "status", "created_at", "actor_principal_id", "ack_principal_id"}
+		allowed := map[string]bool{"reenabled_at": true, "audit_event_id": true, "agent_id": true, "reenable_principal_id": true}
 		for _, key := range always {
 			allowed[key] = true
 		}
@@ -238,7 +238,7 @@ func TestKillListAgainstPostgres(t *testing.T) {
 				}
 			}
 			for key := range item {
-				if !allowed[key] { // in particular no tenant_id and no principal id of any kind
+				if !allowed[key] { // in particular no tenant_id, idempotency key, digest or evidence
 					t.Fatalf("item carries %q, which GET /v1/kill/{id} does not return: %v", key, item)
 				}
 			}
@@ -343,7 +343,51 @@ func TestKillListAgainstPostgres(t *testing.T) {
 			}
 		}
 		assertError(t, doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill", nil)), 401, "ERROR_CODE_V1_UNAUTHENTICATED")
-		assertError(t, doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill", nil).WithContext(operatorCtx(t, tenantA, operatorID, "operator", ""))), 400, "ERROR_CODE_V1_INVALID_ARGUMENT")
+		// A read needs no Idempotency-Key and ignores a malformed one: the same page and the
+		// same single read as with a key. A write without one is still 400.
+		singleOf := func(ctx context.Context, name string) map[string]any {
+			t.Helper()
+			w := doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/"+wantA[0], nil).WithContext(ctx))
+			var view map[string]any
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+				t.Fatalf("single read with key %s = %d: %s", name, w.Code, w.Body.String())
+			}
+			if _, ok := view["enforced_at"]; !ok {
+				t.Fatalf("single read with key %s has no enforced_at: %v", name, view)
+			}
+			delete(view, "enforced_at") // the tenant's coverage, not a field of the kill
+			return view
+		}
+		keyed := singleOf(opA, "list-read-a")
+		readKeys := map[string]string{"absent": "", "malformed": "not a key!", "secret_looking": "bearer-token-plain"}
+		for name, key := range readKeys {
+			ctx := operatorCtx(t, tenantA, operatorID, "operator", key)
+			if page := listPageOf(t, h, ctx, ""); !reflect.DeepEqual(idsOf(page.Items), wantA) {
+				t.Fatalf("list with key %s = %v, want %v", name, idsOf(page.Items), wantA)
+			}
+			if view := singleOf(ctx, name); !reflect.DeepEqual(view, keyed) {
+				t.Fatalf("single read with key %s differs from the keyed read:\n %v\n %v", name, view, keyed)
+			}
+			assertError(t, doRequest(h, httptest.NewRequest(http.MethodPost, "/v1/kill/"+wantA[0]+"/ack", strings.NewReader("{}")).WithContext(ctx)), 400, "ERROR_CODE_V1_INVALID_ARGUMENT")
+		}
+		// Another tenant's kill, without a key, is byte-identical to an unknown id of the caller's own tenant.
+		keyless := operatorCtx(t, tenantA, operatorID, "operator", "")
+		foreign := doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/"+wantB[0], nil).WithContext(keyless))
+		unknown := doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/01999999-0000-7000-8000-0000000000ff", nil).WithContext(keyless))
+		assertError(t, foreign, 404, "ERROR_CODE_V1_NOT_FOUND")
+		if foreign.Body.String() != unknown.Body.String() {
+			t.Fatalf("keyless foreign 404 differs from an unknown id's:\n%s\n%s", foreign.Body.String(), unknown.Body.String())
+		}
+		// No stored audit.read column, the payload included, holds a key a read was sent.
+		for _, key := range []string{"list-read-a", readKeys["malformed"], readKeys["secret_looking"]} {
+			var n int
+			if err := f.pg.admin.QueryRow(`SELECT count(*) FROM audit_events a WHERE a.action = 'audit.read' AND a.resource = 'kill' AND strpos(row_to_json(a)::text, $1) > 0`, key).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != 0 {
+				t.Fatalf("%d audit.read rows hold the read key %q", n, key)
+			}
+		}
 	})
 
 	t.Run("bad_parameters", func(t *testing.T) {
@@ -404,6 +448,234 @@ func TestKillListAgainstPostgres(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), wantA[0]) || strings.Contains(w.Body.String(), "list fixture") {
 				t.Fatalf("GET %s with a failing audit = %d %s, want 503 and no record", path, w.Code, w.Body.String())
 			}
+		}
+	})
+}
+
+// TestListItemsAreTenantScoped: the who-and-when fields through real Postgres under forced RLS.
+// Each tenant's list holds only its own kills, each naming who engaged it and when, the agent of
+// a version kill, and who acknowledged and re-enabled it (the ack and re-enable answers name the
+// same principals); another tenant's kill is the identical 404 to a read, an acknowledge and a
+// re-enable; no answer carries a key, digest or evidence that was sent or stored; the audit.read
+// payloads keep their keys.
+func TestListItemsAreTenantScoped(t *testing.T) {
+	resetHTTP()
+	t.Cleanup(resetHTTP)
+	f := newFabric(t, 2*time.Second)
+	for _, tenant := range []string{tenantA, tenantB} {
+		f.seedTenant(t, tenant)
+	}
+	const (
+		engagerA2 = "01999999-0000-7000-8000-0000000000e2"
+		engagerB  = "01999999-0000-7000-8000-0000000000e3"
+		acker     = "01999999-0000-7000-8000-0000000000e4"
+		reenabler = "01999999-0000-7000-8000-0000000000e5"
+		evidence  = "placeholder evidence note"
+	)
+	agentOfA, versionA := mustID(t), mustID(t)
+	seedAgentVersions(t, f, tenantA, agentOfA, versionA)
+	if err := RegisterRecoveryRoutes(f.service); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(f.service)
+
+	engageAs := func(tenant, principal, role, key string, scope Scope, scopeID string) KillRecord {
+		t.Helper()
+		record, created, err := f.service.Engage(operatorCtx(t, tenant, principal, role, key),
+			EngageInput{Scope: ptr(string(scope)), ScopeID: ptr(scopeID), Reason: ptr("tenancy fixture")})
+		if err != nil || !created {
+			t.Fatalf("engage %s as %s = created %v, %v", key, principal, created, err)
+		}
+		return record
+	}
+	toolA := engageAs(tenantA, operatorID, "operator", "tenancy-engage-a1", ScopeTool, "tool.scoped")
+	versionKill := engageAs(tenantA, engagerA2, "admin", "tenancy-engage-a2", ScopeAgentVersion, versionA)
+	toolB := engageAs(tenantB, engagerB, "operator", "tenancy-engage-b1", ScopeTool, "tool.scoped")
+	if versionKill.AgentID != agentOfA {
+		t.Fatalf("version kill recorded agent %q, want %s", versionKill.AgentID, agentOfA)
+	}
+	// A version kill stored before shared 0021 or whose version had no owner: agent_id NULL. It is
+	// an hour older than the others, so it lists last.
+	legacy := KillRecord{ID: mustID(t), Scope: ScopeAgentVersion, ScopeID: mustID(t), ActorPrincipalID: operatorID,
+		CreatedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)}
+	if _, err := f.pg.admin.Exec(`INSERT INTO kill_records (id, tenant_id, scope, scope_id, reason, actor_principal_id, created_at,
+		idempotency_key, request_sha256) VALUES ($1,$2,'agent_version',$3,'tenancy fixture',$4,$5,'tenancy-legacy-a3',$6)`,
+		legacy.ID, tenantA, legacy.ScopeID, legacy.ActorPrincipalID, legacy.CreatedAt, strings.Repeat("0", 64)); err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(ctx context.Context, path, body string) *httptest.ResponseRecorder {
+		return doRequest(h, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx))
+	}
+	object := func(what string, w *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		var v map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("%s = %d: %s", what, w.Code, w.Body.String())
+		}
+		return v
+	}
+	reenableBody := `{"scope":"tool","scope_id":"tool.scoped","evidence":"` + evidence + `"}`
+	ackAnswer := post(operatorCtx(t, tenantA, acker, "operator", "tenancy-ack-a1"), "/v1/kill/"+toolA.ID+"/ack", "{}")
+	if v := object("ack", ackAnswer); v["ack_principal_id"] != acker || v["actor_principal_id"] != operatorID {
+		t.Fatalf("ack answer names %v acknowledging, %v engaging; want %s, %s", v["ack_principal_id"], v["actor_principal_id"], acker, operatorID)
+	}
+	reenableAnswer := post(operatorCtx(t, tenantA, reenabler, "admin", "tenancy-reenable-a1"), "/v1/kill/"+toolA.ID+"/reenable", reenableBody)
+	if v := object("reenable", reenableAnswer); v["reenable_principal_id"] != reenabler || v["ack_principal_id"] != acker {
+		t.Fatalf("reenable answer names %v re-enabling, %v acknowledging; want %s, %s", v["reenable_principal_id"], v["ack_principal_id"], reenabler, acker)
+	}
+
+	t.Run("each_tenant_lists_only_its_own_kills_with_who_and_when", func(t *testing.T) {
+		opA := operatorCtx(t, tenantA, operatorID, "operator", "")
+		page := listPageOf(t, h, opA, "")
+		if got, want := idsOf(page.Items), []string{versionKill.ID, toolA.ID, legacy.ID}; !reflect.DeepEqual(got, want) {
+			if !(len(got) == 3 && got[0] == toolA.ID && got[1] == versionKill.ID && got[2] == legacy.ID && toolA.CreatedAt.Equal(versionKill.CreatedAt)) {
+				t.Fatalf("tenant A list = %v, want %v", got, want)
+			}
+		}
+		for _, item := range page.Items {
+			record, acked, reenabled := versionKill, any(nil), any(nil)
+			switch item["id"] {
+			case toolA.ID:
+				record, acked, reenabled = toolA, acker, reenabler
+			case legacy.ID:
+				record = legacy
+			}
+			created, _ := item["created_at"].(string)
+			if at, err := time.Parse(time.RFC3339Nano, created); err != nil || !at.Equal(record.CreatedAt) {
+				t.Fatalf("item %s: created_at = %v, want %s", record.ID, item["created_at"], record.CreatedAt.Format(time.RFC3339Nano))
+			}
+			if item["actor_principal_id"] != record.ActorPrincipalID {
+				t.Fatalf("item %s: actor_principal_id = %v, want %s", record.ID, item["actor_principal_id"], record.ActorPrincipalID)
+			}
+			if ack, ok := item["ack_principal_id"]; !ok || ack != acked {
+				t.Fatalf("item %s: ack_principal_id = %v (present %v), want %v", record.ID, ack, ok, acked)
+			}
+			if re, ok := item["reenable_principal_id"]; (reenabled == nil) == ok || (ok && re != reenabled) {
+				t.Fatalf("item %s: reenable_principal_id = %v (present %v), want %v", record.ID, re, ok, reenabled)
+			}
+			// Only the owned version kill names an agent; the legacy one, stored without, names none.
+			if agent, ok := item["agent_id"]; (record.ID == versionKill.ID) != ok || (ok && agent != agentOfA) {
+				t.Fatalf("item %s: agent_id = %v (present %v)", record.ID, agent, ok)
+			}
+			single := object("single read", doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/"+record.ID, nil).WithContext(opA)))
+			delete(single, "enforced_at")
+			if !reflect.DeepEqual(item, single) {
+				t.Fatalf("list item differs from the single read:\n list   %v\n single %v", item, single)
+			}
+		}
+		pageB := listPageOf(t, h, operatorCtx(t, tenantB, engagerB, "operator", ""), "")
+		if len(pageB.Items) != 1 || pageB.Items[0]["id"] != toolB.ID || pageB.Items[0]["actor_principal_id"] != engagerB {
+			t.Fatalf("tenant B list = %v, want only %s engaged by %s", pageB.Items, toolB.ID, engagerB)
+		}
+		raw, _ := json.Marshal(pageB)
+		for _, foreign := range []string{toolA.ID, versionKill.ID, operatorID, engagerA2, acker, reenabler, agentOfA} {
+			if strings.Contains(string(raw), foreign) {
+				t.Fatalf("tenant B's list carries tenant A's %s: %s", foreign, raw)
+			}
+		}
+	})
+
+	t.Run("another_tenants_kill_is_404", func(t *testing.T) {
+		unknown := "01999999-0000-7000-8000-0000000000ff"
+		// One caller per case, so the two answers share a request id and must be byte-identical.
+		reader := operatorCtx(t, tenantA, operatorID, "operator", "")
+		ackCaller := operatorCtx(t, tenantA, acker, "operator", "tenancy-foreign-ack")
+		reenableCaller := operatorCtx(t, tenantA, reenabler, "operator", "tenancy-foreign-reenable")
+		cases := map[string]func(id string) *httptest.ResponseRecorder{
+			"read": func(id string) *httptest.ResponseRecorder {
+				return doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/"+id, nil).WithContext(reader))
+			},
+			"ack": func(id string) *httptest.ResponseRecorder {
+				return post(ackCaller, "/v1/kill/"+id+"/ack", "{}")
+			},
+			"reenable": func(id string) *httptest.ResponseRecorder {
+				return post(reenableCaller, "/v1/kill/"+id+"/reenable", reenableBody)
+			},
+		}
+		for name, call := range cases {
+			foreign, missing := call(toolB.ID), call(unknown)
+			assertError(t, foreign, 404, "ERROR_CODE_V1_NOT_FOUND")
+			if foreign.Body.String() != missing.Body.String() {
+				t.Fatalf("%s of another tenant's kill differs from an unknown id's:\n%s\n%s", name, foreign.Body.String(), missing.Body.String())
+			}
+		}
+		var acked, reenabled bool
+		if err := f.pg.admin.QueryRow(`SELECT ack_at IS NOT NULL, reenabled_at IS NOT NULL FROM kill_records WHERE id = $1`, toolB.ID).Scan(&acked, &reenabled); err != nil || acked || reenabled {
+			t.Fatalf("tenant B's kill after tenant A's attempts: acked %v, re-enabled %v (%v)", acked, reenabled, err)
+		}
+	})
+
+	t.Run("no_answer_carries_a_key_digest_or_evidence", func(t *testing.T) {
+		never := map[string]string{"the tenant": tenantA, "the evidence": evidence}
+		rows, err := f.pg.admin.Query(`SELECT idempotency_key, request_sha256, coalesce(reenable_request_sha256, '') FROM kill_records WHERE tenant_id = $1`, tenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanned, reenables := 0, 0
+		for rows.Next() {
+			var key, request, reenable string
+			if err := rows.Scan(&key, &request, &reenable); err != nil {
+				t.Fatal(err)
+			}
+			scanned++
+			never["key "+key], never["request digest of "+key] = key, request
+			if reenable != "" {
+				reenables++
+				never["re-enable digest of "+key] = reenable
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if scanned != 3 || reenables != 1 {
+			t.Fatalf("tenant A holds %d stored kills with %d re-enable digests, want 3 and 1", scanned, reenables)
+		}
+		never["the ack key"], never["the re-enable key"] = "tenancy-ack-a1", "tenancy-reenable-a1"
+		opA := operatorCtx(t, tenantA, operatorID, "operator", "tenancy-read-key")
+		never["the read key"] = "tenancy-read-key"
+		answers := map[string]string{"ack": ackAnswer.Body.String(), "reenable": reenableAnswer.Body.String(),
+			"list": doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill", nil).WithContext(opA)).Body.String(),
+			"read": doRequest(h, httptest.NewRequest(http.MethodGet, "/v1/kill/"+toolA.ID, nil).WithContext(opA)).Body.String()}
+		for name, body := range answers {
+			for what, value := range never {
+				if value != "" && strings.Contains(body, value) {
+					t.Fatalf("the %s answer carries %s: %s", name, what, body)
+				}
+			}
+		}
+	})
+
+	t.Run("audit_read_payloads_keep_their_keys", func(t *testing.T) {
+		opA := operatorCtx(t, tenantA, operatorID, "operator", "")
+		payloadKeys := func(path string) []string {
+			t.Helper()
+			if w := doRequest(h, httptest.NewRequest(http.MethodGet, path, nil).WithContext(opA)); w.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", path, w.Code)
+			}
+			var raw string
+			if err := f.pg.admin.QueryRow(`SELECT payload_redacted::text FROM audit_events WHERE tenant_id = $1 AND action = 'audit.read' AND resource = 'kill' ORDER BY sequence DESC LIMIT 1`, tenantA).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+				t.Fatal(err)
+			}
+			keys := make([]string, 0, len(payload))
+			for key := range payload {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			return keys
+		}
+		if got := payloadKeys("/v1/kill"); !reflect.DeepEqual(got, []string{"items", "more", "status"}) {
+			t.Fatalf("list audit.read payload keys = %v", got)
+		}
+		if got := payloadKeys("/v1/kill/" + toolA.ID); !reflect.DeepEqual(got, []string{"items", "kill_id_sha256"}) {
+			t.Fatalf("single read audit.read payload keys = %v", got)
 		}
 	})
 }

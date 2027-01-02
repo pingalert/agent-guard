@@ -1,0 +1,235 @@
+/* Component styles. Colours come only from tokens.css, through var(); a test refuses colour literals here. */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body, [data-theme] {
+  background: var(--ag-bg);
+  color: var(--ag-text);
+}
+
+body {
+  margin: 0;
+  font-family: var(--ag-font-sans);
+  font-size: var(--ag-font-size-body);
+  line-height: var(--ag-line-height);
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--ag-accent); }
+:focus-visible { outline: 2px solid var(--ag-focus); outline-offset: 1px; }
+
+/* Icons */
+.ag-icon { width: 14px; height: 14px; flex: none; vertical-align: -2px; }
+
+/* Buttons */
+.ag-button {
+  display: inline-flex; align-items: center; gap: var(--ag-space-1);
+  height: var(--ag-control-height); padding: 0 var(--ag-space-3);
+  border: 1px solid var(--ag-border-strong); border-radius: var(--ag-radius-1);
+  background: var(--ag-surface-raised); color: var(--ag-text);
+  font: inherit; font-weight: 500; text-decoration: none; cursor: pointer;
+}
+.ag-button:hover { border-color: var(--ag-text-muted); }
+.ag-button:disabled, .ag-button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.ag-button-primary { background: var(--ag-accent); border-color: var(--ag-accent); color: var(--ag-on-accent); }
+.ag-button-danger { background: var(--ag-danger); border-color: var(--ag-danger); color: var(--ag-on-danger); }
+
+/* Code and copyable IDs */
+.ag-code { font-family: var(--ag-font-mono); font-size: var(--ag-font-size-small); }
+.ag-copyable { display: inline-flex; align-items: center; gap: var(--ag-space-1); max-width: 100%; }
+.ag-copyable .ag-code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-icon-button {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--ag-radius-1); background: transparent;
+  color: var(--ag-text-muted); cursor: pointer;
+}
+.ag-icon-button:hover { border-color: var(--ag-border); color: var(--ag-text); }
+
+/* Status badges */
+.ag-badge {
+  display: inline-flex; align-items: center; gap: var(--ag-space-1);
+  height: 20px; padding: 0 var(--ag-space-2); border-radius: 10px;
+  font-size: var(--ag-font-size-small); font-weight: 600; white-space: nowrap;
+}
+.ag-badge-label { line-height: 1; }
+.ag-status-allowed { color: var(--ag-status-allowed-fg); background: var(--ag-status-allowed-bg); }
+.ag-status-denied { color: var(--ag-status-denied-fg); background: var(--ag-status-denied-bg); }
+.ag-status-held { color: var(--ag-status-held-fg); background: var(--ag-status-held-bg); }
+.ag-status-killed { color: var(--ag-status-killed-fg); background: var(--ag-status-killed-bg); }
+.ag-status-tainted { color: var(--ag-status-tainted-fg); background: var(--ag-status-tainted-bg); }
+.ag-status-pending { color: var(--ag-status-pending-fg); background: var(--ag-status-pending-bg); }
+
+/* App shell */
+.ag-shell {
+  display: grid; grid-template-columns: var(--ag-rail-width) 1fr; grid-template-rows: var(--ag-topbar-height) 1fr;
+  grid-template-areas: "top top" "rail main"; min-height: 100vh; background: var(--ag-bg);
+}
+.ag-skip { position: absolute; left: -9999px; }
+.ag-skip:focus { left: var(--ag-space-2); top: var(--ag-space-2); z-index: 10; background: var(--ag-surface); padding: var(--ag-space-2); }
+.ag-topbar {
+  grid-area: top; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--ag-space-4);
+  background: var(--ag-surface); border-bottom: 1px solid var(--ag-border);
+}
+.ag-brand { font-weight: 700; letter-spacing: 0.01em; }
+.ag-topbar-end { display: flex; align-items: center; gap: var(--ag-space-3); color: var(--ag-text-muted); }
+.ag-rail { grid-area: rail; padding: var(--ag-space-3) var(--ag-space-2); background: var(--ag-surface); border-right: 1px solid var(--ag-border); }
+.ag-rail-list, .ag-rail-sub { list-style: none; margin: 0; padding: 0; }
+.ag-rail-sub { margin: 0 0 var(--ag-space-2) var(--ag-space-3); }
+.ag-rail-link {
+  display: block; padding: var(--ag-space-1) var(--ag-space-2); border-radius: var(--ag-radius-1);
+  color: var(--ag-text-muted); text-decoration: none; font-weight: 500;
+}
+.ag-rail-link:hover { color: var(--ag-text); background: var(--ag-surface-sunken); }
+.ag-rail-link[aria-current="page"] { color: var(--ag-text); background: var(--ag-surface-sunken); box-shadow: inset 2px 0 0 var(--ag-accent); }
+.ag-tabs { display: flex; gap: var(--ag-space-2); list-style: none; margin: 0 0 var(--ag-space-3); padding: 0; }
+.ag-main { grid-area: main; padding: var(--ag-space-5); min-width: 0; }
+/* The main column's flow: each block sits one panel gap below the one before it, whatever its kind. Headings keep their
+   own margins, and a dialog's fixed backdrop takes none. */
+.ag-main > * + :not(h1, h2, .ag-dialog-backdrop) { margin-top: var(--ag-space-4); }
+/* A button alone in the column (Refresh) is a block, so its gap collapses with the margin above it as any block's does. */
+.ag-main > .ag-button { display: flex; width: fit-content; }
+
+/* Data table */
+.ag-table-wrap { border: 1px solid var(--ag-border); border-radius: var(--ag-radius-2); background: var(--ag-surface); overflow-x: auto; }
+.ag-table-filters {
+  display: flex; flex-wrap: wrap; align-items: end; gap: var(--ag-space-3); padding: var(--ag-space-2) var(--ag-space-3);
+  border-bottom: 1px solid var(--ag-border);
+}
+.ag-table-filter { display: flex; flex-direction: column; gap: 2px; color: var(--ag-text-muted); font-size: var(--ag-font-size-small); }
+.ag-select, .ag-input {
+  height: var(--ag-control-height); padding: 0 var(--ag-space-2); border: 1px solid var(--ag-border-strong);
+  border-radius: var(--ag-radius-1); background: var(--ag-surface-raised); color: var(--ag-text); font: inherit;
+}
+.ag-table { width: 100%; border-collapse: collapse; }
+.ag-table-caption { caption-side: top; text-align: left; padding: var(--ag-space-2) var(--ag-space-3); font-weight: 600; }
+.ag-table th {
+  height: var(--ag-row-height); padding: 0 var(--ag-space-3); text-align: left; white-space: nowrap;
+  font-size: var(--ag-font-size-small); font-weight: 600; color: var(--ag-text-muted);
+  background: var(--ag-surface-sunken); border-bottom: 1px solid var(--ag-border);
+}
+.ag-table td { height: var(--ag-row-height); padding: 0 var(--ag-space-3); border-bottom: 1px solid var(--ag-border); white-space: nowrap; }
+.ag-table td.ag-cell-wrap { white-space: normal; }
+.ag-cell-wrap .ag-copyable .ag-code { white-space: normal; overflow-wrap: anywhere; }
+.ag-table tbody tr:hover { background: var(--ag-surface-sunken); }
+.ag-table-numeric { text-align: right; font-variant-numeric: tabular-nums; }
+.ag-table-pager { display: flex; justify-content: flex-end; gap: var(--ag-space-3); padding: var(--ag-space-2) var(--ag-space-3); }
+.ag-table-page { font-weight: 500; }
+/* A payload opened in a table cell sits just below its summary. */
+.ag-payload > .ag-pre { margin-top: var(--ag-space-1); }
+
+/* Detail panel */
+.ag-detail { border: 1px solid var(--ag-border); border-radius: var(--ag-radius-2); background: var(--ag-surface); padding: var(--ag-space-4); }
+.ag-detail + .ag-detail { margin-top: var(--ag-space-4); }
+.ag-detail + .ag-table-wrap { margin-top: var(--ag-space-4); }
+.ag-detail-header { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--ag-space-3); margin-bottom: var(--ag-space-3); }
+.ag-detail-title { margin: 0; font-size: var(--ag-font-size-h2); }
+.ag-detail-subtitle { margin: 2px 0 0; color: var(--ag-text-muted); }
+.ag-detail-actions { display: flex; gap: var(--ag-space-2); }
+.ag-detail-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--ag-space-3); margin: 0; }
+.ag-detail-field dt { color: var(--ag-text-muted); font-size: var(--ag-font-size-small); }
+.ag-detail-field dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+/* Whatever follows the facts (action buttons, notes, a table) keeps the panel gap below them. */
+.ag-detail-fields ~ :not(.ag-dialog-backdrop) { margin-top: var(--ag-space-4); }
+/* In a form the form's own gap spaces its fields. */
+.ag-form > .ag-detail-fields ~ * { margin-top: 0; }
+/* A panel with no facts keeps no empty grid, so its first child sits where the facts would. */
+.ag-detail-fields:empty { display: none; }
+.ag-detail pre.ag-code { overflow-x: auto; max-width: 100%; }
+/* Keep long JSON values and large documents inside their frame. */
+.ag-pre { margin: 0; padding: var(--ag-space-2); max-height: 480px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--ag-surface-sunken); border-radius: var(--ag-radius-1); }
+/* Short items in a row that wraps: reason codes, related links. */
+.ag-inline-list { display: flex; flex-wrap: wrap; gap: var(--ag-space-2) var(--ag-space-3); list-style: none; margin: 0; padding: 0; }
+/* In a detail field, a long ID in such a list wraps and stays whole; unwrapped it would be wider than its field and run out of the panel. */
+.ag-detail-field .ag-inline-list .ag-copyable .ag-code { white-space: normal; overflow-wrap: anywhere; }
+
+/* Forms */
+.ag-form { display: flex; flex-direction: column; gap: var(--ag-space-3); max-width: 480px; }
+.ag-form-summary {
+  margin: 0; padding: var(--ag-space-2) var(--ag-space-3); border-radius: var(--ag-radius-1);
+  color: var(--ag-status-denied-fg); background: var(--ag-status-denied-bg);
+}
+.ag-field { display: flex; flex-direction: column; gap: var(--ag-space-1); }
+.ag-field-label { font-weight: 600; }
+.ag-field-hint { color: var(--ag-text-muted); font-size: var(--ag-font-size-small); }
+.ag-input[aria-invalid="true"] { border-color: var(--ag-danger); }
+.ag-textarea { min-height: 72px; padding: var(--ag-space-2); resize: vertical; }
+/* A JSON editor: as wide as the column, in the code face, tall enough to read a policy's settings. */
+.ag-form-wide { max-width: none; }
+.ag-code-input { min-height: 240px; font-family: var(--ag-font-mono); font-size: var(--ag-font-size-small); }
+.ag-field-error { display: flex; align-items: center; gap: var(--ag-space-1); margin: 0; color: var(--ag-status-denied-fg); font-size: var(--ag-font-size-small); }
+.ag-form-actions { display: flex; gap: var(--ag-space-2); }
+
+/* A form above a table keeps the panel gap below it. */
+.ag-form + .ag-table-wrap { margin-top: var(--ag-space-4); }
+
+/* Set up: tools */
+/* A pasted schema or definition needs more width than a short form. */
+.ag-tool-form > .ag-form { max-width: 720px; }
+/* The answer to a write sits one gap below its form. */
+.ag-tool-form > .ag-form ~ :not(.ag-dialog-backdrop) { margin-top: var(--ag-space-4); }
+
+/* Set up: events and exports */
+/* A form, a log or a stream stands one gap from its notice and from its neighbours. */
+.ag-event-group > * + :not(.ag-dialog-backdrop) { margin-top: var(--ag-space-4); }
+.ag-detail + .ag-event-group, .ag-event-group + * { margin-top: var(--ag-space-4); }
+
+/* Set up: connectors and checklist */
+
+/* Set up: issuers and data planes */
+/* A form or a table stands one gap from its notice and from its neighbours. */
+.ag-issuer-group > * + :not(.ag-dialog-backdrop) { margin-top: var(--ag-space-4); }
+.ag-detail + .ag-issuer-group, .ag-issuer-group + * { margin-top: var(--ag-space-4); }
+/* A subject and its agent sit side by side, and one below the other where there is no room. */
+.ag-issuer-group > .ag-form { max-width: 720px; }
+.ag-issuer-row { display: flex; flex-wrap: wrap; align-items: end; gap: var(--ag-space-2); }
+.ag-issuer-row > .ag-field { flex: 1 1 200px; min-width: 0; }
+/* An address or a subject can be one long word. */
+.ag-issuer-text { overflow-wrap: anywhere; }
+
+/* Govern: change-request review */
+/* A long address or subject breaks inside its cell, and the two sides of a comparison start at the same height.
+   The least width keeps a short word such as None whole; where that is too wide, the table scrolls in its frame. */
+.ag-review td { padding-block: var(--ag-space-2); vertical-align: top; }
+.ag-review td.ag-cell-wrap { min-width: 9em; overflow-wrap: anywhere; }
+
+/* Confirm dialog */
+.ag-dialog-backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--ag-space-4); background: color-mix(in srgb, var(--ag-backdrop) 55%, transparent); z-index: 20; }
+.ag-dialog {
+  width: 100%; max-width: 440px; padding: var(--ag-space-4); border: 1px solid var(--ag-border);
+  border-radius: var(--ag-radius-2); background: var(--ag-surface-raised); box-shadow: 0 12px 32px color-mix(in srgb, var(--ag-backdrop) 35%, transparent);
+}
+.ag-dialog-title { margin: 0 0 var(--ag-space-2); font-size: var(--ag-font-size-h2); }
+.ag-dialog-target { margin: 0 0 var(--ag-space-3); display: flex; flex-wrap: wrap; align-items: center; gap: var(--ag-space-1); }
+.ag-dialog-count { color: var(--ag-text-muted); font-size: var(--ag-font-size-small); text-align: right; }
+.ag-dialog-actions { display: flex; justify-content: flex-end; gap: var(--ag-space-2); margin-top: var(--ag-space-4); }
+
+/* Empty, error and permission states */
+.ag-empty, .ag-state {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--ag-space-2); padding: var(--ag-space-5);
+  border: 1px dashed var(--ag-border-strong); border-radius: var(--ag-radius-2); background: var(--ag-surface);
+}
+.ag-empty-title, .ag-state-title { margin: 0; font-size: var(--ag-font-size-h3); font-weight: 600; }
+.ag-state-body { margin: 0; color: var(--ag-text-muted); }
+.ag-state-error { border-style: solid; border-color: var(--ag-status-denied-fg); }
+.ag-state-denied { border-style: solid; }
+.ag-state-id {
+  margin: 0; display: flex; flex-wrap: wrap; align-items: center; align-self: stretch; min-width: 0; gap: var(--ag-space-2);
+  color: var(--ag-text-muted);
+}
+/* The request ID stays whole: it wraps inside the card instead of being cut short. */
+.ag-state-id .ag-copyable { min-width: 0; }
+.ag-state-id .ag-code { white-space: normal; overflow-wrap: anywhere; }
+
+/* Toasts */
+.ag-toast {
+  display: flex; align-items: flex-start; gap: var(--ag-space-2); max-width: 400px; padding: var(--ag-space-3);
+  border: 1px solid var(--ag-border); border-left-width: 3px; border-radius: var(--ag-radius-2); background: var(--ag-surface-raised);
+}
+.ag-toast-success { border-left-color: var(--ag-status-allowed-fg); }
+.ag-toast-error { border-left-color: var(--ag-status-denied-fg); }
+.ag-toast-info { border-left-color: var(--ag-status-pending-fg); }
+.ag-toast-body { flex: 1; }
+.ag-toast-title { margin: 0; font-weight: 600; }
+
+/* Timestamps */
+.ag-timestamp { color: var(--ag-text-muted); white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 2px; }

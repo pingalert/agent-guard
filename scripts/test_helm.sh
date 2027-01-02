@@ -239,8 +239,20 @@ if "postgres" in workloads and "platform-local-app-login" in workloads and "plat
     fail("postgres does not admit platform-local-app-login on 5432")
 ui_src = ingress_sources(allowed["ui"], 3000)
 api_src = ingress_sources(allowed["control-api"], 8080)
+# The ingress root is the console's, or the demo UI's when no console renders; the other never admits the controller.
+root = "console" if "console" in workloads else "ui"
+root_src = ingress_sources(allowed[root], 3000)
+other_src = ui_src if root == "console" else set()
+# The console admits the ingress controller's namespace and nothing else, on 3000 only.
+if root == "console":
+    controller = "namespace:" + json.dumps({"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}}, sort_keys=True)
+    if root_src - {controller}:
+        fail(f"the console admits more than the ingress controller namespace: {sorted(root_src)}")
+    console_ports = {p.get("port") for rule in only(allowed["console"], "ingress") for p in rule["ports"]}
+    if console_ports - {3000}:
+        fail(f"the console admits ports other than 3000: {sorted(console_ports)}")
 # the worker no longer reaches control-api, so control-api never admits it.
-if "control-api" in workloads and api_src - {"ui", "platform-otel-collector"} - {s for s in api_src if s.startswith("namespace:")}:
+if "control-api" in workloads and api_src - {"ui", "console", "platform-otel-collector"} - {s for s in api_src if s.startswith("namespace:")}:
     fail(f"control-api ingress sources too broad: {api_src}")
 # control-api reads the ObjectStore bucket and credentials from the objectStore Secret.
 # the key files and their volume render only for an https:// endpoint (control-api
@@ -271,11 +283,13 @@ if "temporal" in workloads:
     temporal_src = ingress_sources(allowed["temporal"], 7233)
     if temporal_src != {"worker-temporal", "temporal-bootstrap", "control-api", "temporal"}:
         fail(f"temporal 7233 ingress sources {sorted(temporal_src)} != control-api, temporal, temporal-bootstrap, worker-temporal")
+if any(s.startswith("namespace:") for s in other_src):
+    fail("the demo UI admits the ingress controller namespace while the console serves the ingress root")
 if "ingress" in extra:
-    if not any(s.startswith("namespace:") for s in ui_src) or not any(s.startswith("namespace:") for s in api_src):
-        fail("ingress enabled but ui/control-api do not admit the ingress controller namespace")
-elif any(s.startswith("namespace:") for s in ui_src | api_src):
-    fail("ingress disabled but ui/control-api admit an ingress controller namespace")
+    if not any(s.startswith("namespace:") for s in root_src) or not any(s.startswith("namespace:") for s in api_src):
+        fail(f"ingress enabled but {root}/control-api do not admit the ingress controller namespace")
+elif any(s.startswith("namespace:") for s in root_src | api_src):
+    fail(f"ingress disabled but {root}/control-api admit an ingress controller namespace")
 for name, spec in allowed.items():
     if name in ("postgres", "valkey"):
         continue
@@ -372,6 +386,29 @@ to_json "$tmp/ingress" "$tmp/ingress.json"
 check_render "$tmp/ingress.json" staging "$app_version" ingress
 conform "$tmp/ingress"
 printf 'PASS ingress-enabled render %s\n' "$staging"
+}
+
+stage_console_off() {
+# The console disabled (the rollback): no console object and the demo UI at the root, in every rendered topology
+# and with the ingress on.
+local file topology staging=
+for file in "${files[@]}"; do
+  topology=$(sed -n 's/^topology: *//p' "$file")
+  [[ $topology == staging ]] && staging=$file
+  [[ $topology == airgap ]] && continue
+  helm template platform "$chart" -f "$file" --set console.enabled=false >"$tmp/console-off"
+  absent '^  name: console$' "$tmp/console-off"
+  to_json "$tmp/console-off" "$tmp/console-off.json"
+  check_render "$tmp/console-off.json" "$topology" "$app_version"
+  conform "$tmp/console-off"
+done
+[[ -n $staging ]] || { printf 'FAIL: no values file with topology staging\n' >&2; exit 1; }
+helm template platform "$chart" -f "$staging" --set console.enabled=false --set ingress.enabled=true >"$tmp/console-off-ingress"
+absent '^  name: console$' "$tmp/console-off-ingress"
+to_json "$tmp/console-off-ingress" "$tmp/console-off-ingress.json"
+check_render "$tmp/console-off-ingress.json" staging "$app_version" ingress
+conform "$tmp/console-off-ingress"
+printf 'PASS console-disabled renders\n'
 }
 
 stage_negative() {
@@ -515,6 +552,13 @@ python3 -B "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helm/shadow_sync_rende
 printf 'PASS shadow-sync renders\n'
 }
 
+stage_event_subscriptions() {
+# Tenant event subscriptions (control-api's allow-list, the publisher's webhook delivery) and tool-gw's trusted issuers.
+python3 -B "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helm/event_subscriptions_render_test.py" >"$tmp/event-subscriptions.log" 2>&1 \
+  || { cat "$tmp/event-subscriptions.log" >&2; printf 'FAIL: event-subscriptions renders\n' >&2; exit 1; }
+printf 'PASS event-subscriptions renders\n'
+}
+
 stage_migration() {
 helm template platform "$chart" -f "${files[0]}" --set migrations.enabled=true --set-string migrations.image="$digest" --set migrations.secretName=ddl >"$tmp/migration"
 grep -q 'name: platform-migrate' "$tmp/migration"
@@ -566,9 +610,11 @@ start_stage() {
 }
 for file in "${files[@]}"; do start_stage "canonical $file" canonical "$file"; done
 start_stage ingress stage_ingress
+start_stage console-off stage_console_off
 start_stage no-dataplane stage_no_dataplane
 start_stage ops-jobs stage_ops_jobs
 start_stage shadow-sync stage_shadow_sync
+start_stage event-subscriptions stage_event_subscriptions
 start_stage negative stage_negative
 start_stage rejects stage_rejects
 start_stage airgap stage_airgap

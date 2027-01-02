@@ -16,7 +16,24 @@ With the switch on and the hosted mTLS listener (`TOOLGW_TLS=spiffe`), the clien
 - a client without a certificate authenticates with a bearer token and reaches only the invoke route (`POST /v1/tool-gateway/invoke`), the identity route (`GET /v1/tool-gateway/identity`) and the MCP endpoint (`POST /v1/tool-gateway/mcp`, [tool-gateway-mcp.md](tool-gateway-mcp.md)); without a bearer it gets 401;
 - `/metrics`, `/readyz` and `/healthz` answer a client without a certificate 404, so scrape and probe the gateway through `TOOLGW_HEALTH_ADDR` when the switch is on.
 
-The Helm chart does not pass `TOOLGW_TRUSTED_ISSUERS` yet; this covers local and compose deployments.
+### Chart values
+
+| Value (`values-fragments/agp-tools.yaml`, or your own values file) | Default | Meaning |
+|---|---|---|
+| `agp.tools.gateway.trustedIssuers.enabled` | `false` | Sets `TOOLGW_TRUSTED_ISSUERS=true` on the gateway. |
+| `agp.tools.gateway.trustedIssuers.egressPorts` | `[443]` | The https ports of the tenants' `jwks_uri`, opened in the gateway's NetworkPolicy to public addresses. The gateway itself refuses private addresses. |
+
+The render fails when the switch is on without `agp.tools.enabled` and `modules.governance.enabled` in `staging`,
+`prod-saas` or `dedicated` (the chart renders no gateway elsewhere), or without `agp.identity.enabled`. The chart's
+probes and metrics scrape already use `TOOLGW_HEALTH_ADDR`. The gateway's NetworkPolicy still admits callers only from
+the release namespace and `agp.tools.gateway.ingressNamespaces`.
+
+Turning this on makes the client certificate optional, and the chart does not set `TOOLGW_REPLAY_GUARD`
+([token-replay.md](token-replay.md)), so in a chart install a stolen bearer token can be reused until it expires. Keep
+`max_lifetime_seconds` short.
+
+The chart cannot check registrations against `egressPorts`. When a `jwks_uri` uses a port that is not listed, the gateway
+stays ready, its tokens get 401 `issuer_unavailable`, and `wim_trusted_issuer_jwks_fetch_total{result="failed"}` rises.
 
 ## Registering an issuer
 
@@ -48,15 +65,21 @@ Rules:
 - **GitHub.** GitHub's issuer signs tokens for every GitHub customer, so only the mapped `sub` binds a token to you. Map only `sub` values that begin `repo:<owner>/<repo>:`, and never use an org or repo `sub` template that leaves out `repo` or `repository_owner`.
 - `issuer` and `jwks_uri` are plain https URLs (no userinfo, query or fragment). A `jwks_uri` whose host is an IP literal or `localhost` is refused: the gateway's fetch would never reach it.
 - Limits: at most 10 registrations per tenant, 32 subjects per registration, `max_lifetime_seconds` 60 to 7200, audience and subject values up to 256 bytes, each subject a live agent of the tenant.
-- A malformed payload is 400 `invalid`. Filing or approving a change that could not apply now is 412 `trusted_issuer_not_applicable`: a mapped agent is deleted or of another tenant, the pair is taken, an eleventh name, or a remove of an unknown name. These checks are advisory: a change that can no longer apply when it executes (an agent deleted since approval, a pair another tenant executed first, an eleventh registration) is recorded `failed`, never retried or left waiting.
+- A malformed payload is 400 `invalid`. Filing or approving a change that could not apply now is 412 `trusted_issuer_not_applicable`: a mapped agent is deleted or of another tenant, the pair is taken, an eleventh name, a remove of an unknown name, or a `base_revision` that is not the current one. These checks are advisory: a change that can no longer apply when it executes (an agent deleted since approval, a pair another tenant executed first, an eleventh registration) is recorded `failed`, never retried or left waiting.
 
 ## Replacing and removing
 
-A second `put` of the same name replaces the registration whole (its revision advances by one). `{"action": "remove", "name": "github-ci"}` deletes it. Both go through the same admin-and-change-approver request. Admins read the registrations at `GET /v1/trusted-issuers` and `GET /v1/trusted-issuers/{name}` (`entitlement.manage`; 404 with the `agp.identity` pack off).
+A second `put` of the same name replaces the registration whole (its revision advances by one). `{"action": "remove", "name": "github-ci"}` deletes it. Both go through the same admin-and-change-approver request.
+
+Name the registration a change was written against with `base_revision` in the payload of a `put` or a `remove`: the `revision` the registration had when you read it, or `0` for a `put` of a name that must not be registered yet. Filing and approving are then 412 `trusted_issuer_not_applicable` unless that is still the current revision, and the write itself checks it again: a change overtaken after its approval is recorded `failed` and changes nothing. Read the registration again and file a new request. A name that is removed and registered again starts at revision 1 again. A change filed before the new registration is refused in the same way, even when the number is the same. If the name was removed and registered again after you read it but before you filed, the change is accepted: the approver sees the registration it would replace in `review.current`. The comparison uses the clocks of control-api and worker-temporal, so a change filed within moments of the registration can be refused; file it again. Without `base_revision` a change replaces or removes whatever is registered when it executes, including a registration its approver never saw.
+
+**Upgrading and rolling back.** worker-temporal makes the check at the write, and an older one ignores `base_revision`. One `helm upgrade` replaces control-api and worker-temporal together, so do not file or approve trusted issuer changes until both deployments have finished rolling out. If you roll them out separately, roll out worker-temporal first. Before a rollback, reject the pending requests that carry `base_revision` and let the approved ones execute; then roll back control-api first.
+
+Admins read the registrations at `GET /v1/trusted-issuers` and `GET /v1/trusted-issuers/{name}` (`entitlement.manage`; 404 with the `agp.identity` pack off).
 
 ## Who else sees a registration
 
-The registration is also in its change request's payload, which every sod read role (operator, agent-owner, auditor, adjudicator, security-lead, change-approver) sees through `GET /v1/change-requests`, as for every kind. No secret is in it: the keys are public and fetched at verification, never stored. Redacting `subjects` is a follow-up.
+The registration is also in its change request's payload, which every sod read role (admin, operator, agent-owner, auditor, security-lead, change-approver) sees through `GET /v1/change-requests`, as for every kind. The single read (`GET /v1/change-requests/{id}`) also shows them the registration the change would replace or remove, with its revision, in `review.current` (`null` when there is none) and the names of the agents both map to in `names`. No secret is in it: the keys are public and fetched at verification, never stored. Redacting `subjects` is a follow-up.
 
 ## What the gateway checks
 
@@ -100,8 +123,10 @@ Alert when the age exceeds 300 (every federated token is then refused), or stays
 
 Logs carry fixed text and registration ids only, never a token, claim, URL, key or subject value: `wim.trusted_issuer_directory_failed`, `wim.trusted_issuer_skipped trusted_issuer_id=…`, `wim.trusted_issuer_jwks_failed trusted_issuer_id=…`.
 
+worker-temporal logs `sod.trusted_issuer_apply_refused` at WARN with one attribute, `cause`, when an approved change is recorded `failed` because it can no longer apply: `not_current` (the registration is gone, or is not the one `base_revision` names), `duplicate` (the name or the issuer and audience pair is registered), `constraint` (a mapped agent was deleted, or an eleventh registration) or `guard` (the database refused the request). Read the registration again and file a new change.
+
 ## Not covered
 
 - Bearer replay within a token's lifetime is covered when the gateway turns it on: DPoP-bound tokens and the single-use guard (`docs/operator/token-replay.md`, `TOOLGW_REPLAY_GUARD`).
 - The agent version claim, SPIFFE federation bundles, OIDC discovery, Entra app-specific keys (`jwks_uri` with `?appid=`), IdPs on private addresses, a per-operator egress allow-list for issuers and domain-ownership checks.
-- Helm wiring of the switch and a UI for registrations.
+- A UI for registrations.

@@ -1,3 +1,24 @@
+{{- /* The install's one tenant: tenant.id, else a UUIDv7-shaped id derived from the release namespace and name and
+the IdP app (idp.issuer without trailing "/", idp.clientID), so it is the same at every upgrade and in every render
+(helm template included) without a lookup, and differs between installs that share release names. Changing the IdP
+app changes the derived id: pin tenant.id first. */ -}}
+{{- define "platform.installTenantID" -}}
+{{- $id := toString ((.Values.tenant | default dict).id | default "") }}
+{{- if $id }}{{ $id }}{{ else }}
+{{- $app := .Values.idp | default dict }}
+{{- $issuer := regexReplaceAll "/+$" (toString ($app.issuer | default "")) "" }}
+{{- $h := sha256sum (printf "agent-guard/install-tenant/v1:%s/%s/%s/%s" .Release.Namespace .Release.Name $issuer (toString ($app.clientID | default ""))) }}
+{{- printf "%s-%s-7%s-8%s-%s" (substr 0 8 $h) (substr 8 12 $h) (substr 12 15 $h) (substr 15 18 $h) (substr 18 30 $h) }}
+{{- end }}
+{{- end }}
+{{- /* "true" when control-api gets the install tenant: OIDC renders, and the topology is neither local nor ci or
+tenant.id is set (the local and ci test IdPs send a tenant_id claim per user). */ -}}
+{{- define "platform.installTenant.renders" -}}
+{{- $idp := .Values.idp | default dict }}
+{{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+{{- $set := ne (toString ((.Values.tenant | default dict).id | default "")) "" }}
+{{- if and $oidcOn (or $set (not (has (toString .Values.topology) (list "local" "ci")))) }}true{{ end }}
+{{- end }}
 {{- define "platform.labels" -}}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
@@ -18,6 +39,26 @@ platform.agentguard.pingalert.io/topology: {{ .Values.topology | quote }}
 - ipBlock:
     cidr: 0.0.0.0/0
 - namespaceSelector: {}
+{{- end }}
+{{- /* Public addresses only, for destinations a tenant names: no pod and no private, shared, loopback or link-local range. */ -}}
+{{- define "platform.publicPeer" -}}
+- ipBlock:
+    cidr: 0.0.0.0/0
+    except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+{{- end }}
+{{- /*
+platform.eventSubscriptionHosts is controlApi.eventSubscriptions.allowedHosts as JSON {"hosts": [...]}, checked: the render
+refuses an entry control-api and the publisher would refuse at start (and any IP address), and a vendor token host, which
+a tenant could then name as an endpoint. The schema holds the entry's shape and port.
+*/ -}}
+{{- define "platform.eventSubscriptionHosts" -}}
+{{- $hosts := (.Values.controlApi.eventSubscriptions | default dict).allowedHosts | default list -}}
+{{- range $hosts -}}
+{{- $host := first (splitList ":" .) -}}
+{{- if has $host (list "login.microsoftonline.com" "oauth2.googleapis.com") }}{{ fail (printf "controlApi.eventSubscriptions.allowedHosts: %q is a vendor token host, which a tenant could then name as an endpoint; put it in outboxPublisher.webhooks.tokenHosts" .) }}{{ end -}}
+{{- if or (gt (len $host) 253) (regexMatch "[^.]{64}|(^|\\.)([0-9]+|0x[^.]*|localhost|local|internal|localdomain|home\\.arpa)$|(^|\\.)0x[0-9a-f]*\\.|^(metadata|instance-data)$" $host) }}{{ fail (printf "controlApi.eventSubscriptions.allowedHosts: %q is not a public DNS name: an IP address or a private name (localhost, metadata, .local, .internal, .localdomain, .home.arpa) is not supported" .) }}{{ end -}}
+{{- end -}}
+{{- toJson (dict "hosts" $hosts) -}}
 {{- end }}
 {{- /* Port of an http(s) URL: explicit port, else 80 for http and 443 otherwise. */ -}}
 {{- define "platform.urlPort" -}}
@@ -147,6 +188,8 @@ render with --skip-schema-validation also fails closed (spec §1).
 {{- $policyStudio := include "platform.policyStudio" . | fromYaml }}
 {{- /* the SCIM mount follows the entitlement (as scim-ingress.yaml), ingress or not. */ -}}
 {{- $scimOn := eq (toString .Values.scim.entitlement) "enabled" }}
+{{- /* the token Secret is optional (tokens minted through the API live in the database); "" or null mounts none. */ -}}
+{{- $scimTokenSecret := toString (.Values.scim.tokenSecretName | default "") }}
 {{- $temporalOn := dig "temporal" "enabled" false $cvalues }}
 {{- /*
 every variable the binary reads.
@@ -160,6 +203,14 @@ every variable the binary reads.
 {{- $objectsOn := hasPrefix "https://" (toString .Values.objectStore.endpoint) }}
 {{- $idp := .Values.idp | default dict }}
 {{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+{{- /* The bootstrap admin group renders with OIDC; an OIDC install outside local and ci names it. */ -}}
+{{- $bootstrapGroup := toString ($idp.bootstrapAdminGroup | default "") }}
+{{- if and $oidcOn (not (has (toString .Values.topology) (list "local" "ci"))) (not (hasPrefix "https://" (toString $idp.issuer))) }}{{ fail "idp.issuer must be an https URL outside topologies local and ci" }}{{ end }}
+{{- if and $oidcOn (eq $bootstrapGroup "") (not (has (toString .Values.topology) (list "local" "ci"))) }}{{ fail "idp.bootstrapAdminGroup required: the IdP group whose members are admin at first sign-in (docs/operator/identity-provider.md)" }}{{ end }}
+{{- /* control-api counts the group in bytes (at most 256); the schema's maxLength counts characters. */ -}}
+{{- if gt (len $bootstrapGroup) 256 }}{{ fail "idp.bootstrapAdminGroup is over 256 bytes" }}{{ end }}
+{{- /* The licence Secret, mounted as PLATFORM_LICENCE_FILE; unset, the open-source edition. */ -}}
+{{- $licenceSecret := toString ((.Values.licence | default dict).secretName | default "") }}
 {{- $makerCheckerOn := ne (.Files.Get "values-fragments/maker-checker.yaml") "" }}
 {{- $verifier := toString ($ca.marketplaceVerifierSecretName | default "") }}
 {{- /*
@@ -362,6 +413,11 @@ spec:
               value: {{ .Values.topology | quote }}
             - name: CONTROL_API_ROLE_MAP_FILE
               value: /etc/control-api/role-map/role-map.json
+            # Console P0-1: the session lifetime is install config (session.idleTTL, session.absoluteTTL).
+            - name: CONTROL_API_SESSION_IDLE_TTL
+              value: {{ required "session.idleTTL is required" .Values.session.idleTTL | quote }}
+            - name: CONTROL_API_SESSION_ABSOLUTE_TTL
+              value: {{ required "session.absoluteTTL is required" .Values.session.absoluteTTL | quote }}
             - name: CONTROL_API_EXTPROC_ENABLED
               value: {{ ternary "true" "false" $envoyOn | quote }}
             {{- if $envoyOn }}
@@ -394,6 +450,27 @@ spec:
               value: {{ required "idp.clientID required" $idp.clientID | quote }}
             - name: CONTROL_API_OIDC_CLIENT_SECRET_FILE
               value: /var/run/secrets/control-api-oidc/client-secret
+            {{- with $idp.extraScopes }}
+            - name: CONTROL_API_OIDC_EXTRA_SCOPES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if $bootstrapGroup }}
+            - name: CONTROL_API_BOOTSTRAP_ADMIN_GROUP
+              value: {{ $bootstrapGroup | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $licenceSecret }}
+            - name: PLATFORM_LICENCE_FILE
+              value: /var/run/secrets/platform-licence/licence.json
+            {{- end }}
+            {{- if eq (include "platform.installTenant.renders" .) "true" }}
+            # The install's one tenant: created at first start, the tenant of every sign-in from idp.issuer.
+            - name: CONTROL_API_INSTALL_TENANT_ID
+              value: {{ include "platform.installTenantID" . | quote }}
+            {{- with (.Values.tenant | default dict).organizationName }}
+            - name: CONTROL_API_INSTALL_ORGANIZATION_NAME
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.ingress.enabled }}
             - name: CONTROL_API_PUBLIC_BASE_URL
@@ -436,6 +513,10 @@ spec:
               value: /var/run/secrets/control-api-siem-export
             - name: CONTROL_API_SIEM_EXPORT_MAX_ATTEMPTS
               value: {{ $siemAttempts | quote }}
+            {{- end }}
+            {{- with (include "platform.eventSubscriptionHosts" . | fromJson).hosts }}
+            - name: CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS
+              value: {{ join "," . | quote }}
             {{- end }}
             {{- if $shadowChart.saas }}
             - name: CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS
@@ -538,8 +619,14 @@ spec:
               value: "enabled"
             - name: CONTROL_API_SCIM_ISSUER_NAME
               value: {{ .Values.scim.issuerName | default "agent-guard" | quote }}
+            {{- if $scimTokenSecret }}
             - name: CONTROL_API_SCIM_TOKENS_DIR
               value: /etc/control-api/scim-tokens
+            {{- end }}
+            {{- if .Values.scim.ingress.enabled }}
+            - name: CONTROL_API_SCIM_BASE_URL
+              value: {{ printf "https://%s/scim/v2" .Values.scim.ingress.host | quote }}
+            {{- end }}
             {{- end }}
             {{- if $killOn }}
             - name: CONTROL_API_KILL_SIGNING_KEY_FILE
@@ -575,6 +662,11 @@ spec:
             {{- if $oidcOn }}
             - name: control-api-oidc
               mountPath: /var/run/secrets/control-api-oidc
+              readOnly: true
+            {{- end }}
+            {{- if $licenceSecret }}
+            - name: platform-licence
+              mountPath: /var/run/secrets/platform-licence
               readOnly: true
             {{- end }}
             {{- if eq (toString $ca.entitlements) "all-packs" }}
@@ -655,7 +747,7 @@ spec:
               mountPath: /etc/control-api/policy-public
               readOnly: true
             {{- end }}
-            {{- if $scimOn }}
+            {{- if and $scimOn $scimTokenSecret }}
             - name: scim-tokens
               mountPath: /etc/control-api/scim-tokens
               readOnly: true
@@ -718,6 +810,14 @@ spec:
             items:
               - key: client-secret
                 path: client-secret
+        {{- end }}
+        {{- if $licenceSecret }}
+        - name: platform-licence
+          secret:
+            secretName: {{ $licenceSecret | quote }}
+            items:
+              - key: licence.json
+                path: licence.json
         {{- end }}
         {{- if eq (toString $ca.entitlements) "all-packs" }}
         - name: control-api-entitlements
@@ -820,11 +920,11 @@ spec:
               - key: public-keys.pem
                 path: public-keys.pem
         {{- end }}
-        {{- if $scimOn }}
+        {{- if and $scimOn $scimTokenSecret }}
         # Keys are the SHA-256 hex digests of the SCIM bearer tokens; each value is the tenant UUIDv7.
         - name: scim-tokens
           secret:
-            secretName: {{ required "scim.tokenSecretName required" .Values.scim.tokenSecretName | quote }}
+            secretName: {{ $scimTokenSecret | quote }}
         {{- end }}
         {{- if $killOn }}
         - name: kill-signing
@@ -933,6 +1033,15 @@ spec:
       ports:
         - port: 8080
           protocol: TCP
+    {{- if .Values.console.enabled }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: console
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
     {{- if .Values.telemetry.enabled }}
     - from:
         - podSelector:
@@ -1083,6 +1192,17 @@ spec:
       ports:
         - port: {{ include "platform.urlPort" .Values.outboxPublisher.sinkURL }}
           protocol: TCP
+    {{- $webhooks := include "platform.webhooks" . | fromJson }}
+    {{- if $webhooks.enabled }}
+    # Deliveries to the tenant's event subscriptions: public addresses, on the ports of the publisher's allow-list.
+    - to:
+        {{- include "platform.publicPeer" . | nindent 8 }}
+      ports:
+        {{- range $webhooks.ports }}
+        - port: {{ int . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
     {{- if .Values.telemetry.enabled }}
     - to:
         - podSelector:

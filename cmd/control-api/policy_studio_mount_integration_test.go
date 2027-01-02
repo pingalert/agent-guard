@@ -47,9 +47,9 @@ func TestCompositionPolicyStudioMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx := newCompFx(t, true, func(d *deps) { d.cfg.policyVerifier = verifier })
-	fx.d.cfg.roleMap.groups["studio-ops"] = "operator"
-	fx.d.cfg.roleMap.groups["studio-auditors"] = "auditor"
-	fx.d.cfg.roleMap.groups["studio-approvers"] = "change-approver"
+	fx.d.roles.(fixedRoles).doc.Groups["studio-ops"] = "operator"
+	fx.d.roles.(fixedRoles).doc.Groups["studio-auditors"] = "auditor"
+	fx.d.roles.(fixedRoles).doc.Groups["studio-approvers"] = "change-approver"
 	store := fx.d.sessions.(interface {
 		PutSession(context.Context, identity.Session, time.Duration) error
 	})

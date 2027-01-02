@@ -55,12 +55,16 @@ const (
 
 var hybridDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// processMode returns the selected mode: "" for the API server, or hybrid-worker for exactly
-// --mode=hybrid-worker. Every other argument list keeps the unchanged API-server behaviour
+// processMode returns the selected mode: "" for the API server, hybrid-worker for exactly
+// --mode=hybrid-worker, or check-oidc-discovery for exactly --mode=check-oidc-discovery (the
+// chart's discovery hook). Every other argument list keeps the unchanged API-server behaviour
 // (the platform chart's --mode=context-fw included).
 func processMode(args []string) string {
 	if len(args) == 1 && args[0] == "--mode="+modeHybridWorker {
 		return modeHybridWorker
+	}
+	if len(args) == 1 && args[0] == "--mode="+modeCheckOIDCDiscovery {
+		return modeCheckOIDCDiscovery
 	}
 	return ""
 }

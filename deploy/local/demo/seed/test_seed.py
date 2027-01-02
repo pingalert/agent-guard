@@ -99,10 +99,10 @@ class StoryTests(unittest.TestCase):
 
     def test_the_story_is_the_governance_story(self):
         # the story keeps its governance sections and drops every data-plane one.
-        self.assertEqual(self.story["version"], "demo-seed.v10")
+        self.assertEqual(self.story["version"], "demo-seed.v11")
         self.assertEqual(list(self.story), ["version", "description", "tenants", "users", "agents", "agent_runs", "dataplanes", "approvals",
                                             "audit_archive", "change_requests", "kills", "tools", "mcp_servers", "risk_context", "risk_previews",
-                                            "delegations", "peer_calls", "marketplace", "northwind", "policy_studio", "agent_prompts"])
+                                            "delegations", "peer_calls", "marketplace", "event_subscriptions", "connectors", "northwind", "policy_studio", "agent_prompts"])
         self.assertFalse(set(seed.DATA_PLANE_SECTIONS) & set(self.story))
         for section in seed.DATA_PLANE_SECTIONS:
             bad = copy.deepcopy(self.story)
@@ -230,6 +230,35 @@ class LoginPrincipalTests(unittest.TestCase):
         valkey.data[seed.session_principal_key(subject=sam["principal"])] = "018f6b2a-7c3e-7a11-9b4d-ffffffffffff"
         self.assertEqual(self.seeder(valkey).pin_ui_principals(), ["Sam Okafor"])
         self.assertEqual(valkey.data[seed.session_principal_key(subject=sam["principal"])], sam["principal"])
+
+    def test_a_sign_in_before_the_pin_is_forgotten(self):
+        class Statements:
+            def __init__(self):
+                self.ran = []
+
+            def run(self, statement):
+                self.ran.append(statement)
+                return []
+
+        def statement(northwind):
+            sql, ledger = Statements(), seed.MemoryLedger()
+            seeder = seed.Seeder(self.story, None, None, ledger, sql, log=lambda *_: None, valkey=FakeValkey())
+            if northwind:
+                seeder.tenant_ids["northwind"] = northwind
+            seeder.pin_ui_principals()
+            self.assertEqual(len(sql.ran), 1)
+            return sql.ran[0]
+
+        acme = next(t["id"] for t in self.story["tenants"] if t["key"] == "acme")
+        northwind = "018f6b2a-7c3e-7a11-9b4d-00000000d0ff"
+        noah, avery = self.story["northwind"]["user"]["principal"], self.story["users"][0]["principal"]
+        rows = [(acme, u["principal"]) for u in self.story["users"]]
+        for tenant, more in ((None, []), (northwind, [(northwind, avery), (northwind, noah)])):
+            ran = statement(tenant)
+            # Only this issuer's records, and each person's only in the tenants they are seeded in.
+            self.assertTrue(ran.startswith(f"DELETE FROM login_principals WHERE issuer = '{self.ISSUER}' AND (tenant_id, subject) IN ("), ran)
+            self.assertTrue(ran.endswith(") AND principal_id::text <> subject;"), ran)
+            self.assertEqual(sorted(re.findall(r"\('([^']*)'::uuid, '([^']*)'\)", ran)), sorted(rows + more))
 
     PUBLIC_ISSUER = "https://oidc.demo.example.com/local"
 
@@ -770,6 +799,64 @@ class GrantSql:
         return []
 
 
+DELIVERY_MIGRATION = HERE.parents[3] / "migrations/modules/governance/0044_event_deliveries.up.sql"
+
+
+class DeliverySql:
+    """psql for the seeded deliveries: one transaction as tenancy_app, bound to the tenant, applied to the fake API's
+    delivery log under the rules of the event_deliveries migration (its vocabulary and grants are read from the file)."""
+
+    def __init__(self, api):
+        self.api = api
+        self.writes, self.statements = [], []
+        text = DELIVERY_MIGRATION.read_text(encoding="utf-8")
+        listed = lambda pattern: re.findall(r"'([a-z_]*)'", re.search(pattern, text, re.S).group(1))  # noqa: E731
+        self.states, self.reasons = listed(r"CHECK \(state IN \((.*?)\)"), listed(r"CHECK \(reason IN \((.*?)\)\)")
+        self.updatable = re.search(r"GRANT UPDATE \(([a-z_, ]+)\) ON event_deliveries TO tenancy_app", text).group(1).split(", ")
+
+    @staticmethod
+    def literals(text):
+        """The values of a comma-separated SQL list: quoted strings, numbers and now() expressions."""
+        return [v.strip("'") for v in re.findall(r"'[^']*'(?= *(?:,|$))|\d+|now\(\)(?: \+ interval '[^']*')?", text)]
+
+    def run(self, sql):
+        self.statements.append(sql)
+        if sql.startswith("SELECT id FROM event_deliveries WHERE id IN ("):
+            lookup = re.fullmatch(r"SELECT id FROM event_deliveries WHERE id IN \((.*)\) AND tenant_id = '([^']+)' AND subscription_id = '([^']+)';", sql)
+            assert lookup, "the lookup names the tenant and the subscription"
+            return [[d["id"]] for d in self.api.deliveries if d["id"] in self.literals(lookup.group(1))
+                    and (d["tenant_id"], d["subscription_id"]) == lookup.group(2, 3)]
+        self.writes.append(sql)
+        lines = [x.strip() for x in sql.split(";") if x.strip()]
+        assert (lines[0], lines[1], lines[-1]) == ("BEGIN", "SET LOCAL ROLE tenancy_app", "COMMIT"), "one transaction, as the application role"
+        tenant = re.fullmatch(r"SET LOCAL app\.tenant_id = '([^']+)'", lines[2]).group(1)
+        rows = {d["id"]: dict(d) for d in self.api.deliveries}
+        for statement in lines[3:-1]:
+            insert = re.fullmatch(r"INSERT INTO event_deliveries \(([a-z_, ]+)\) VALUES\n(.*)\nON CONFLICT \(id\) DO NOTHING", statement, re.S)
+            if insert:
+                columns = insert.group(1).split(", ")
+                assert not {"state", "attempts", "last_status", "reason", "settled_at"} & set(columns), "invalid event delivery: a delivery is born pending"
+                for values in re.findall(r"\(([^()]*)\)", insert.group(2)):
+                    row = dict(zip(columns, self.literals(values), strict=True))
+                    assert row["tenant_id"] == tenant, "row-level security"
+                    assert row["subscription_id"] in {x["id"] for x in self.api.subscriptions}, "event delivery subscription not in tenant"
+                    rows.setdefault(row["id"], dict(row, state="pending", attempts="0", last_status="0", reason="", settled_at=None))
+                continue
+            update = re.fullmatch(r"UPDATE event_deliveries SET (.*) WHERE id = '([^']+)' AND state = 'pending' AND attempts = 0", statement, re.S)
+            assert update, statement
+            change = dict(re.findall(r"([a-z_]+) = ('[^']*'|\d+|now\(\)(?: \+ interval '[^']*')?)", update.group(1)))
+            assert set(change) <= set(self.updatable), "permission denied for a column"
+            row = rows[update.group(2)]
+            if (row["state"], row["attempts"]) != ("pending", "0"):
+                continue
+            row.update({k: v.strip("'") for k, v in change.items()})
+            assert row["state"] in self.states and row["reason"] in self.reasons, "a check constraint"
+            assert (row["state"] == "pending") == (row["settled_at"] is None), "a settled delivery has its time"
+        assert len({(d["subscription_id"], d["outbox_id"]) for d in rows.values()}) == len(rows), "one first delivery per subscription and event"
+        self.api.deliveries[:] = rows.values()
+        return []
+
+
 def ledger_ids(seeder):
     return {k.split(".")[1] for k, _ in seeder._ledger_items("kill.") if k.endswith(".engage")}
 
@@ -797,6 +884,7 @@ class FlowApi:
         # worker-temporal's execution of an approved tool_classification ("executed", "failed", or "never"), the
         # classification every version reads (None: the story's class decides) and the versions approved so far.
         self.execute, self.classification, self.classified = "executed", None, set()
+        self.issuers, self.subscriptions, self.deliveries, self.connectors = {}, [], [], []
         self.story_tools = {t["name"]: t for t in seed.load_story()["tools"]}
 
     def tool_version(self, name, ordinal):
@@ -832,7 +920,7 @@ class FlowApi:
                 raise seed.ApiError(status, '{"code":"ERROR_CODE_V1_UNAVAILABLE"}', method, path)
         key = headers.get("Idempotency-Key")
         if method == "POST" and key and (path, key) in self.replays:
-            return 200, self.replays[(path, key)]
+            return 200, self.replays[(path, key)]   # the row as it is now: one deleted since comes back deleted
         status, out = self.route(who, method, path.split("?")[0], body, key)
         if method == "POST" and key:
             self.replays[(path, key)] = out
@@ -857,6 +945,10 @@ class FlowApi:
                 if c["maker_principal_id"] == who["principal"]:
                     raise seed.ApiError(403, "self_approval", method, path)
                 c["state"] = "approved" if tail[4] == "approve" else "rejected"
+                if c["kind"] == "trusted_issuer" and tail[4] == "approve" and self.execute != "never":
+                    c["execution_state"] = self.execute   # worker-temporal writes the registration
+                    if self.execute == "executed":
+                        self.issuers[c["payload"]["name"]] = c["payload"]
                 if c["kind"] == "tool_classification" and tail[4] == "approve" and self.execute != "never":
                     # worker-temporal's execute step; a failed one spends the request and leaves the version pending
                     c["execution_state"] = self.execute
@@ -894,6 +986,10 @@ class FlowApi:
         if tail[1:3] == ["v1", "tools"] and tail[4] == "versions":
             if method == "GET":
                 return 200, {"items": self.versions.get(tail[3], [])}
+            if "mcp_definition" in body:   # what the registry asks of a pinned version
+                assert not {"json_schema", "description"} & set(body), "the definition carries both"
+                assert self.tools[tail[3]].get("mcp_server_ref") in self.mcp, "a definition is pinned on a tool bound to a server"
+                assert {"name", "inputSchema"} <= set(body["mcp_definition"]) <= {"name", "title", "description", "inputSchema", "outputSchema", "annotations"}
             self.versions.setdefault(tail[3], []).append(body)
             return 201, dict(body, ordinal=1)
         if (method, path) == ("GET", "/v1/delegations"):
@@ -952,6 +1048,24 @@ class FlowApi:
             listing.update(state="approved", signature=body["signature"], signing_key_id=body["signing_key_id"], approved_at="2026-10-11T09:00:00Z",
                            approved_by=who["principal"])
             return 200, self.listing_view(listing)
+        if path.startswith(("/v1/event-subscriptions", "/v1/shadow/connector-configs")):
+            assert who["role"] == "admin", "entitlement.manage"
+        if (method, path) == ("GET", "/v1/event-subscriptions"):
+            return 200, {"items": [x for x in self.subscriptions if x["state"] == "active"]}
+        if (method, path) == ("POST", "/v1/event-subscriptions"):
+            assert set(body) == {"event_types", "endpoint", "secret_ref", "format"} and "/" not in body["secret_ref"], "a plain name"
+            out = dict(body, id=self._id(), state="active", secret_ref=f"tenants/{who['tenant']}/event-subscriptions/{body['secret_ref']}")
+            self.subscriptions.append(out)
+            return 201, out
+        if tail[1:3] == ["v1", "event-subscriptions"] and tail[4:] == ["deliveries"] and method == "GET":
+            return 200, {"items": sorted((d for d in self.deliveries if d["subscription_id"] == tail[3]), key=lambda d: d["id"])}
+        if (method, path) == ("GET", "/v1/shadow/connector-configs"):
+            return 200, {"items": [x for x in self.connectors if "deleted_at" not in x], "next_cursor": None}
+        if (method, path) == ("POST", "/v1/shadow/connector-configs"):
+            assert set(body) == {"kind", "name", "enabled", "config", "auth_ref"}
+            out = dict(body, id=self._id())
+            self.connectors.append(out)
+            return 201, out
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -1013,9 +1127,10 @@ class PersonaFlowTests(unittest.TestCase):
                 decisions[m.group(1)] = who
         pairs = {(c["kind"], c["maker_role"], decisions[c["id"]]["role"]) for c in api.changes.values() if c["state"] != "pending"}
         self.assertEqual(pairs, {("audit_admin", "admin", "change-approver"), ("policy_change", "operator", "change-approver"),
-                                 ("entitlement_prod", "admin", "change-approver"), ("tool_classification", "operator", "change-approver")})
+                                 ("entitlement_prod", "admin", "change-approver"), ("tool_classification", "operator", "change-approver"),
+                                 ("trusted_issuer", "admin", "change-approver")})
         pending = {(c["kind"], c["maker_role"]) for c in api.changes.values() if c["state"] == "pending"}
-        self.assertEqual(pending, {("policy_change", "operator"), ("kill_recovery", "operator")})
+        self.assertEqual(pending, {("policy_change", "operator"), ("kill_recovery", "operator"), ("tool_classification", "operator")})
         self.assertEqual({c["id"] for c in api.changes.values() if c["state"] == "pending"} & set(decisions), set(), "pending ones are never decided")
         # no break-glass grant and no data-plane kind is requested.
         self.assertFalse({"break_glass", "benchmark_change", "qualification_issue", "qualification_override"} & set(by_kind))
@@ -1052,12 +1167,13 @@ class PersonaFlowTests(unittest.TestCase):
     def classification_posts(self, api):
         return [c for c in api.calls if (c[1], c[2]) == ("POST", "/v1/change-requests") and c[3]["kind"] == "tool_classification"]
 
-    def test_tool_classification_clears_every_held_tool(self):
+    def test_tool_classification_clears_every_held_tool_but_the_pinned_one(self):
         api, ledger = FlowApi(), seed.MemoryLedger()
         s, _ = self.classification_flow(api, ledger)
         self.assertEqual(s.left_out, [])
         held = {t["name"]: (t["base_risk"], t["reversibility"]) for t in s.story["tools"] if (t["base_risk"], t["reversibility"]) != ("high", "irreversible")}
-        self.assertEqual(set(held), {"repo.read_file", "repo.post_review_comment", "kb.search", "billing.lookup", "payments.refund.execute", "coding.exec"})
+        self.assertEqual(set(held), {"repo.read_file", "repo.post_review_comment", "kb.search", "billing.lookup", "payments.refund.execute", "coding.exec",
+                                     "crm.contacts.search"})
         decided = {}
         for who, method, path, body, headers in api.calls:
             m = re.fullmatch(r"/v1/change-requests/([^/]+)/approve", path)
@@ -1066,7 +1182,14 @@ class PersonaFlowTests(unittest.TestCase):
         changes = [c for c in api.changes.values() if c["kind"] == "tool_classification"]
         got = {c["payload"]["tool_name"]: (c["payload"]["tool_version"], c["payload"]["base_risk"], c["payload"]["reversibility"]) for c in changes}
         self.assertEqual(got, {name: (1, risk, rev) for name, (risk, rev) in held.items()})
+        waiting = [c for c in changes if c["state"] == "pending"]
+        self.assertEqual([(c["payload"]["tool_name"], c["maker_principal_id"]) for c in waiting], [("crm.contacts.search", s.users["olivia"]["principal"])],
+                         "the pinned version's request is left for Morgan to decide live")
+        self.assertNotIn(waiting[0]["id"], decided)
+        self.assertNotIn(("crm.contacts.search", 1), api.classified)
         for c in changes:
+            if c is waiting[0]:
+                continue
             self.assertEqual((c["state"], c["execution_state"]), ("approved", "executed"), c["payload"]["tool_name"])
             self.assertEqual(decided[c["id"]]["principal"], s.users["morgan"]["principal"])
         self.assertFalse({"crm.export", "coding.shell"} & set(got))
@@ -1158,7 +1281,7 @@ class PersonaFlowTests(unittest.TestCase):
 
     def test_tools_have_one_version_each(self):
         api, s = self.twice("seed_tools")
-        self.assertEqual(sorted(api.tools), ["billing.lookup", "coding.exec", "coding.shell", "crm.export", "kb.search", "payments.refund.execute", "repo.post_review_comment", "repo.read_file"])
+        self.assertEqual(sorted(api.tools), ["billing.lookup", "coding.exec", "coding.shell", "crm.contacts.search", "crm.export", "kb.search", "payments.refund.execute", "repo.post_review_comment", "repo.read_file"])
         self.assertEqual({n: len(v) for n, v in api.versions.items()}, {n: 1 for n in api.tools})
         v = api.versions["repo.read_file"][0]
         self.assertEqual((v["base_risk"], v["reversibility"]), ("low", "reversible"))
@@ -1170,6 +1293,14 @@ class PersonaFlowTests(unittest.TestCase):
         self.assertEqual(api.mcp["crm.connector"]["declared_tools"], ["crm.export", "crm.contacts.search"])
         self.assertEqual(api.tools["crm.export"]["mcp_server_ref"], "crm.connector")
         self.assertNotIn("mcp_server_ref", api.tools["kb.search"])
+        # the second declared tool is pinned: its version carries the server's definition, and no schema or description of its own
+        self.assertEqual(api.tools["crm.contacts.search"]["mcp_server_ref"], "crm.connector")
+        [pinned] = api.versions["crm.contacts.search"]
+        self.assertEqual(sorted(pinned), ["base_risk", "environments", "mcp_definition", "reversibility"])
+        story_tool = next(x for x in s.story["tools"] if x["name"] == "crm.contacts.search")
+        self.assertEqual(pinned["mcp_definition"], {"name": "search_contacts", "title": "Search contacts", "description": story_tool["description"],
+                                                    "inputSchema": story_tool["json_schema"]})
+        self.assertEqual([n for n, v in api.versions.items() if "mcp_definition" in v[0]], ["crm.contacts.search"])
         # a risk preview per tool, ledgered once (the preview persists nothing)
         self.assertEqual(sorted({p["tool_name"] for p in api.previews}), sorted(api.tools))
         # the two local previews behind the gateway demo, ledgered under their own keys (not the staging ones)
@@ -1422,13 +1553,137 @@ class PersonaFlowTests(unittest.TestCase):
             seed.sign_listing_statement("{}", root=root, run=missing)
         self.assertIn("Go must be on PATH", str(refused.exception))
 
+    def test_the_event_subscription_is_created_once_by_avery(self):
+        api, s = self.twice("seed_event_subscriptions", sql=DeliverySql)
+        [post] = [c for c in api.calls if c[1] == "POST"]
+        self.assertEqual((post[0]["principal"], post[0]["role"], post[2]), (s.users["avery"]["principal"], "admin", "/v1/event-subscriptions"))
+        self.assertEqual((post[3]["endpoint"], post[3]["secret_ref"], post[3]["format"]), ("https://hooks.example.com/agent-guard", "demo-hook", "cloudevents"))
+        compose = (HERE.parents[3] / "deploy/local/docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS: hooks.example.com:443", compose, "or control-api refuses the create")
+        self.assertRegex(s.story["event_subscriptions"][0]["note"], r"^Demo only[.:]")
+
+    def test_the_deliveries_are_written_once_as_the_migration_admits_them(self):
+        api, s = self.twice("seed_event_subscriptions", sql=DeliverySql)
+        got = [(d["state"], d["attempts"], d["last_status"], d["reason"]) for d in sorted(api.deliveries, key=lambda d: d["id"])]
+        self.assertEqual(got, [("delivered", "1", "200", ""), ("pending", "1", "503", "receiver_unavailable"), ("dead", "1", "403", "receiver_rejected")])
+        self.assertEqual({d["tenant_id"] for d in api.deliveries}, {s.tenant_ids["acme"]})
+        self.assertTrue({d["event_type"] for d in api.deliveries} <= set(api.subscriptions[0]["event_types"]))
+        fallback = next(v for k, v in seed.FALLBACKS.items() if k.startswith("event_deliveries"))
+        self.assertTrue(fallback.startswith("DEMO ONLY."))
+
+    def test_a_delivery_already_there_is_never_written_again(self):
+        api = FlowApi()
+        sql = DeliverySql(api)
+        self.make(api, seed.MemoryLedger(), sql).seed_event_subscriptions()
+        dead = next(d for d in api.deliveries if d["state"] == "dead")
+        api.deliveries.remove(dead)   # a pass that stopped half way
+        before = copy.deepcopy(api.deliveries)
+        self.make(api, seed.MemoryLedger(), sql).seed_event_subscriptions()
+        self.assertEqual([d for d in api.deliveries if d["id"] != dead["id"]], before)
+        self.assertEqual(len(api.deliveries), 3)
+
+    def test_deliveries_the_api_does_not_return_leave_the_flow_out(self):
+        api = FlowApi()
+        sql = DeliverySql(api)
+        sql.run = lambda text: []   # the rows were not stored
+        s = self.make(api, sql=sql)
+        s.flow("event subscription and its delivery log", s.seed_event_subscriptions)
+        self.assertEqual(s.left_out, ["event subscription and its delivery log"])
+        # A later pass finds the rows stored, but the API still does not return them: left out again, never "skip".
+        sql.run = lambda text: [[d["id"]] for d in s.story["event_subscriptions"][0]["deliveries"]]
+        again = self.make(api, sql=sql)
+        again.flow("event subscription and its delivery log", again.seed_event_subscriptions)
+        self.assertEqual(again.left_out, ["event subscription and its delivery log"], "the second pass trusted the stored rows")
+
+    def left_out_after_a_deletion(self, name, step, delete):
+        """A pass, a person's deletion, then two more passes: control-api answers the create's key with the deleted row."""
+        api, ledger = FlowApi(), seed.MemoryLedger()
+        sql = DeliverySql(api)
+        first = self.make(api, ledger, sql)
+        first.flow(name, getattr(first, step))
+        self.assertEqual(first.left_out, [])
+        delete(api)
+        for _ in range(2):
+            s, logs = self.make(api, ledger, sql), []
+            s.log = logs.append
+            s.flow(name, getattr(s, step))
+            self.assertEqual(s.left_out, [name], "a deleted row was reported as seeded")
+            self.assertIn("was deleted by a person: up.sh --clean --yes seeds it again", "\n".join(logs))
+        return api
+
+    def test_a_deleted_event_subscription_leaves_the_flow_out(self):
+        api = self.left_out_after_a_deletion("event subscription and its delivery log", "seed_event_subscriptions",
+                                             lambda api: api.subscriptions[0].update(state="deleted"))
+        self.assertEqual((len(api.subscriptions), len(api.deliveries)), (1, 3))
+
+    def test_a_deleted_registry_connector_leaves_the_flow_out(self):
+        api = self.left_out_after_a_deletion("agent registry connector", "seed_connectors",
+                                             lambda api: api.connectors[0].update(enabled=False, deleted_at="2026-10-11T09:00:00Z"))
+        self.assertEqual(len(api.connectors), 1)
+
+    def test_the_registry_connector_is_recorded_once_and_not_synced(self):
+        api, s = self.twice("seed_connectors")
+        [post] = [c for c in api.calls if c[1] == "POST"]
+        self.assertEqual(post[0]["tenant"], s.tenant_ids["acme"], "the connector is Acme's")
+        self.assertEqual((post[0]["principal"], post[2]), (s.users["avery"]["principal"], "/v1/shadow/connector-configs"))
+        self.assertEqual((post[3]["kind"], post[3]["enabled"], post[3]["config"]),
+                         ("aws_agent_registry", True, {"region": "us-east-1", "endpoint": "https://agent-registry-control.us-east-1.api.aws"}))
+        compose = (HERE.parents[3] / "deploy/local/docker-compose.yml").read_text(encoding="utf-8")
+        self.assertRegex(compose, r"CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: \S*agent-registry-control\.us-east-1\.api\.aws:443")
+
+    def issuer_pass(self, api, ledger=None, **kwargs):
+        s = self.make(api, ledger, sleep=lambda _: None, **kwargs)
+        logs = []
+        s.log = logs.append
+        s.story["change_requests"] = [c for c in s.story["change_requests"] if c["kind"] == "trusted_issuer"]
+        s.flow("maker-checker change requests", s.seed_change_requests)
+        return s, "\n".join(str(x) for x in logs)
+
+    def test_the_trusted_issuer_is_filed_by_avery_approved_by_morgan_and_executed_once(self):
+        api, ledger = FlowApi(), seed.MemoryLedger()
+        s, _ = self.issuer_pass(api, ledger)
+        writes = [(c[0]["principal"], c[2].split("/")[-1]) for c in api.calls if c[1] == "POST"]
+        self.assertEqual(writes, [(s.users["avery"]["principal"], "change-requests"), (s.users["morgan"]["principal"], "approve")])
+        self.assertEqual(api.issuers, {"github-ci": {
+            "action": "put", "name": "github-ci", "issuer": "https://token.actions.githubusercontent.com", "audience": "tool-gw:" + s.tenant_ids["acme"],
+            "jwks_uri": "https://token.actions.githubusercontent.com/.well-known/jwks", "agent_claim": "sub", "max_lifetime_seconds": 900,
+            "subjects": {"repo:acme-research/code-review-bot:ref:refs/heads/main": s.ids["agent.code_review_bot"]}}})
+        again, _ = self.issuer_pass(api, ledger)
+        self.assertEqual(len([c for c in api.calls if c[1] == "POST"]), len(writes), "the second pass wrote something")
+        self.assertEqual((again.left_out, again.stats["created"]), ([], 0))
+
+    def test_a_trusted_issuer_the_worker_did_not_record_leaves_the_flow_out(self):
+        for execute, words in (("never", "did not finish within 4 s"), ("failed", "docs/operator/trusted-issuers.md")):
+            with self.subTest(execute=execute):
+                api, ledger = FlowApi(), seed.MemoryLedger()
+                api.execute = execute
+                s, log = self.issuer_pass(api, ledger, policy_wait=4)
+                self.assertEqual(s.left_out, ["maker-checker change requests"])
+                self.assertIn(words, log)
+                # A later pass finds the request approved, but still not recorded: left out again, never "skip".
+                again, log = self.issuer_pass(api, ledger, policy_wait=4)
+                self.assertEqual(again.left_out, ["maker-checker change requests"], "the second pass trusted the approval")
+                self.assertIn(words, log)
+
+    def test_a_trusted_issuer_filed_again_after_a_failure_completes_the_flow(self):
+        api, ledger = FlowApi(), seed.MemoryLedger()
+        api.execute = "failed"
+        s, _ = self.issuer_pass(api, ledger)
+        self.assertEqual(s.left_out, ["maker-checker change requests"])
+        api.execute = "executed"   # what the log asks for: a person files the same request again and another approves it
+        [failed] = api.changes.values()
+        new = api.request(s.who("avery"), "POST", "/v1/change-requests", {"kind": "trusted_issuer", "payload": failed["payload"]}, headers={"Idempotency-Key": "by-hand"})[1]
+        api.request(s.who("morgan"), "POST", f"/v1/change-requests/{new['id']}/approve", headers={"Idempotency-Key": "by-hand.approve"})
+        again, _ = self.issuer_pass(api, ledger)
+        self.assertEqual((again.left_out, again.stats["created"]), ([], 0), "the failed request was read again")
+
     def test_a_refused_flow_is_left_out_and_the_rest_continue(self):
         api = FlowApi(refuse={"/v1/kill": 503})
         s = self.make(api)
         s.flow("kill switch history", s.seed_kills)
         s.flow("tools", s.seed_tools)
         self.assertEqual(s.left_out, ["kill switch history"])
-        self.assertEqual(len(api.tools), 8)
+        self.assertEqual(len(api.tools), 9)
 
     def test_other_errors_still_raise_in_a_step(self):
         s = self.make(FlowApi(refuse={"/v1/tools": 500}))
@@ -1446,7 +1701,7 @@ class PersonaFlowTests(unittest.TestCase):
         s.apply()
         self.assertEqual(names, ["kill switch (past and engaged)", "agent runs", "approvals (filed for the runs just started)", "tools and MCP servers",
                                  "risk context", "maker-checker change requests", "policy studio: the first signed policy version", "delegations",
-                                 "A2A peer calls", "marketplace"])
+                                 "A2A peer calls", "marketplace", "event subscription and its delivery log", "agent registry connector"])
 
 
 REPO = HERE.parents[3]
@@ -2135,8 +2390,12 @@ class GovernanceFlowTests(unittest.TestCase):
         self.assertLessEqual(len(re.findall(r"^ '[a-z_]+', ", blocks[0], re.M)) * 2, 100)
         for key in ("agent_runs_succeeded", "approvals_approved", "change_requests_by_kind", "change_requests_by_execution", "delegations_revoked",
                     "a2a_peer_calls_revoked", "hybrid_dataplanes_retired", "mcp_servers", "risk_proposals_by_state", "policy_versions",
-                    "policy_drafts_by_state", "principals", "audit_events"):
+                    "policy_drafts_by_state", "principals", "audit_events", "event_subscriptions", "event_deliveries_by_state", "shadow_connectors",
+                    "trusted_issuers", "tool_versions_pinned"):
             self.assertIn(f"'{key}'", seed.COUNT_SQL)
+        for key in ("tool_versions_pinned", "trusted_issuers", "event_subscriptions", "event_deliveries_by_state", "shadow_connectors"):
+            [count] = re.findall(rf"^ '{key}', (.*)$", seed.COUNT_SQL, re.M)
+            self.assertIn("tenant_id = t.id", count, f"{key} counts every tenant's rows")
         # every table it reads is created by a shared or governance migration; none of the data plane's.
         tables = set(re.findall(r"\bFROM ([a-z_]+) ", seed.COUNT_SQL))
         migrations = "".join(p.read_text(encoding="utf-8") for p in sorted((REPO / "migrations").glob("*.up.sql")))
@@ -2283,10 +2542,10 @@ class StoryGovernanceTests(unittest.TestCase):
         # Code Review Bot's trust score is proposed twice, in this order (the later approval is the value in force)
         self.assertEqual([(r["key"], r["value"]) for r in rc if r["kind"] == "trust" and r["agent"] == "code_review_bot"],
                          [("trust_code_review_bot", 72), ("trust_code_review_bot_raised", 86)])
-        # every tool but the one whose proposal is left pending has an approved blast radius, so a look-up shows a value
+        # every classified tool but the one whose proposal is left pending has an approved blast radius, so a look-up shows a value
         approved = {r["tool"] for r in rc if r["kind"] == "blast" and r["state"] == "approved"}
         pending = {r["tool"] for r in rc if r["kind"] == "blast" and r["state"] == "pending"}
-        self.assertEqual(approved | pending, {t["name"] for t in self.story["tools"]})
+        self.assertEqual(approved | pending, {t["name"] for t in self.story["tools"]} - {"crm.contacts.search"})
         self.assertEqual((pending, approved & pending), ({"crm.export"}, set()))
         self.assertEqual({r["kind"] for r in rc}, {"trust", "blast"})
         for r in rc:
@@ -2433,9 +2692,10 @@ class StoryD5Tests(unittest.TestCase):
         self.story = seed.load_story()
 
     def test_every_change_request_pair_is_in_the_sod_matrix(self):
-        # internal/modules/governance/sod/matrix.go: makers and checkers per kind, for the five kinds the demo seeds.
+        # internal/modules/governance/sod/matrix.go: makers and checkers per kind, for the six kinds the demo seeds.
         matrix = {"policy_change": ({"admin", "operator"}, {"change-approver"}), "entitlement_prod": ({"admin"}, {"change-approver"}),
                   "kill_recovery": ({"operator"}, {"change-approver"}), "audit_admin": ({"admin"}, {"change-approver"}),
+                  "trusted_issuer": ({"admin"}, {"change-approver"}),
                   "tool_classification": ({"admin", "operator"}, {"change-approver"})}  # rbac.matrix.v2
         users = {u["key"]: u["role"] for u in self.story["users"]}
         states, kinds = set(), set()
@@ -2451,8 +2711,8 @@ class StoryD5Tests(unittest.TestCase):
         self.assertEqual(set(seed.CHANGE_KINDS), set(matrix))
         bad = copy.deepcopy(self.story)
         bad["change_requests"].append({"key": "bg", "maker": "olivia", "checker": "jordan", "state": "pending", "kind": "break_glass", "payload": {}})
-        self.assertIn("change request kinds ['audit_admin', 'break_glass', 'entitlement_prod', 'kill_recovery', 'policy_change', 'tool_classification'] != "
-                      "['audit_admin', 'entitlement_prod', 'kill_recovery', 'policy_change', 'tool_classification']", seed.validate_story(bad))
+        self.assertIn("change request kinds ['audit_admin', 'break_glass', 'entitlement_prod', 'kill_recovery', 'policy_change', 'tool_classification', 'trusted_issuer'] != "
+                      "['audit_admin', 'entitlement_prod', 'kill_recovery', 'policy_change', 'tool_classification', 'trusted_issuer']", seed.validate_story(bad))
 
     def test_a_change_request_checked_by_the_auditor_is_refused(self):
         # only the change approver decides a change request; the auditor's decision is 403 conflicting_roles.
@@ -2473,7 +2733,8 @@ class StoryD5Tests(unittest.TestCase):
 
     def test_delegated_capabilities_are_the_registered_tools(self):
         tools = {t["name"] for t in self.story["tools"]}
-        self.assertEqual(len(tools), 8)
+        self.assertEqual(len(tools), 9)
+        self.assertNotIn("crm.contacts.search", {c for d in self.story["delegations"] for c in d["capabilities"]}, "still held for its classification")
         for d in self.story["delegations"]:
             self.assertTrue(set(d["capabilities"]) <= tools)
             # rbac.matrix.v2: the grantor is the caller and must hold delegation.grant (admin or operator);
@@ -2528,8 +2789,26 @@ class StoryD5Tests(unittest.TestCase):
         self.assertIn("is not revoked by the seed", problems(revoke=True))
         self.assertIn("must say DEMO ONLY", problems(note="a grant from a pilot"))
 
+    def test_event_subscriptions_and_connectors_are_validated(self):
+        def problems(edit):
+            bad = copy.deepcopy(self.story)
+            edit(bad)
+            return "\n".join(seed.validate_story(bad))
+        sub = lambda b: b["event_subscriptions"][0]  # noqa: E731
+        for edit, words in (
+                (lambda b: sub(b).update(actor="olivia"), "an admin of the story creates it"),
+                (lambda b: b["connectors"][0].update(actor="olivia"), "an admin of the story creates it"),
+                (lambda b: sub(b).update(note="three deliveries"), "must say Demo only in its note"),
+                (lambda b: sub(b)["deliveries"].reverse(), "delivery ids must rise in story order"),
+                (lambda b: sub(b)["deliveries"][0].update(event_type="agp.kill.none"), "is not one of the subscription's event types"),
+                (lambda b: sub(b)["deliveries"][2].update(reason=""), "a state, status and reason the publisher never records"),
+                (lambda b: sub(b)["deliveries"][0].update(last_status=500), "a state, status and reason the publisher never records"),
+                (lambda b: next(t for t in b["tools"] if "mcp_definition" in t).pop("mcp_server_ref"), "a pinned definition needs mcp_server_ref")):
+            with self.subTest(words=words):
+                self.assertIn(words, problems(edit))
+
     def test_story_version_moves_so_a_seeded_stack_reseeds(self):
-        self.assertEqual(self.story["version"], "demo-seed.v10")
+        self.assertEqual(self.story["version"], "demo-seed.v11")
 
 
 # what the data plane served, which left agent-guard. The seed calls none of these routes, and the presenter's
@@ -2593,18 +2872,20 @@ class FullSql(FakePsql):
 
     def __init__(self, api):
         super().__init__()
-        self.grant = GrantSql(api)
+        self.grant, self.deliveries = GrantSql(api), DeliverySql(api)
 
     def run(self, sql):
         if sql.startswith("INSERT INTO delegations"):
             self.queries.append(sql)
             return self.grant.run(sql)
+        if "event_deliveries" in sql:
+            return self.deliveries.run(sql)
         return super().run(sql)
 
 
 class GovernanceStoryGuardTests(unittest.TestCase):
     """the demo is the governance story. A whole pass over fakes of every route it calls makes no data-plane request,
-    starts no break-glass run and files no change request outside the five kinds."""
+    starts no break-glass run and files no change request outside the six kinds."""
 
     def whole_pass(self):
         api = FullApi()
@@ -2619,12 +2900,13 @@ class GovernanceStoryGuardTests(unittest.TestCase):
         self.assertEqual(s.left_out, [], "every flow of the governance story ran")
         paths = [c[2].split("?")[0] for c in api.calls]
         for prefix in ("/api/v1/tenants", "/v1/agents", "/v1/hybrid/dataplanes", "/v1/kill", "/v1/approvals", "/v1/tools", "/v1/mcp-servers",
-                       "/v1/risk/", "/v1/change-requests", "/v1/policy/", "/v1/delegations", "/v1/a2a/peer-calls", "/v1/marketplace/listings"):
+                       "/v1/risk/", "/v1/change-requests", "/v1/policy/", "/v1/delegations", "/v1/a2a/peer-calls", "/v1/marketplace/listings",
+                       "/v1/event-subscriptions", "/v1/shadow/connector-configs"):
             self.assertTrue(any(p.startswith(prefix) for p in paths), f"the pass reached {prefix}")
         self.assertEqual([p for p in paths if p.startswith(DATA_PLANE_ROUTES)], [], "no data-plane route")
         self.assertEqual([p for p in paths if p.endswith("/runs/break-glass")], [], "no break-glass run")
         kinds = [c[3]["kind"] for c in api.calls if (c[1], c[2]) == ("POST", "/v1/change-requests")]
-        self.assertEqual(set(kinds), {"policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification"})
+        self.assertEqual(set(kinds), {"policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "trusted_issuer"})
         self.assertEqual(len(api.policy_versions), 1, "the Policy Studio published its version")
         self.assertEqual(len([c for c in api.calls if (c[1], c[2]) == ("POST", "/v1/approvals")]), len(s.story["approvals"]))
 
@@ -2764,7 +3046,28 @@ class UpShTests(unittest.TestCase):
         self.assertIn('docker restart "$(project)-oidc-mock-1"', branch.group(1))
         outside = body[:branch.start()] + body[branch.end():]
         self.assertNotIn('docker restart "', outside, "outside the branch a restart is only named in a message")
-        self.assertEqual(text.count('docker restart "'), 1, "nothing else in up.sh restarts a container")
+        self.assertEqual(text.count('docker restart "'), 2, "nothing else in up.sh restarts a container")
+
+    def test_northwind_created_after_boot_restarts_control_api(self):
+        # Control-api seeds role-map.json only into tenants that exist at boot, and Northwind is
+        # created through the API after it; so the written branch also restarts control-api and waits for its
+        # readiness, and a failed restart is a warning naming the command.
+        text = UP.read_text(encoding="utf-8")
+        body = text[text.index("northwind_login() {"):text.index("\n# The demo LangGraph agent (service demo-agent")]
+        branch = re.search(r'\n  if \[\[ \$line == written\* \]\]; then\n(.*?)\n  fi\n', body, re.S)
+        self.assertIsNotNone(branch)
+        restart = '    if docker restart "$(project)-control-api-1" >/dev/null; then\n      wait_urls control-api http://127.0.0.1:18080/readyz\n    else\n'
+        self.assertIn(restart, branch.group(1))
+        self.assertIn("printf 'demo: warning: control-api was not restarted; Noah has a role in Northwind after: docker restart %s-control-api-1", branch.group(1))
+        self.assertLess(branch.group(1).index("oidc-mock-1"), branch.group(1).index("control-api-1"))
+        self.assertEqual(text.count('docker restart "$(project)-control-api-1"'), 1)
+        # A control-api that does not come back fails the start (wait_urls exits 1 with its logs), so the comment
+        # does not promise otherwise; and an interrupted first start stays recoverable: the summary always names the
+        # restart.
+        self.assertIn("a control-api that does not answer /readyz after the restart fails the start, with its logs", text)
+        self.assertNotIn("A page or restart problem never fails the start", text)
+        status = text[text.index("print_status() {"):text.index("\nrun_ui() {")]
+        self.assertIn("printf '\\nNoah has no role in Northwind? docker restart %s-control-api-1\\n' \"$(project)\"", status)
 
     def test_flag_errors(self):
         cases = {("--clean",): (1, "--clean --yes"), ("--seed", "--no-seed"): (1, "exclude each other"),

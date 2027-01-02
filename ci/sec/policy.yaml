@@ -4,7 +4,7 @@ schema_version: 1
 # scripts/sec/test_run_appsec.py fails if the two disagree. gosec, govulncheck and
 # gitleaks were pinned by a reviewed change on 2026-10-01.
 trivy: "0.74.0"
-pnpm: "12.4.2"
+pnpm: "12.29.0"
 gosec: "2.29.0"
 govulncheck: "1.8.0"
 gitleaks: "8.30.1"

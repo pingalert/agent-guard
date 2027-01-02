@@ -1,5 +1,5 @@
 {
-  "comment": "Role-pair matrix. maker and checker are always different principals; the checker of every kind is change-approver and an auditor never checks; auditor, security-lead and change-approver are never makers; security-lead checks only break_glass beyond the renewal cap. tool_classification is made by admin or operator (the agent-owner does not hold tool.classify) and checked by change-approver only. trusted_issuer is made by admin only and checked by change-approver only. tool_attributes is made by admin or operator (tool.classify) and checked by change-approver only, never by the version's author. sod_matrix is made by admin only (entitlement.manage) and checked by change-approver only; this matrix is the platform floor every tenant matrix may only narrow. matrix.go, maker_checker.rego and this file must agree (TestRolePairMatrixFixture, TestMatrixRegoParity).",
+  "comment": "Role-pair matrix. maker and checker are always different principals; the checker of every kind is change-approver and an auditor never checks; auditor, security-lead and change-approver are never makers; security-lead checks only break_glass beyond the renewal cap. tool_classification is made by admin or operator (the agent-owner does not hold tool.classify) and checked by change-approver only. trusted_issuer is made by admin only and checked by change-approver only. tool_attributes is made by admin or operator (tool.classify) and checked by change-approver only, never by the version's author. sod_matrix is made by admin only (entitlement.manage) and checked by change-approver only; this matrix is the platform floor every tenant matrix may only narrow. role_mapping is made by admin only (entitlement.manage) and checked by change-approver only. matrix.go, maker_checker.rego and this file must agree (TestRolePairMatrixFixture, TestMatrixRegoParity).",
   "roles": ["admin", "operator", "reviewer", "adjudicator", "agent-owner", "auditor", "security-lead", "change-approver"],
   "kinds": {
     "policy_change": {"makers": ["admin", "operator"], "checkers": ["change-approver"], "beyond_cap_checkers": []},
@@ -10,7 +10,8 @@
     "tool_classification": {"makers": ["admin", "operator"], "checkers": ["change-approver"], "beyond_cap_checkers": []},
     "trusted_issuer": {"makers": ["admin"], "checkers": ["change-approver"], "beyond_cap_checkers": []},
     "tool_attributes": {"makers": ["admin", "operator"], "checkers": ["change-approver"], "beyond_cap_checkers": []},
-    "sod_matrix": {"makers": ["admin"], "checkers": ["change-approver"], "beyond_cap_checkers": []}
+    "sod_matrix": {"makers": ["admin"], "checkers": ["change-approver"], "beyond_cap_checkers": []},
+    "role_mapping": {"makers": ["admin"], "checkers": ["change-approver"], "beyond_cap_checkers": []}
   },
   "cases": [
     {"name": "policy_change_independent", "kind": "policy_change", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "operator"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "allow", "reason": ""},
@@ -50,6 +51,10 @@
     {"name": "sod_matrix_independent", "kind": "sod_matrix", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "allow", "reason": ""},
     {"name": "sod_matrix_self_approval", "kind": "sod_matrix", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "change-approver"}, "beyond_cap": false, "want": "deny", "reason": "self_approval"},
     {"name": "auditor_never_checks_sod_matrix", "kind": "sod_matrix", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a005", "role": "auditor"}, "beyond_cap": false, "want": "deny", "reason": "conflicting_roles"},
-    {"name": "operator_cannot_make_sod_matrix", "kind": "sod_matrix", "maker": {"id": "01900000-0000-7000-8000-00000000a003", "role": "operator"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "deny", "reason": "conflicting_roles"}
+    {"name": "operator_cannot_make_sod_matrix", "kind": "sod_matrix", "maker": {"id": "01900000-0000-7000-8000-00000000a003", "role": "operator"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "deny", "reason": "conflicting_roles"},
+    {"name": "role_mapping_independent", "kind": "role_mapping", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "allow", "reason": ""},
+    {"name": "role_mapping_self_approval", "kind": "role_mapping", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "change-approver"}, "beyond_cap": false, "want": "deny", "reason": "self_approval"},
+    {"name": "auditor_never_checks_role_mapping", "kind": "role_mapping", "maker": {"id": "01900000-0000-7000-8000-00000000a001", "role": "admin"}, "checker": {"id": "01900000-0000-7000-8000-00000000a005", "role": "auditor"}, "beyond_cap": false, "want": "deny", "reason": "conflicting_roles"},
+    {"name": "operator_cannot_make_role_mapping", "kind": "role_mapping", "maker": {"id": "01900000-0000-7000-8000-00000000a003", "role": "operator"}, "checker": {"id": "01900000-0000-7000-8000-00000000a002", "role": "change-approver"}, "beyond_cap": false, "want": "deny", "reason": "conflicting_roles"}
   ]
 }

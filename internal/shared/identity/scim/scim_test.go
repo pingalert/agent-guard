@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,15 +47,27 @@ func (s *spyLog) joined() string {
 }
 
 type spyMetrics struct {
-	mu    sync.Mutex
-	lines []string
+	mu      sync.Mutex
+	lines   []string
+	revoked []int
+}
+
+// counts is every observation with its number of ended sessions.
+func (s *spyMetrics) counts() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for i, line := range s.lines {
+		out = append(out, fmt.Sprint(line, " ", s.revoked[i]))
+	}
+	return strings.Join(out, "\n")
 }
 
 func (s *spyMetrics) Observe(kind, result string, revoked int) {
 	s.mu.Lock()
 	s.lines = append(s.lines, kind+" "+result)
+	s.revoked = append(s.revoked, revoked)
 	s.mu.Unlock()
-	_ = revoked
 }
 
 func (s *spyMetrics) joined() string {
@@ -62,43 +76,84 @@ func (s *spyMetrics) joined() string {
 	return strings.Join(s.lines, "\n")
 }
 
+// fakeRevoker is a session store that is a list.
 type fakeRevoker struct {
-	mu   sync.Mutex
-	fail bool
-	live map[string]int
+	mu     sync.Mutex
+	fail   bool
+	live   []scim.LiveSession
+	signed int
 }
 
-func (f *fakeRevoker) Revoke(_ context.Context, tenantID, principalID string) (int, error) {
+func (f *fakeRevoker) Find(_ context.Context, tenantID string, match func(scim.LiveSession) bool) ([]scim.LiveSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return nil, errors.New("session store unavailable")
+	}
+	var found []scim.LiveSession
+	for _, s := range f.live {
+		if s.TenantID == tenantID && match(s) {
+			found = append(found, s)
+		}
+	}
+	return found, nil
+}
+
+func (f *fakeRevoker) End(_ context.Context, tenantID string, sessions []scim.LiveSession) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {
 		return 0, errors.New("session store unavailable")
 	}
-	key := tenantID + "/" + principalID
-	n := f.live[key]
-	delete(f.live, key)
-	return n, nil
+	before := len(f.live)
+	f.live = slices.DeleteFunc(f.live, func(s scim.LiveSession) bool { return s.TenantID == tenantID && slices.Contains(sessions, s) })
+	return before - len(f.live), nil
 }
 
-func (f *fakeRevoker) plant(tenantID, principalID string, n int) {
+// signIn adds a session that holds subject and userName, kept under the principal id.
+func (f *fakeRevoker) signIn(tenantID, principalID, subject, userName string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.live == nil {
-		f.live = map[string]int{}
+	f.signed++
+	f.live = append(f.live, scim.LiveSession{ID: fmt.Sprint("session-", f.signed), TenantID: tenantID, PrincipalID: principalID, Subject: subject, UserName: userName})
+}
+
+// plant adds n sessions that hold no more than the principal id.
+func (f *fakeRevoker) plant(tenantID, principalID string, n int) {
+	for range n {
+		f.signIn(tenantID, principalID, "", "")
 	}
-	f.live[tenantID+"/"+principalID] = n
 }
 
 func (f *fakeRevoker) count(tenantID, principalID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.live[tenantID+"/"+principalID]
+	n := 0
+	for _, s := range f.live {
+		if s.TenantID == tenantID && s.PrincipalID == principalID {
+			n++
+		}
+	}
+	return n
 }
 
 type auditLog struct {
-	mu   sync.Mutex
-	recs []scim.AuditRecord
-	fail bool
+	blind bool // which logins are covered cannot be read
+	mu    sync.Mutex
+	recs  []scim.AuditRecord
+	// ended is what RecordSessionsEnded was told: tenant, principal and count.
+	ended []string
+	fail  bool
+}
+
+func (a *auditLog) RecordSessionsEnded(_ context.Context, tenantID, principalID string, sessions int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fail {
+		return errors.New("audit sink unavailable")
+	}
+	a.ended = append(a.ended, fmt.Sprint(tenantID, " ", principalID, " ", sessions))
+	return nil
 }
 
 func (a *auditLog) setFail(v bool) {
@@ -116,6 +171,24 @@ func (a *auditLog) Record(_ context.Context, rec scim.AuditRecord) error {
 	a.recs = append(a.recs, rec)
 	a.mu.Unlock()
 	return nil
+}
+
+// Uncovered compares logins with those of the principal's records, which are one deactivation's in every test here.
+func (a *auditLog) Uncovered(_ context.Context, tenantID, principalID string, logins []string) ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.blind {
+		return nil, errors.New("audit sink unavailable")
+	}
+	var left []string
+	for _, login := range logins {
+		if !slices.ContainsFunc(a.recs, func(rec scim.AuditRecord) bool {
+			return rec.TenantID == tenantID && rec.PrincipalID == principalID && slices.Contains(rec.Logins.Theirs, login)
+		}) {
+			left = append(left, login)
+		}
+	}
+	return left, nil
 }
 
 func (a *auditLog) has(action string) bool {
@@ -161,7 +234,7 @@ type harness struct {
 func newHarness(t *testing.T, enabled bool) *harness {
 	t.Helper()
 	store := scim.NewMemoryStore()
-	revoker := &fakeRevoker{live: map[string]int{}}
+	revoker := &fakeRevoker{}
 	audit := &auditLog{}
 	logs := &spyLog{}
 	metrics := &spyMetrics{}
@@ -419,8 +492,8 @@ func TestDeleteDisablesPrincipal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !left.Active {
-		t.Fatal("revoke failure disabled the principal")
+	if left.Active || left.Audited {
+		t.Fatalf("after a revoke failure the entry is %+v, want it inactive and not audited", left)
 	}
 	if h.revoker.count(tenantA, liveID) != 1 {
 		t.Fatalf("revoke failure changed planted sessions: %d", h.revoker.count(tenantA, liveID))

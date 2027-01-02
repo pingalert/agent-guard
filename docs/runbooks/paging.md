@@ -85,3 +85,9 @@ The same `P0GoldenSignalBreach` alert also carries `service: control-api` and tw
 2. `signal: kill_containment_failed` (`control_api_kill_containment_total{result="failed"}` grew for 10 minutes): passes run but a step keeps failing. Read the `kind` label and the `stage` attribute of `control-api.kill_contain_failed`: `kills` (a tenant's kills unreadable), `approval` (a request that cannot be settled stays open and is retried each pass), `run` (a run end failed), `record` (a `kill.contain` audit row was not written; the settlements' own events still record what was done).
 
 Do not engage or clear a kill from this section; use [kill-recovery.md](kill-recovery.md) for that.
+
+## SCIM deprovision signal (control-api)
+
+The same `P0GoldenSignalBreach` alert also carries `service: control-api` and one `signal` value for people whom the identity provider deactivates ([SCIM provisioning](scim-provisioning.md), "Which logins a deactivation covers").
+
+1. `signal: scim_deprovision_logins_unclear` (`control_api_scim_deprovision_logins_total{result="unclear"}` grew in the last hour): a deactivated user had sign-ins that nothing proves to be theirs. The control plane ends nothing on a guess, so the delegations, open approvals and agents under them are still in force, and a session can be live. List them and decide with [SCIM provisioning](scim-provisioning.md), section 7. The alert does not say which tenant it is: run the query of section 7 for every tenant that uses SCIM. While it fires, further cases send no new one, and it ends by itself after an hour whether or not somebody decided; the list of section 7 does not.

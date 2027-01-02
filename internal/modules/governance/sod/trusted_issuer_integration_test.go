@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	tiTenantV = "01900000-0000-7000-8000-0000000071a3"
 	tiTenantW = "01900000-0000-7000-8000-0000000071a4"
 	tiTenantX = "01900000-0000-7000-8000-0000000071a5"
+	tiTenantY = "01900000-0000-7000-8000-0000000071a6"
 	tiSubject = "repo:acme/app:ref:refs/heads/main"
 )
 
@@ -295,4 +297,98 @@ func TestTrustedIssuerExecuteInapplicable(t *testing.T) {
 	if n := tiRows(t, fx, tiTenantV); n != MaxTrustedIssuers {
 		t.Fatalf("tenant V holds %d registrations, want %d", n, MaxTrustedIssuers)
 	}
+}
+
+// TestTrustedIssuerBaseRevision: a change that names the revision it was written against is filed and approved only
+// while that is the current one, and one overtaken after its approval is recorded failed with its cause logged and changes nothing.
+func TestTrustedIssuerBaseRevision(t *testing.T) {
+	fx := mustFixture(t)
+	h, logs := newLoggedHarness(t, fx)
+	tenant := tiTenantY
+	subjects := map[string]any{tiSubject: seedTIAgent(t, fx, tenant)}
+	put := func(audience string, base any) map[string]any {
+		p := tiPayload("ci", "https://github.com/"+audience, subjects)
+		if base != nil {
+			p["base_revision"] = base
+		}
+		return p
+	}
+	remove := func(base int) map[string]any {
+		return map[string]any{"action": "remove", "name": "ci", "base_revision": base}
+	}
+	requireRow := func(what string, revision int, audience string) {
+		t.Helper()
+		if got, aud, found := tiRow(t, fx, tenant, "ci"); !found || got != revision || aud != "https://github.com/"+audience {
+			t.Fatalf("%s: registration = %d %q %t, want revision %d of %s", what, got, aud, found, revision, audience)
+		}
+	}
+	requireFailed := func(what, id, cause string) {
+		t.Helper()
+		before := len(logs.entries(t, "sod.trusted_issuer_apply_refused"))
+		if outcome := h.executeTI(t, tenant, id); outcome != ExecFailed || executionState(t, fx, id) != ExecFailed {
+			t.Fatalf("%s: execute = %s, want failed", what, outcome)
+		}
+		lines := logs.entries(t, "sod.trusted_issuer_apply_refused")[before:]
+		if len(lines) != 1 || len(lines[0]) != 4 || lines[0]["level"] != "WARN" || lines[0]["cause"] != cause {
+			t.Fatalf("%s: refused lines %v, want one WARN with cause %s only", what, lines, cause)
+		}
+	}
+
+	// Two changes for a new name are approved; the second finds the name taken.
+	first, second := h.approveTI(t, tenant, put("y1", 0)), h.approveTI(t, tenant, put("y-late", 0))
+	if outcome := h.executeTI(t, tenant, first); outcome != ExecExecuted {
+		t.Fatalf("a new name at base 0 = %s, want executed", outcome)
+	}
+	requireFailed("a new name taken since", second, "duplicate")
+	requireRow("after base 0", 1, "y1")
+
+	// Filing: only the current revision; 0 for a registered name and a base that never was are refused.
+	for what, payload := range map[string]map[string]any{"put at 0": put("y2", 0), "put at 2": put("y2", 2), "remove at 0": remove(0), "remove at 2": remove(2)} {
+		code, out := h.fileTI(t, tenant, "admin", admin1, payload)
+		requireNotApplicable(t, what, code, out)
+	}
+	for _, bad := range []any{-1, 1.5} {
+		if code, out := h.fileTI(t, tenant, "admin", admin1, put("y2", bad)); code != http.StatusBadRequest {
+			t.Fatalf("base_revision %v = %d %v, want 400", bad, code, out)
+		}
+	}
+
+	// Approved against revision 1, or only filed: a replacement executed in between makes each of them stale.
+	late := h.create(t, tenant, "admin", admin1, KindTrustedIssuer, put("y-late", 1), "")
+	overtaken, removal := h.approveTI(t, tenant, put("y-late", 1)), h.approveTI(t, tenant, remove(1))
+	h.registerTI(t, tenant, put("y2", 1))
+	code, out := h.decide(t, tenant, "change-approver", approver1, late, "approve")
+	requireNotApplicable(t, "approving on an older base", code, out)
+	requireFailed("a put overtaken after approval", overtaken, "not_current")
+	requireFailed("a remove overtaken after approval", removal, "not_current")
+	requireRow("after the stale changes", 2, "y2")
+
+	// A put whose registration was removed since never becomes a new one.
+	orphan := h.approveTI(t, tenant, put("y-late", 2))
+	if outcome := h.executeTI(t, tenant, h.approveTI(t, tenant, remove(2))); outcome != ExecExecuted {
+		t.Fatalf("a remove on its base = %s, want executed", outcome)
+	}
+	requireFailed("a put whose registration is gone", orphan, "not_current")
+	if n := tiRows(t, fx, tenant); n != 0 {
+		t.Fatalf("the tenant holds %d registrations, want 0", n)
+	}
+
+	// Without a base a change applies to whatever is registered.
+	h.registerTI(t, tenant, put("y3", nil))
+	h.registerTI(t, tenant, put("y4", nil))
+	requireRow("without a base", 2, "y4")
+
+	// Removed and registered again, the name is at revision 1 again: changes filed at the first revision 1 stay stale.
+	h.registerTI(t, tenant, remove(2))
+	h.registerTI(t, tenant, put("y5", 0))
+	late = h.create(t, tenant, "admin", admin1, KindTrustedIssuer, put("y-late", 1), "")
+	overtaken, removal = h.approveTI(t, tenant, put("y-late", 1)), h.approveTI(t, tenant, remove(1))
+	h.registerTI(t, tenant, remove(1))
+	h.clock.set(h.clock.Now().Add(time.Second))
+	h.registerTI(t, tenant, put("y6", 0))
+	code, out = h.decide(t, tenant, "change-approver", approver1, late, "approve")
+	requireNotApplicable(t, "approving against a registration made since", code, out)
+	requireFailed("a put after a new registration", overtaken, "not_current")
+	requireFailed("a remove after a new registration", removal, "not_current")
+	requireRow("after a new registration", 1, "y6")
 }

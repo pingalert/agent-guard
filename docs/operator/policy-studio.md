@@ -336,7 +336,20 @@ After an approval the draft becomes `published` with its `published_version`, or
 | `current_version_unverified` | the tenant's current version fails the worker's check of its digests or its signature, and the change request was proposed without the sentence `current version failed verification`: the row was altered after the proposal, so the approver was not told. Nothing is published on that approval. Propose the draft again: the new request's summary says so, and a second person approves it knowing. |
 | `base_changed` | another version was published after this change was proposed, so the tenant's current version is no longer the request's `base_version`. The approval was for the difference from that version; publishing now could undo the other change. Read `GET /v1/policy/drafts/{id}/diff` (it is against the current version), edit the draft if the other change must be kept, then propose it again: the new request carries the new `base_version` and a new `summary`, and needs a new approval. |
 
-A refused publish ends the change request `approved` with `execution_state: failed`; it is never executed again. The draft is already back in `draft` (no `reopen` call is needed). Propose the draft again for a new request.
+A refused publish ends the change request `approved` with `execution_state: failed`; it is never executed again. After a refusal of this table the draft is already back in `draft` (no `reopen` call is needed). Propose the draft again for a new request.
+
+#### When the pack is off: `pack_off`
+
+The worker publishes a policy only while the pack `agp.policy` is on in two places: `agp.policy` must be in `temporal.entitledPacks` in your values file, and the pack must be on for the tenant, in the database. A pack whose state the worker cannot read counts as off. With the pack off, an approved change publishes nothing:
+
+- The change request ends `approved` with `execution_state: failed`, and it is never executed again.
+- The draft stays `proposed` and still names that request, and its `publish_failure` is `null`. The reason `pack_off` is in the audit trail only, on the `agp.policy.version.publish` row with the outcome `refused`.
+
+To publish the policy after all:
+
+1. Turn the pack on where it is off: [Turn the Temporal worker on](worker-governance-workflows.md#turn-the-temporal-worker-on) has the value, and [Turn agent governance on](tool-gateway.md#turn-agent-governance-on) the statement for the tenant. While the pack is off for the tenant, `reopen` is a 404 like every other path of this page.
+2. Call `POST /v1/policy/drafts/{id}/reopen`. The draft returns to `draft`, with `publish_failure: execution_failed`.
+3. Propose the draft again. The new request needs a new approval.
 
 ### Versions
 

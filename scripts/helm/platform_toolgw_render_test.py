@@ -792,6 +792,30 @@ class PlatformToolGwRenderTest(unittest.TestCase):
         self.assertEqual(gateway["from"], [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "platform-staging"}}}])
 
 
+    def test_toolgw_trusted_issuers(self) -> None:
+        """agp.tools.gateway.trustedIssuers: off (the default) renders nothing; on renders the switch and one egress rule
+        to the listed https ports, and nothing else moves."""
+        on = ("--set", "agp.tools.enabled=true", "--set", "agp.tools.gateway.trustedIssuers.enabled=true")
+        for topology in HOSTED:
+            off_docs = render(self.copy.path, topology)
+            self.assertNotIn("TOOLGW_TRUSTED_ISSUERS", env(off_docs), topology)
+            off_policy = toolgw_objects(off_docs)[("NetworkPolicy", "tool-gw")]["spec"]
+            for ports, extra in (([443], ()), ([443, 8443], ("--set", "agp.tools.gateway.trustedIssuers.egressPorts={443,8443}"))):
+                with self.subTest(topology=topology, ports=ports):
+                    docs = render(self.copy.path, topology, on + extra)
+                    self.assertEqual(env_value(docs, "TOOLGW_TRUSTED_ISSUERS"), "true")
+                    self.assertEqual(set(env(docs)) - set(env(off_docs)), {"TOOLGW_TRUSTED_ISSUERS"})
+                    policy = toolgw_objects(docs)[("NetworkPolicy", "tool-gw")]["spec"]
+                    self.assertEqual(policy["egress"], off_policy["egress"] + [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["10.0.0.0/8", "100.64.0.0/10",
+                                                                                    "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}],
+                                                                                "ports": [{"port": p, "protocol": "TCP"} for p in ports]}],
+                                     "one new rule, holding the listed ports")
+                    self.assertEqual(policy["ingress"], off_policy["ingress"])
+                    # Without a client certificate the mTLS listener answers probes 404: they stay on the plain health port.
+                    self.assertEqual(container(docs)["readinessProbe"]["httpGet"]["port"], "metrics")
+        for name, bad in (("ports_empty", "egressPorts=null"), ("port_zero", "egressPorts={0}"), ("not_boolean", "enabled=yes")):
+            self.refuses(f"trusted_issuers_{name}", self.copy.path, "staging", "trustedIssuers", (*on, "--set", f"agp.tools.gateway.trustedIssuers.{bad}"))
+
     def test_toolgw_valkey_external_port(self) -> None:
         """valkey.externalPort moves all four tool-gw Valkey endpoints and the tool-gw egress rule to
         that port (an external Valkey only); the default stays 6379."""

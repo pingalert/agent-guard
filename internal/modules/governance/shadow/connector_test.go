@@ -357,12 +357,20 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code, m
 	if rec.Code != status {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, status, rec.Body.String())
 	}
-	var body map[string]string
+	var body struct {
+		Code      string   `json:"code"`
+		Message   string   `json:"message"`
+		RequestID string   `json:"request_id"`
+		Details   []string `json:"details"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("error body: %v: %s", err, rec.Body.String())
 	}
-	if body["code"] != code || body["message"] != message || !types.Valid(types.PrincipalID(body["request_id"])) {
+	if body.Code != code || body.Message != message || !types.Valid(types.PrincipalID(body.RequestID)) {
 		t.Fatalf("error = %v, want code %s message %q", body, code, message)
+	}
+	if body.Details == nil {
+		t.Fatalf("error details must always be a list: %s", rec.Body.String())
 	}
 }
 

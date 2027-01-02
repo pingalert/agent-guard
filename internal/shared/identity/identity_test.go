@@ -2,6 +2,8 @@ package identity_test
 
 import (
 	"bufio"
+	"bytes"
+	"compress/flate"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -11,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -19,6 +22,10 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -58,11 +65,17 @@ func (c *fakeClock) Advance(d time.Duration) {
 type auditLog struct {
 	mu   sync.Mutex
 	recs []identity.AuditRecord
+	// calls counts Record calls; the failAt-th (1-based) is refused (console P0-2's partial failures).
+	calls, failAt int
 }
 
 func (a *auditLog) Record(_ context.Context, rec identity.AuditRecord) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.calls++
+	if a.calls == a.failAt {
+		return errors.New("audit sink down")
+	}
 	a.recs = append(a.recs, rec)
 	return nil
 }
@@ -122,6 +135,18 @@ type countingStore struct {
 	mu      sync.Mutex
 	puts    int
 	failGet bool
+	failPut bool
+	// failList makes ListSessions answer ErrUnavailable (a Valkey outage, console P0-2).
+	failList bool
+	// failDelete makes DeleteSession answer ErrUnavailable (console P0-2).
+	failDelete bool
+	// failDeleteAt makes only the n-th DeleteSession call (1-based) answer ErrUnavailable (console P0-2).
+	failDeleteAt, deletes int
+	// afterGet runs after every GetSession (console P0-2: a revoke landing between a reader's GET and its
+	// write-back).
+	afterGet func(id string)
+	// gets counts GetSession calls.
+	gets int
 }
 
 func (s *countingStore) SavePending(ctx context.Context, state string, pending identity.Pending, ttl time.Duration) error {
@@ -135,22 +160,71 @@ func (s *countingStore) ConsumePending(ctx context.Context, state string) (ident
 func (s *countingStore) PutSession(ctx context.Context, session identity.Session, ttl time.Duration) error {
 	s.mu.Lock()
 	s.puts++
+	fail := s.failPut
 	s.mu.Unlock()
+	if fail {
+		return identity.ErrUnavailable
+	}
 	return s.inner.PutSession(ctx, session, ttl)
+}
+
+// RefreshSession counts as a put and honours failPut, as the write-back PutSession did before console P0-2.
+func (s *countingStore) RefreshSession(ctx context.Context, session identity.Session, ttl time.Duration) error {
+	s.mu.Lock()
+	s.puts++
+	fail := s.failPut
+	s.mu.Unlock()
+	if fail {
+		return identity.ErrUnavailable
+	}
+	return s.inner.RefreshSession(ctx, session, ttl)
 }
 
 func (s *countingStore) GetSession(ctx context.Context, id string) (identity.Session, error) {
 	s.mu.Lock()
-	fail := s.failGet
+	s.gets++
+	fail, hook := s.failGet, s.afterGet
 	s.mu.Unlock()
 	if fail {
 		return identity.Session{}, identity.ErrUnavailable
 	}
-	return s.inner.GetSession(ctx, id)
+	session, err := s.inner.GetSession(ctx, id)
+	if hook != nil {
+		hook(id)
+	}
+	return session, err
 }
 
 func (s *countingStore) DeleteSession(ctx context.Context, id string) error {
+	s.mu.Lock()
+	s.deletes++
+	fail := s.failDelete || s.deletes == s.failDeleteAt
+	s.mu.Unlock()
+	if fail {
+		return identity.ErrUnavailable
+	}
 	return s.inner.DeleteSession(ctx, id)
+}
+
+// EachSession honours failList, as ListSessions does.
+func (s *countingStore) EachSession(ctx context.Context, tenantID, principalID string, fn func(identity.Session) error) error {
+	s.mu.Lock()
+	fail := s.failList
+	s.mu.Unlock()
+	if fail {
+		return identity.ErrUnavailable
+	}
+	return s.inner.EachSession(ctx, tenantID, principalID, fn)
+}
+
+func (s *countingStore) ListSessions(ctx context.Context, tenantID, principalID string) ([]identity.Session, error) {
+	s.mu.Lock()
+	fail := s.failList
+	s.mu.Unlock()
+	if fail {
+		return nil, identity.ErrUnavailable
+	}
+	return s.inner.ListSessions(ctx, tenantID, principalID)
 }
 
 func (s *countingStore) PutOpaque(ctx context.Context, key, value string, ttl time.Duration) error {
@@ -200,11 +274,21 @@ func newHarnessWithIdentity(t *testing.T, idle, absolute time.Duration, roleOf f
 	if len(admit) == 1 {
 		admitFn = admit[0]
 	}
-	return newHarnessFull(t, idle, absolute, roleOf, capabilitiesOf, nil, admitFn)
+	var tenantRoleOf roleOfFunc
+	if roleOf != nil {
+		tenantRoleOf = func(_ context.Context, _ string, groups []string) (string, bool, error) {
+			role, ok := roleOf(groups)
+			return role, ok, nil
+		}
+	}
+	return newHarnessFull(t, idle, absolute, tenantRoleOf, capabilitiesOf, nil, admitFn)
 }
 
+// roleOfFunc is Config.RoleOf.
+type roleOfFunc = func(ctx context.Context, tenantID string, groups []string) (string, bool, error)
+
 // newHarnessFull is newHarnessWithIdentity with Config.TenantName and Config.Admit set (nil: unset).
-func newHarnessFull(t *testing.T, idle, absolute time.Duration, roleOf func([]string) (string, bool),
+func newHarnessFull(t *testing.T, idle, absolute time.Duration, roleOf roleOfFunc,
 	capabilitiesOf func(string) []string, tenantName func(context.Context, string) string,
 	admitFn func(context.Context, identity.Session) error) *harness {
 	t.Helper()
@@ -411,9 +495,20 @@ func signJWT(key *rsa.PrivateKey, kid string, claims map[string]any) string {
 
 func (h *harness) callbackFromLogin(t *testing.T, protocol string) (code, state, samlReq string) {
 	t.Helper()
-	target := h.app.URL + "/auth/login"
+	query := url.Values{}
 	if protocol != "" {
-		target += "?protocol=" + protocol
+		query.Set("protocol", protocol)
+	}
+	return h.callbackFromLoginQuery(t, query)
+}
+
+// callbackFromLoginQuery is callbackFromLogin with the login's whole query (protocol, return, ...).
+func (h *harness) callbackFromLoginQuery(t *testing.T, query url.Values) (code, state, samlReq string) {
+	t.Helper()
+	protocol := query.Get("protocol")
+	target := h.app.URL + "/auth/login"
+	if len(query) > 0 {
+		target += "?" + query.Encode()
 	}
 	resp, err := h.client.Get(target)
 	if err != nil {
@@ -973,7 +1068,11 @@ func TestSessionExpires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertUnauthenticated(t, lost)
+		defer lost.Body.Close()
+		// Console P0-1,: a store outage is 503, not a sign-out (TestSessionHTTPStoreUnavailableIs503).
+		if lost.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("valkey loss = %d, want 503", lost.StatusCode)
+		}
 	})
 }
 
@@ -997,19 +1096,29 @@ func startRESP(t *testing.T, password string) (string, func()) {
 	}
 	var mu sync.Mutex
 	data := map[string]string{}
+	sets := &respSets{members: map[string]map[string]bool{}, ttl: map[string]int{}}
 	go func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go serveRESP(conn, password, &mu, data)
+			go serveRESP(conn, password, &mu, data, sets)
 		}
 	}()
 	return ln.Addr().String(), func() { _ = ln.Close() }
 }
 
-func serveRESP(conn net.Conn, password string, mu *sync.Mutex, data map[string]string) {
+// respSets is the fake server's sets (console P0-2's set index) and their TTLs in seconds (absent: none).
+type respSets struct {
+	members map[string]map[string]bool
+	ttl     map[string]int
+}
+
+// badSetPrincipal names a principal whose set index the fake answers with a malformed reply (console P0-2).
+const badSetPrincipal = "018f6b2a-7c3e-7a11-8b4d-0000000bad01"
+
+func serveRESP(conn net.Conn, password string, mu *sync.Mutex, data map[string]string, sets *respSets) {
 	defer conn.Close()
 	r := bufio.NewReader(conn)
 	authed := false
@@ -1040,6 +1149,12 @@ func serveRESP(conn net.Conn, password string, mu *sync.Mutex, data map[string]s
 				continue
 			}
 			mu.Lock()
+			_, exists := data[args[1]]
+			if slices.Contains(args[3:], "XX") && !exists {
+				mu.Unlock()
+				_, _ = io.WriteString(conn, "$-1\r\n")
+				continue
+			}
 			data[args[1]] = args[2]
 			mu.Unlock()
 			_, _ = io.WriteString(conn, "+OK\r\n")
@@ -1055,8 +1170,100 @@ func serveRESP(conn net.Conn, password string, mu *sync.Mutex, data map[string]s
 		case "DEL":
 			mu.Lock()
 			delete(data, args[1])
+			delete(sets.members, args[1])
+			delete(sets.ttl, args[1])
 			mu.Unlock()
 			_, _ = io.WriteString(conn, ":1\r\n")
+		case "SADD", "SREM":
+			mu.Lock()
+			if sets.members[args[1]] == nil {
+				sets.members[args[1]] = map[string]bool{}
+			}
+			changed := 0
+			for _, m := range args[2:] {
+				if (cmd == "SADD") != sets.members[args[1]][m] {
+					changed++
+				}
+				if cmd == "SADD" {
+					sets.members[args[1]][m] = true
+				} else {
+					delete(sets.members[args[1]], m)
+				}
+			}
+			if len(sets.members[args[1]]) == 0 {
+				delete(sets.members, args[1])
+				delete(sets.ttl, args[1])
+			}
+			mu.Unlock()
+			fmt.Fprintf(conn, ":%d\r\n", changed)
+		case "SCARD", "SMEMBERS", "SSCAN":
+			if strings.Contains(args[1], badSetPrincipal) {
+				_, _ = io.WriteString(conn, "+OK\r\n")
+				continue
+			}
+			mu.Lock()
+			var members []string
+			for m := range sets.members[args[1]] {
+				members = append(members, m)
+			}
+			mu.Unlock()
+			sort.Strings(members)
+			switch cmd {
+			case "SCARD":
+				fmt.Fprintf(conn, ":%d\r\n", len(members))
+				continue
+			case "SSCAN":
+				// One page: every member, cursor 0.
+				_, _ = io.WriteString(conn, "*2\r\n$1\r\n0\r\n")
+			}
+			fmt.Fprintf(conn, "*%d\r\n", len(members))
+			for _, m := range members {
+				fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(m), m)
+			}
+		case "EXPIRE":
+			// EXPIRE key seconds [NX|GT] on a set (a set without a TTL never takes a GT expiry, as in Valkey).
+			seconds, _ := strconv.Atoi(args[2])
+			mu.Lock()
+			old, has := sets.ttl[args[1]]
+			set := sets.members[args[1]] != nil
+			ok := set && (len(args) == 3 || (args[3] == "NX" && !has) || (args[3] == "GT" && has && seconds > old))
+			if ok {
+				sets.ttl[args[1]] = seconds
+			}
+			mu.Unlock()
+			if ok {
+				_, _ = io.WriteString(conn, ":1\r\n")
+			} else {
+				_, _ = io.WriteString(conn, ":0\r\n")
+			}
+		case "TTL":
+			mu.Lock()
+			seconds, has := sets.ttl[args[1]]
+			mu.Unlock()
+			if !has {
+				seconds = -1
+			}
+			fmt.Fprintf(conn, ":%d\r\n", seconds)
+		case "SCAN":
+			// SCAN 0 MATCH <prefix>* COUNT n: every matching key in one page (console P0-2's ListSessions).
+			if len(args) != 6 || args[1] != "0" || !strings.HasSuffix(args[3], "*") {
+				_, _ = io.WriteString(conn, "-ERR\r\n")
+				continue
+			}
+			prefix := strings.TrimSuffix(args[3], "*")
+			mu.Lock()
+			var keys []string
+			for key := range data {
+				if strings.HasPrefix(key, prefix) {
+					keys = append(keys, key)
+				}
+			}
+			mu.Unlock()
+			sort.Strings(keys)
+			fmt.Fprintf(conn, "*2\r\n$1\r\n0\r\n*%d\r\n", len(keys))
+			for _, key := range keys {
+				fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(key), key)
+			}
 		default:
 			_, _ = io.WriteString(conn, "-ERR\r\n")
 		}
@@ -1120,7 +1327,7 @@ func signSAMLResponse(key *rsa.PrivateKey, nonce, acs, tenant string, now time.T
 func TestLoginRedirectsOnlyToConfiguredIdP(t *testing.T) {
 	h := newHarness(t, 15*time.Minute, 8*time.Hour)
 	const evil = "https://evil.example/steal"
-	hostile := url.Values{"next": {evil}, "redirect_uri": {evil}, "return_to": {"//evil.example"}, "RelayState": {evil}, "state": {evil}}
+	hostile := url.Values{"next": {evil}, "redirect_uri": {evil}, "return_to": {"//evil.example"}, "return": {"//evil.example"}, "RelayState": {evil}, "state": {evil}}
 	for _, tc := range []struct{ protocol, wantPrefix string }{
 		{"oidc", h.idp.URL + "/local/authorize?"},
 		{"saml", h.idp.URL + "/saml?"},
@@ -1360,7 +1567,11 @@ func TestSessionEndpointReportsIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := map[string]any{"tenant_id": claimTenant, "principal_id": session.PrincipalID, "role": tc.role, "display_name": tc.dname,
-				"capabilities": []any{}}
+				"capabilities": []any{}, "bootstrap_admin": false, "groups": []any{"reviewer"}, "idle_expires_at": session.IdleExpiry.UTC().Format(time.RFC3339),
+				"absolute_expires_at": session.AbsoluteExpiry.UTC().Format(time.RFC3339)}
+			if session.UserName != "" {
+				want["user_name"] = session.UserName
+			}
 			if fmt.Sprint(got) != fmt.Sprint(want) || session.PrincipalID == "" {
 				t.Fatalf("/auth/session = %v, want %v", got, want)
 			}
@@ -1414,6 +1625,40 @@ func TestSessionEndpointAppliesAdmit(t *testing.T) {
 				t.Fatalf("cookies cleared = %v (%v), want %v", got, resp.Cookies(), tc.cleared)
 			}
 		})
+	}
+}
+
+// TestAuthSessionRoleUnavailableIs503 (P0-4): when Config.RoleOf cannot read the tenant's role mapping,
+// GET /auth/session answers 503 ERROR_CODE_V1_UNAVAILABLE with no session fields and keeps both cookies; RoleOf is
+// asked in the session's own tenant.
+func TestAuthSessionRoleUnavailableIs503(t *testing.T) {
+	var tenants []string
+	roleOf := func(_ context.Context, tenantID string, _ []string) (string, bool, error) {
+		tenants = append(tenants, tenantID)
+		return "", false, errors.New("role mapping store down")
+	}
+	h := newHarnessFull(t, 15*time.Minute, 8*time.Hour, roleOf, nil, nil, nil)
+	session := h.loginSession(t)
+	resp, err := h.client.Get(h.app.URL + "/auth/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "ERROR_CODE_V1_UNAVAILABLE") ||
+		strings.Contains(string(raw), session.PrincipalID) {
+		t.Fatalf("/auth/session = %d %s, want 503 ERROR_CODE_V1_UNAVAILABLE without session fields", resp.StatusCode, raw)
+	}
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 {
+			t.Fatalf("cookie %s cleared on a role-mapping outage", c.Name)
+		}
+	}
+	if len(tenants) != 1 || tenants[0] != session.TenantID {
+		t.Fatalf("RoleOf asked in tenants %v, want [%s]", tenants, session.TenantID)
 	}
 }
 
@@ -1501,4 +1746,524 @@ func TestSessionEndpointReportsTenantName(t *testing.T) {
 	if len(asked) != 1 || asked[0] != claimTenant {
 		t.Fatalf("TenantName asked for %v, want the session's tenant only", asked)
 	}
+}
+
+// TestIsPassive (console P0-1): only a GET or HEAD whose X-AG-Passive is exactly "1" is a passive read.
+func TestIsPassive(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, value string
+		want                bool
+	}{
+		{"GET X-AG-Passive: 1", http.MethodGet, "1", true},
+		{"HEAD X-AG-Passive: 1", http.MethodHead, "1", true},
+		{"GET X-AG-Passive: 0", http.MethodGet, "0", false},
+		{"GET X-AG-Passive: true", http.MethodGet, "true", false},
+		{"GET without the header", http.MethodGet, "", false},
+		{"POST X-AG-Passive: 1", http.MethodPost, "1", false},
+		{"PUT X-AG-Passive: 1", http.MethodPut, "1", false},
+		{"PATCH X-AG-Passive: 1", http.MethodPatch, "1", false},
+		{"DELETE X-AG-Passive: 1", http.MethodDelete, "1", false},
+		{"OPTIONS X-AG-Passive: 1", http.MethodOptions, "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, "/auth/session", nil)
+			if tc.value != "" {
+				r.Header.Set(identity.PassiveHeader, tc.value)
+			}
+			if got := identity.IsPassive(r); got != tc.want {
+				t.Fatalf("IsPassive(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+	if identity.IsPassive(nil) {
+		t.Fatal("IsPassive(nil) = true")
+	}
+}
+
+// sessionExpiries is GET /auth/session's two expiries, with X-AG-Passive: 1 when passive.
+func sessionExpiries(t *testing.T, h *harness, passive bool) (int, string, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, h.app.URL+"/auth/session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if passive {
+		req.Header.Set(identity.PassiveHeader, "1")
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	idle, _ := body["idle_expires_at"].(string)
+	absolute, _ := body["absolute_expires_at"].(string)
+	return resp.StatusCode, idle, absolute
+}
+
+// wholeSecondUTC is format: RFC 3339, UTC, whole seconds.
+var wholeSecondUTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$`)
+
+// TestSessionHTTPReportsExpiries (console P0-1): GET /auth/session reports idle_expires_at and
+// absolute_expires_at (RFC 3339, UTC, whole seconds) equal to the stored session's; a passive read leaves both the
+// stored and the reported idle expiry unchanged, an active one slides it; a slid idle expiry never passes the
+// absolute one.
+func TestSessionHTTPReportsExpiries(t *testing.T) {
+	format := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+	t.Run("passive_and_active", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		session := h.loginSession(t)
+		h.clock.Advance(time.Minute + 500*time.Millisecond)
+		code, idle, absolute := sessionExpiries(t, h, true)
+		if code != http.StatusOK || idle != format(session.IdleExpiry) || absolute != format(session.AbsoluteExpiry) {
+			t.Fatalf("passive: %d idle=%q absolute=%q, want idle %q absolute %q", code, idle, absolute,
+				format(session.IdleExpiry), format(session.AbsoluteExpiry))
+		}
+		stored, err := h.store.GetSession(context.Background(), session.ID)
+		if err != nil || !stored.IdleExpiry.Equal(session.IdleExpiry) {
+			t.Fatalf("passive read changed the stored idle expiry: %v -> %v (%v)", session.IdleExpiry, stored.IdleExpiry, err)
+		}
+		code, idle, absolute = sessionExpiries(t, h, false)
+		slid := h.clock.Now().Add(15 * time.Minute)
+		if code != http.StatusOK || idle != format(slid) || absolute != format(session.AbsoluteExpiry) {
+			t.Fatalf("active: %d idle=%q absolute=%q, want idle %q", code, idle, absolute, format(slid))
+		}
+		if !wholeSecondUTC.MatchString(idle) || !wholeSecondUTC.MatchString(absolute) {
+			t.Fatalf("active: idle=%q absolute=%q not whole-second UTC", idle, absolute)
+		}
+		if stored, _ = h.store.GetSession(context.Background(), session.ID); !stored.IdleExpiry.Equal(slid) {
+			t.Fatalf("active read: stored idle expiry %v, want %v", stored.IdleExpiry, slid)
+		}
+	})
+	t.Run("offset_zone_reported_utc", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		session := h.loginSession(t)
+		zone := time.FixedZone("x", 19800)
+		session.IdleExpiry, session.AbsoluteExpiry = session.IdleExpiry.In(zone), session.AbsoluteExpiry.In(zone)
+		if err := h.store.PutSession(context.Background(), session, 8*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		code, idle, absolute := sessionExpiries(t, h, true)
+		if code != http.StatusOK || !wholeSecondUTC.MatchString(idle) || !wholeSecondUTC.MatchString(absolute) {
+			t.Fatalf("offset zone: %d idle=%q absolute=%q not whole-second UTC", code, idle, absolute)
+		}
+	})
+	t.Run("capped_at_absolute", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 20*time.Minute)
+		h.loginSession(t)
+		h.clock.Advance(10 * time.Minute)
+		code, idle, absolute := sessionExpiries(t, h, false)
+		if code != http.StatusOK || idle != absolute {
+			t.Fatalf("capped: %d idle=%q absolute=%q: idle past absolute", code, idle, absolute)
+		}
+	})
+}
+
+// TestSessionHTTPPassiveStillExpires (console P0-1): a passive read of a session past its idle or its absolute
+// expiry is 401, the session deleted and the expiry audited, as for any read.
+func TestSessionHTTPPassiveStillExpires(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		idle, absolute time.Duration
+		at             time.Duration
+	}{
+		{"idle_expired", 2 * time.Minute, 10 * time.Minute, 3 * time.Minute},
+		// newSession does not cap the idle expiry at the absolute one: 12 minutes in, only the absolute has passed.
+		{"absolute_expired", 15 * time.Minute, 10 * time.Minute, 12 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.idle, tc.absolute)
+			session := h.loginSession(t)
+			h.clock.Advance(tc.at)
+			if code, _, _ := sessionExpiries(t, h, true); code != http.StatusUnauthorized {
+				t.Fatalf("passive read of an expired session = %d, want 401", code)
+			}
+			if _, err := h.store.GetSession(context.Background(), session.ID); err == nil {
+				t.Fatal("expired session still stored after a passive read")
+			}
+			if !h.audit.has("session_expired") {
+				t.Fatal("expiry audit missing after a passive read")
+			}
+		})
+	}
+}
+
+// TestSessionHTTPPassiveStillAdmits (console P0-1): a passive GET /auth/session passes Config.Admit (the SCIM
+// login gate) like any read: a refusal is 401 with both session cookies cleared.
+func TestSessionHTTPPassiveStillAdmits(t *testing.T) {
+	admitted := 0
+	refuse := func(context.Context, identity.Session) error { admitted++; return identity.ErrUnauthenticated }
+	h := newHarnessWithIdentity(t, 15*time.Minute, 8*time.Hour, nil, nil, refuse)
+	h.loginSession(t)
+	req, err := http.NewRequest(http.MethodGet, h.app.URL+"/auth/session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(identity.PassiveHeader, "1")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	cleared := map[string]bool{}
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 && c.Value == "" {
+			cleared[c.Name] = true
+		}
+	}
+	if resp.StatusCode != http.StatusUnauthorized || admitted != 1 || !cleared["ag_session"] || !cleared["ag_csrf"] {
+		t.Fatalf("passive read passed Admit: %d, Admit called %d times, cookies %v", resp.StatusCode, admitted, resp.Cookies())
+	}
+}
+
+// TestSessionHTTPStoreUnavailableIs503 (console P0-1): when the session store cannot answer, GET /auth/session
+// is 503 ERROR_CODE_V1_UNAVAILABLE, passive or not, with no cookie set or cleared and the session kept.
+func TestSessionHTTPStoreUnavailableIs503(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		passive, failPut bool
+	}{
+		{"get_outage_passive", true, false},
+		{"get_outage_active", false, false},
+		{"put_outage_active", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, 15*time.Minute, 8*time.Hour)
+			session := h.loginSession(t)
+			h.counted.mu.Lock()
+			h.counted.failGet, h.counted.failPut = !tc.failPut, tc.failPut
+			h.counted.mu.Unlock()
+			req, err := http.NewRequest(http.MethodGet, h.app.URL+"/auth/session", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.passive {
+				req.Header.Set(identity.PassiveHeader, "1")
+			}
+			resp, err := h.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "ERROR_CODE_V1_UNAVAILABLE") {
+				t.Fatalf("%s = %d %s, want 503 on store outage", tc.name, resp.StatusCode, raw)
+			}
+			if cookies := resp.Header.Values("Set-Cookie"); len(cookies) != 0 {
+				t.Fatalf("%s set cookies %v on a store outage", tc.name, cookies)
+			}
+			h.counted.mu.Lock()
+			h.counted.failGet, h.counted.failPut = false, false
+			h.counted.mu.Unlock()
+			if _, err := h.store.GetSession(context.Background(), session.ID); err != nil {
+				t.Fatalf("%s: the session was deleted on a store outage: %v", tc.name, err)
+			}
+		})
+	}
+	// A missing session is not an outage: it stays 401, passive or not.
+	for _, passive := range []bool{true, false} {
+		name := "missing_session_active"
+		if passive {
+			name = "missing_session_passive"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, 15*time.Minute, 8*time.Hour)
+			session := h.loginSession(t)
+			if err := h.store.DeleteSession(context.Background(), session.ID); err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodGet, h.app.URL+"/auth/session", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if passive {
+				req.Header.Set(identity.PassiveHeader, "1")
+			}
+			resp, err := h.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "ERROR_CODE_V1_UNAUTHENTICATED") {
+				t.Fatalf("%s = %d %s, want 401 on a missing session", name, resp.StatusCode, raw)
+			}
+		})
+	}
+}
+
+// callbackLocation reads a finished callback: it must be a 302 that set a session, and its Location is returned.
+func callbackLocation(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("callback status = %d body=%s", resp.StatusCode, body)
+	}
+	assertSessionCookie(t, cookieByName(resp, "ag_session"))
+	return resp.Header.Get("Location")
+}
+
+// escapeNonASCII is the Location form of a path: net/http percent-encodes each byte above 0x7F, in lower-case hex.
+func escapeNonASCII(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			fmt.Fprintf(&b, "%%%02x", s[i])
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// TestLoginCarriesReturnThroughState: the return path given to GET /auth/login comes back as the callback's redirect,
+// over OIDC (state) and SAML (RelayState), and never reaches the IdP.
+func TestLoginCarriesReturnThroughState(t *testing.T) {
+	const page = "/setup/people?kind=group"
+	t.Run("oidc", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		resp, err := h.client.Get(h.app.URL + "/auth/login?" + url.Values{"return": {page}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if location := resp.Header.Get("Location"); strings.Contains(location, "setup") {
+			t.Fatalf("return path sent to the IdP: %q", location)
+		}
+		code, state, _ := h.callbackFromLoginQuery(t, url.Values{"return": {page}})
+		if got := callbackLocation(t, h.finish(t, code, state, "")); got != h.app.URL+page {
+			t.Fatalf("oidc callback Location = %q, want %q", got, h.app.URL+page)
+		}
+	})
+	t.Run("saml", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		resp, err := h.client.Get(h.app.URL + "/auth/login?" + url.Values{"protocol": {"saml"}, "return": {page}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		location := resp.Header.Get("Location")
+		loc, err := url.Parse(location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := inflateSAMLRequest(t, loc.Query().Get("SAMLRequest"))
+		for _, sent := range []string{location, request} {
+			for _, word := range []string{"setup", "%2Fsetup"} {
+				if strings.Contains(sent, word) {
+					t.Fatalf("return path sent to the IdP (login Location or inflated SAML request): %q", sent)
+				}
+			}
+		}
+		state := loc.Query().Get("RelayState")
+		response := signSAML(t, h, state, claimTenant)
+		if got := callbackLocation(t, postSAML(t, h, state, response)); got != h.app.URL+page {
+			t.Fatalf("saml callback Location = %q, want %q", got, h.app.URL+page)
+		}
+	})
+}
+
+// TestLoginWithoutReturnRedirectsHome: a sign-in started without a return path, or with an empty one, ends at
+// <public base>/.
+func TestLoginWithoutReturnRedirectsHome(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, query := range []url.Values{{}, {"return": {""}}} {
+		code, state, _ := h.callbackFromLoginQuery(t, query)
+		if got := callbackLocation(t, h.finish(t, code, state, "")); got != h.app.URL+"/" {
+			t.Fatalf("query %q: callback Location = %q, want %q", query.Encode(), got, h.app.URL+"/")
+		}
+	}
+}
+
+// TestLoginReturnPathTable runs every case of testdata/return_paths.json through a real sign-in: a
+// refused return lands on <public base>/, a safe one on <public base> and the path.
+func TestLoginReturnPathTable(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, c := range returnPathCases(t) {
+		code, state, _ := h.callbackFromLoginQuery(t, url.Values{"return": {c.input()}})
+		want := h.app.URL + escapeNonASCII(c.want())
+		if got := callbackLocation(t, h.finish(t, code, state, "")); got != want {
+			t.Errorf("%s: return %q: callback Location = %q, want %q", c.Name, c.input(), got, want)
+		}
+	}
+}
+
+// TestLoginStoresOnlyASafeReturnPath: the login state keeps the checked return path, never the raw value.
+func TestLoginStoresOnlyASafeReturnPath(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, tc := range []struct{ raw, want string }{
+		{"/setup/people", "/setup/people"},
+		{"//evil.example", "/"},
+		{"/%5Cevil", "/"},
+	} {
+		resp, err := h.client.Get(h.app.URL + "/auth/login?" + url.Values{"return": {tc.raw}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		loc, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, err := h.store.ConsumePending(context.Background(), loc.Query().Get("state"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending.ReturnPath != tc.want {
+			t.Fatalf("return %q: stored return path = %q, want %q", tc.raw, pending.ReturnPath, tc.want)
+		}
+	}
+}
+
+// TestCallbackIgnoresReturnOnCallbackURL: a return parameter on the callback, in its URL or its form, never
+// changes where the sign-in ends.
+func TestCallbackIgnoresReturnOnCallbackURL(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, tc := range []struct{ start, want string }{
+		{"/setup/people", "/setup/people"},
+		{"", "/"},
+	} {
+		query := url.Values{}
+		if tc.start != "" {
+			query.Set("return", tc.start)
+		}
+		code, state, _ := h.callbackFromLoginQuery(t, query)
+		target := h.app.URL + "/auth/callback?" + url.Values{"code": {code}, "state": {state}, "return": {"//evil.example"}}.Encode()
+		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(url.Values{"return": {"/agents"}}.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := callbackLocation(t, resp); got != h.app.URL+tc.want {
+			t.Fatalf("started with %q: callback Location = %q, want %q", tc.start, got, h.app.URL+tc.want)
+		}
+	}
+}
+
+// TestCallbackRechecksStoredReturnPath: a login state holding an unsafe or empty return path (written by an older
+// build, or altered in the store) still ends at <public base>/.
+func TestCallbackRechecksStoredReturnPath(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, stored := range []string{"//evil.example", "/%2F%2Fevil.example", ""} {
+		code, state, _ := h.callbackFromLogin(t, "")
+		pending, err := h.store.ConsumePending(context.Background(), state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending.ReturnPath = stored
+		if err := h.store.SavePending(context.Background(), state, pending, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if got := callbackLocation(t, h.finish(t, code, state, "")); got != h.app.URL+"/" {
+			t.Fatalf("stored return path %q: callback Location = %q, want %q", stored, got, h.app.URL+"/")
+		}
+	}
+}
+
+// inflateSAMLRequest reads a redirect-binding SAMLRequest: base64 of raw DEFLATE.
+func inflateSAMLRequest(t *testing.T, encoded string) string {
+	t.Helper()
+	compressed, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inflated, err := io.ReadAll(flate.NewReader(bytes.NewReader(compressed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(inflated), "AuthnRequest") {
+		t.Fatalf("inflated SAML request is not an AuthnRequest: %q", inflated)
+	}
+	return string(inflated)
+}
+
+// TestCallbackIgnoresRequestHost: the callback's redirect is the configured public base and the stored path, never
+// built from the callback request's Host, X-Forwarded-Host or X-Forwarded-Proto.
+func TestCallbackIgnoresRequestHost(t *testing.T) {
+	h := newHarness(t, 15*time.Minute, 8*time.Hour)
+	for _, tc := range []struct{ start, want string }{
+		{"/setup/people", "/setup/people"},
+		{"", "/"},
+	} {
+		query := url.Values{}
+		if tc.start != "" {
+			query.Set("return", tc.start)
+		}
+		code, state, _ := h.callbackFromLoginQuery(t, query)
+		req, err := http.NewRequest(http.MethodPost, h.app.URL+"/auth/callback?"+url.Values{"code": {code}, "state": {state}}.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "evil.example"
+		req.Header.Set("X-Forwarded-Host", "evil.example")
+		req.Header.Set("X-Forwarded-Proto", "http")
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := callbackLocation(t, resp); got != h.app.URL+tc.want {
+			t.Fatalf("started with %q, hostile host headers: callback Location = %q, want %q", tc.start, got, h.app.URL+tc.want)
+		}
+	}
+}
+
+// assertFailedCallback: a callback that fails answers 401 with no Location and sets no session cookie.
+func assertFailedCallback(t *testing.T, what string, resp *http.Response) {
+	t.Helper()
+	defer resp.Body.Close()
+	location, session := resp.Header.Get("Location"), cookieByName(resp, "ag_session")
+	if resp.StatusCode != http.StatusUnauthorized || location != "" || session != nil {
+		t.Fatalf("%s: failed callback status = %d, Location = %q, session cookie set = %v; want 401, no Location, no cookie",
+			what, resp.StatusCode, location, session != nil)
+	}
+}
+
+// TestCallbackErrorDoesNotRedirectToReturnPath: a sign-in started with a return path that then fails (the IdP
+// refuses, the SAML response does not verify, the login state expired or is unknown) answers 401: it never
+// redirects to the stored path and sets no session.
+func TestCallbackErrorDoesNotRedirectToReturnPath(t *testing.T) {
+	start := url.Values{"return": {"/setup/people"}}
+	t.Run("oidc idp error", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		_, state, _ := h.callbackFromLoginQuery(t, start)
+		resp, err := h.client.Get(h.app.URL + "/auth/callback?" + url.Values{"error": {"access_denied"}, "state": {state}}.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertFailedCallback(t, "oidc idp error", resp)
+	})
+	t.Run("saml response that does not verify", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		_, state, _ := h.callbackFromLoginQuery(t, url.Values{"protocol": {"saml"}, "return": {"/setup/people"}})
+		pending, err := h.store.ConsumePending(context.Background(), state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.store.SavePending(context.Background(), state, pending, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		other, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := signSAMLResponse(other, pending.Nonce, h.app.URL+"/auth/callback", claimTenant, h.clock.Now())
+		assertFailedCallback(t, "saml response that does not verify", postSAML(t, h, state, response))
+	})
+	t.Run("expired login state", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		code, state, _ := h.callbackFromLoginQuery(t, start)
+		h.clock.Advance(10*time.Minute + time.Second)
+		assertFailedCallback(t, "expired login state", h.finish(t, code, state, ""))
+	})
+	t.Run("unknown login state", func(t *testing.T) {
+		h := newHarness(t, 15*time.Minute, 8*time.Hour)
+		code, _, _ := h.callbackFromLoginQuery(t, start)
+		assertFailedCallback(t, "unknown login state", h.finish(t, code, "unknown-state", ""))
+	})
 }

@@ -40,8 +40,8 @@ type AlertSink interface {
 	Alert(ctx context.Context, read PrivilegedRead) error
 }
 
-// RegisterPrivilegedReadAlert wraps the P0 GET /api/v1/audit-events handler (handler.go is
-// not edited) so every authenticated read emits platform.audit.privileged_read.
+// RegisterPrivilegedReadAlert wraps the GET /api/v1/audit-events handler (audit.NewHandler,
+// left unaware of the alert) so every authenticated read emits platform.audit.privileged_read.
 func RegisterPrivilegedReadAlert(db *sql.DB, next http.Handler) http.Handler {
 	return NewPrivilegedReadAlert(PostgresAlertSink{DB: db}, next)
 }

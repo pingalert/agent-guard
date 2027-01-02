@@ -1,7 +1,8 @@
 # Security lead: approve a break-glass grant past its renewal cap
 
 **Who.** Sam Okafor is Acme Research's security lead. The role is deliberately narrow: it holds one action,
-`break_glass.approve_beyond_cap`. A break-glass grant is emergency access to an agent, agent version or tool.
+`break_glass.approve_beyond_cap`. A break-glass grant is meant as emergency access to an agent, agent version or
+tool; an approved grant is recorded, but it does not change what the agent may do yet.
 An operator proposes it and a change approver approves it. A grant may be renewed twice; past that cap, only a
 security lead may approve it, and that approval starts a new chain.
 

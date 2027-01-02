@@ -52,6 +52,9 @@ func TestValkeyStoreOnSharedClient(t *testing.T) {
 		case "DEL":
 			delete(data, args[1])
 			return ":1\r\n"
+		case "SADD", "SREM", "EXPIRE":
+			// Console P0-2's set index; this test checks only the string keys.
+			return ":1\r\n"
 		}
 		return "-ERR unknown command\r\n"
 	})

@@ -196,7 +196,7 @@ paths:
       operationId: getEventSubscriptionsByIdDeliveries
       security:
         - sessionCookie: []
-      summary: Read a subscription's delivery log, lowest delivery id first, 100 at a time (entitlement.manage or audit.read)
+      summary: Read a subscription's delivery log by delivery id, oldest or newest first, 100 at a time (entitlement.manage or audit.read)
       description: >-
         One row per delivery of an event to the subscription's endpoint, for an active or deleted subscription
         of the caller's tenant. A delivery is pending (next_attempt_at set), delivered, or dead (the dead
@@ -204,7 +204,11 @@ paths:
         receiver_unavailable, receiver_rejected, redirect_refused, address_refused, endpoint_refused,
         secret_unavailable, subscription_deleted, outbox_row_missing or invalid_event; last_status is the
         receiver's last HTTP status (0 when none). No row holds the endpoint, the secret or the receiver's
-        answer. after is the id of the last delivery already read; the only query parameter allowed.
+        answer. after is the id of the last delivery already read: the page holds the ones that follow it in
+        order, so with desc it continues to lower ids. state narrows the log to one state: a delivery that
+        settles while you page may be missed, so read again from the start; and a read by state that takes
+        longer than ten seconds is 503, so read without state. No other query parameter is allowed, and each
+        at most once (400).
       parameters:
         - *cxEventSubID
         - name: after
@@ -213,9 +217,23 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: order
+          in: query
+          required: false
+          description: By delivery id. asc is lowest (oldest) first, desc is highest (newest) first
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, delivered, dead]
       responses:
         '200':
-          description: Up to 100 deliveries after the cursor
+          description: Up to 100 deliveries after the cursor, in the order asked for
           content:
             application/json:
               schema:

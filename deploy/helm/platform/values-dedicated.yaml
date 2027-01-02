@@ -22,6 +22,8 @@ idp:
   issuer: https://idp.dedicated-customer.example.invalid
   clientID: agent-guard
   secretName: oidc-client-secret
+  # demo value: set your own admin group; its members are admin at every sign-in.
+  bootstrapAdminGroup: agent-guard-admins
 modules:
   quality:
     enabled: false

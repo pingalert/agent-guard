@@ -90,7 +90,8 @@ class ComposeP3ValuesTest(unittest.TestCase):
         gateway = {"replicas": 2, "riskMapConfigMap": "tool-gw-risk-map", "hitlEnabled": False, "ingressNamespaces": [],
                    "injection": {"enabled": False, "classifyTimeout": "10s", "failMode": "closed"},
                    "runRelay": {"enabled": False, "perMinute": 30, "timeout": "5s"}, "runBinding": {"exceptTenants": []},
-                   "outputTaint": {"enforce": "", "exceptTenants": []}}
+                   "outputTaint": {"enforce": "", "exceptTenants": []},
+                   "trustedIssuers": {"enabled": False, "egressPorts": [443]}}
         self.assertEqual(composed["agp"], {"core": {"enabled": False}, "tools": {"enabled": False, "gateway": gateway}})
         self.assertEqual(composed["kill"]["ttlSeconds"], 20)
         self.assertIn("validated: composed values satisfy values.schema.json", out)

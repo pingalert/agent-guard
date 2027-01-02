@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 
 	"github.com/pingalert/agent-guard/internal/shared/audit"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
@@ -29,6 +30,56 @@ var identityAuditActions = map[string][2]string{
 	"login":           {"identity.login", "identity.session.created"},
 	"logout":          {"identity.logout", "identity.session.revoked"},
 	"session_expired": {"identity.session_expire", "identity.session.expired"},
+	// Console P0-2: a session ended through the session routes, by its own principal or an admin.
+	"session_revoked": {"identity.session_revoke", "identity.session.revoked"},
+}
+
+// revokeCapabilities are the capabilities a session_revoked record may name (console P0-2).
+var revokeCapabilities = map[string]bool{"session.revoke": true, "session.manage": true}
+
+// sessionRefShape is a session ref (identity.SessionRef): 32 lowercase hex characters.
+var sessionRefShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// identityActor is the audit actor digest of a tenant's principal (as the runtime registry and the entitlement
+// store write it): the principal is never stored raw.
+func identityActor(tenantID, principalID string) string {
+	sum := sha256.Sum256([]byte("ent-harness/actor/v1:" + tenantID + ":" + principalID))
+	return "principal:" + hex.EncodeToString(sum[:])
+}
+
+// identityAuditRow is rec's audit action, actor and payload, or errIdentityAuditInvalid. A session_revoked record
+// (console P0-2) must name session.revoke or session.manage; its actor is rec.ActorID when set (the admin who ended
+// another person's session; that session's principal is then the payload's session_principal digest), and the
+// admin's reason is in the payload.
+func identityAuditRow(rec identity.AuditRecord) (action, actor string, payload []byte, err error) {
+	if !uuidV7.MatchString(rec.TenantID) || !uuidV7.MatchString(rec.PrincipalID) || (rec.ActorID != "" && !uuidV7.MatchString(rec.ActorID)) {
+		return "", "", nil, errIdentityAuditInvalid
+	}
+	names, ok := identityAuditActions[rec.Outcome]
+	if !ok {
+		return "", "", nil, errIdentityAuditInvalid
+	}
+	fields := map[string]string{"issuer": rec.IssuerName, "event_type": names[1]}
+	actorID := rec.PrincipalID
+	if rec.Outcome == "session_revoked" {
+		if !revokeCapabilities[rec.Capability] || !sessionRefShape.MatchString(rec.SessionRef) {
+			return "", "", nil, errIdentityAuditInvalid
+		}
+		fields["capability"] = rec.Capability
+		fields["session_ref"] = rec.SessionRef
+		if rec.ActorID != "" && rec.ActorID != rec.PrincipalID {
+			actorID = rec.ActorID
+			fields["session_principal"] = identityActor(rec.TenantID, rec.PrincipalID)
+		}
+		if rec.Reason != "" {
+			fields["reason"] = rec.Reason
+		}
+	}
+	payload, err = json.Marshal(fields)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return names[0], identityActor(rec.TenantID, actorID), payload, nil
 }
 
 // identityAuditSink is identity.AuditSink over the audit hash chain.
@@ -49,16 +100,12 @@ func (s identityAuditSink) Record(ctx context.Context, rec identity.AuditRecord)
 			s.result.WithLabelValues(label).Inc()
 		}
 	}()
-	if !uuidV7.MatchString(rec.TenantID) || !uuidV7.MatchString(rec.PrincipalID) {
-		return errIdentityAuditInvalid
-	}
-	action, ok := identityAuditActions[rec.Outcome]
-	if !ok || s.db == nil {
-		return errIdentityAuditInvalid
-	}
-	payload, err := json.Marshal(map[string]string{"issuer": rec.IssuerName, "event_type": action[1]})
+	action, actor, payload, err := identityAuditRow(rec)
 	if err != nil {
 		return err
+	}
+	if s.db == nil {
+		return errIdentityAuditInvalid
 	}
 	ctx, err = tenancy.WithTenant(ctx, rec.TenantID)
 	if err != nil {
@@ -72,9 +119,8 @@ func (s identityAuditSink) Record(ctx context.Context, rec identity.AuditRecord)
 	if err = tenancy.BindTx(ctx, tx); err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte("ent-harness/actor/v1:" + rec.TenantID + ":" + rec.PrincipalID))
 	if _, err = (audit.AuditWriter{}).AppendTx(ctx, tx, audit.Event{
-		TenantID: rec.TenantID, Actor: "principal:" + hex.EncodeToString(sum[:]), Action: action[0], Resource: "session",
+		TenantID: rec.TenantID, Actor: actor, Action: action, Resource: "session",
 		Outcome: rec.Result, RequestID: rec.ActionID, TraceID: rec.TraceID, PolicyBundle: "unbound", Payload: payload,
 	}); err != nil {
 		return err

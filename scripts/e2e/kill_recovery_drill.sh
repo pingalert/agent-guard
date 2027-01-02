@@ -81,7 +81,7 @@ node_version=$("$node_bin" --version)
 pnpm_version=$("$pnpm_bin" --version)
 [[ "$go_version" == "go1.27.5" ]] || { printf 'FAIL: Go 1.27.5 required (got %s)\n' "$go_version" >&2; exit 1; }
 [[ "$node_version" == "v24.21.0" ]] || { printf 'FAIL: Node 24.21.0 required (got %s)\n' "$node_version" >&2; exit 1; }
-[[ "$pnpm_version" == "12.4.2" ]] || { printf 'FAIL: pnpm 12.4.2 required (got %s)\n' "$pnpm_version" >&2; exit 1; }
+[[ "$pnpm_version" == "12.29.0" ]] || { printf 'FAIL: pnpm 12.29.0 required (got %s)\n' "$pnpm_version" >&2; exit 1; }
 
 commit=$(git rev-parse HEAD)
 # The evidence file itself is necessarily untracked (or modified) at the moment this

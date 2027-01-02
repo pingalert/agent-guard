@@ -4,6 +4,7 @@ package main
 // over the public services (graph.AgentRegistry, a2a.DelegationRegistry, ...), composed here.
 
 import (
+	"context"
 	sodwf "github.com/pingalert/agent-guard/internal/exec/temporal/sod"
 	"github.com/pingalert/agent-guard/internal/modules/governance/sod"
 	"github.com/pingalert/agent-guard/internal/modules/governance/sod/policystudio"
@@ -146,7 +147,7 @@ func mountGovernance(d *deps, h map[string]http.Handler) error {
 		if kerr != nil {
 			return kerr
 		}
-		hitlOpts = append(hitlOpts, hitl.WithKillGuard(hitlKill))
+		hitlOpts = append(hitlOpts, hitl.WithKillGuard(hitlKill), hitl.WithConsequence(d.hitlConsequence()))
 		h["modules/governance/hitl.NewHandler"] = hitl.NewHandler(hitl.NewService(d.db, hitlOpts...))
 		// maker-checker ChangeRequests wait on Temporal like HITL.
 		if changes, err = d.makerChecker(); err != nil {
@@ -177,6 +178,17 @@ var (
 	_ sodwf.Activities = sod.WorkflowActivities{}
 	_ sod.Workflows    = sodwf.Client{}
 )
+
+// hitlConsequence is the high_consequence read of the held-call views and decisions: the Tool
+// Gateway's own source (sod.ConsequenceSource over this database; a miss is true, a failed read an
+// error), the flag its two-approver check reads when its autonomy gate is on. Without a database it
+// is nil and every view's high_consequence is null.
+func (d *deps) hitlConsequence() func(ctx context.Context, tenantID, capability string, toolVersion int) (bool, error) {
+	if d.db == nil {
+		return nil
+	}
+	return sod.NewConsequenceSource(d.db).Read
+}
 
 // makerCheckerCap reads CONTROL_API_MAKER_CHECKER_FILE (the Helm fragment). Unset is the
 // invalid configuration (fail closed: every grant on an active chain needs security-lead); a
@@ -218,6 +230,8 @@ func (d *deps) makerChecker() (*sod.Service, error) {
 		sod.WithWorkflows(sodwf.Client{Starter: d.starter(d.temporal.taskQueue), Signaler: d.temporal.signals})}
 	// the change-request kinds break_glass and sod_matrix need oversight.maker_checker.
 	opts = append(opts, sod.WithKindAllowed(d.sodKindAllowed))
+	// an approved role_mapping change writes through this replica's role-mapping cache.
+	opts = append(opts, sod.WithRoleMappings(d.roleMappings(), d.cfg.bootstrapAdminGroup))
 	if d.objects != nil {
 		opts = append(opts, sod.WithObjects(d.objects))
 	}

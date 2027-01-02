@@ -2,9 +2,9 @@
 
 > **This UI is for demos.** It shows the governance features of PingAlert Agent Guard on the local demo stack:
 > agents and their runs, held calls and approvals, two-person changes, the kill switch, policy decisions and the
-> audit log, each as one of the seeded people sees it. It is not a supported production interface. The product
-> surface is the control API and the SDKs; this UI calls the same API with the signed-in person's session, and
-> the server checks every action.
+> audit log, each as one of the seeded people sees it. It is not for production: the product's web interface is
+> the [console](../console/). This UI calls the same API with the signed-in person's session, and the server checks
+> every action.
 
 ## Run it
 

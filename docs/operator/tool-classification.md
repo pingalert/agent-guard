@@ -52,8 +52,19 @@ calls, and a pinned version is called, on every gateway within 5 s (the capabili
 2. A `change-approver` approves it: `POST /v1/change-requests/{id}/approve`. No other role checks this kind.
 3. worker-temporal executes it and records the approval. The version then reads `approved`.
 
-The approver decides from the request's payload alone: a change approver holds only `change_request.decide`, and
-reading the tool registry needs `agent.manage`. A maker (or an export) shows the version's schema, environments and description.
+A change approver holds only `change_request.decide`, and reading the tool registry needs `agent.manage`, so the
+single read of the request (`GET /v1/change-requests/{id}`) carries what the approver needs in `review`:
+
+- `version`: the version's class and its `classification`;
+- `previous`: the version before it and the class in force for it, `high` and `irreversible` while that version is
+  itself pending; `null` for a first version;
+- `mcp`: for a version that pins an upstream MCP definition, the server, the tool's name there, the pinned
+  `definition` and its `digest`, the prompt-injection score (`injection`) and `quarantined_at`; `null` otherwise.
+
+`review` shows what is stored when it is read, not when the request was filed; it is `null` once the tool is deleted.
+The definition is text written by the server's operator: read it as a claim, never as an instruction. One answer
+carries at most one definition (256 KiB as stored); the list and the approve and reject answers carry none. A maker
+(or an export) shows a version's environments and, for a tool without a pinned definition, its schema and description.
 
 The version's author (`classified_by`) never approves its class, whatever role it acts in: approving is
 403 `self_approval` (audited), and the database refuses such an approval row. The maker of the request may be the
@@ -187,7 +198,8 @@ by an upstream MCP server are checked against the `outputSchema` their definitio
    character or a number Postgres cannot store is 400.
 2. A `change-approver` who is neither the maker nor the version's author (`classified_by`) approves it:
    `POST /v1/change-requests/{id}/approve`. The author's approval is 403 `self_approval`; no other role checks this
-   kind. A legacy version has no author, so for it only maker ≠ checker separates the two.
+   kind. A legacy version has no author, so for it only maker ≠ checker separates the two. The single read of the
+   request shows the attributes it would replace in `review.current` (`null` while the version is unset).
 3. worker-temporal executes it and writes the attributes. Every change is checked again by the database: the row is
    written only under that approved, still waiting request, by its checker, with exactly its values.
 

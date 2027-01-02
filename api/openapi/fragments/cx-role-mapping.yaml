@@ -1,0 +1,177 @@
+# the tenant's IdP group to role mapping. Fragment only: composed into api/openapi/platform-v1.yaml by
+# the CX owner glob (--glob 'api/openapi/fragments/cx-*.yaml'). Inline block-style schemas only.
+# Backed by internal/shared/rbac/rolemap (http.go). Nothing here writes: a change is a role_mapping change request
+# (POST /v1/change-requests, p4-maker-checker.yaml) or the first-run setup save.
+paths:
+  /v1/identity/role-mapping:
+    get:
+      operationId: getIdentityRoleMapping
+      security:
+        - sessionCookie: []
+      summary: The tenant's current role mapping and the install's bootstrap admin group (directory.read or entitlement.manage)
+      description: >-
+        The latest revision of the tenant's role mapping (which IdP group grants which role, and the order that
+        settles a user in several mapped groups), and the install's bootstrap admin group, which is never part of the
+        mapping. A tenant with no stored mapping answers revision 0 with null document, digest, source, change_id,
+        created_by and created_at. bootstrap_admin_group is null when the install sets none. The tenant comes only from
+        the verified identity. Identity and capability are checked before the query; any query parameter is 400.
+        Nothing is written. Cache-Control is no-store.
+      responses:
+        '200':
+          description: The latest revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, document, digest, source, change_id, created_by, created_at, bootstrap_admin_group]
+                properties:
+                  revision:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                  document:
+                    type: [object, 'null']
+                    required: [groups, precedence]
+                    properties:
+                      groups:
+                        type: object
+                        description: IdP group name to role
+                        additionalProperties:
+                          type: string
+                          enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                      precedence:
+                        type: array
+                        description: The roles in the order that settles a user in several mapped groups (empty when unset)
+                        items:
+                          type: string
+                  digest:
+                    type: [string, 'null']
+                    description: sha256 of the canonical document
+                  source:
+                    type: [string, 'null']
+                    enum: [seed, setup, change_request, null]
+                  change_id:
+                    type: [string, 'null']
+                    description: The change request that wrote the revision (source change_request only)
+                  created_by:
+                    type: [string, 'null']
+                    description: The principal that wrote the revision (the checker for a change request; null for the seed)
+                  created_at:
+                    type: [string, 'null']
+                    format: date-time
+                  bootstrap_admin_group:
+                    type: [string, 'null']
+        '400':
+          description: A query parameter was given
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller holds neither directory.read nor entitlement.manage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Role-mapping store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+  /v1/identity/role-mapping/history:
+    get:
+      operationId: getIdentityRoleMappingHistory
+      security:
+        - sessionCookie: []
+      summary: The tenant's role-mapping revisions, newest first, 50 per page (directory.read or entitlement.manage)
+      description: >-
+        The tenant's role-mapping revisions, newest first, 50 per page. cursor is a revision: the page holds the
+        revisions below it. next_cursor is the last revision of a full page as a decimal string, null on the last page.
+        A tenant with no stored mapping answers an empty list. The tenant comes only from the verified identity.
+        Identity and capability are checked before the query. An empty cursor is treated as absent; a cursor that is
+        not a positive decimal revision without a leading zero, a repeated cursor or any other parameter is 400.
+        Nothing is written. Cache-Control is no-store.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]{0,18}$'
+      responses:
+        '200':
+          description: One page of revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [revision, document, digest, source, change_id, created_by, created_at]
+                      properties:
+                        revision:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        document:
+                          type: object
+                          required: [groups, precedence]
+                          properties:
+                            groups:
+                              type: object
+                              additionalProperties:
+                                type: string
+                            precedence:
+                              type: array
+                              items:
+                                type: string
+                        digest:
+                          type: string
+                        source:
+                          type: string
+                          enum: [seed, setup, change_request]
+                        change_id:
+                          type: [string, 'null']
+                        created_by:
+                          type: [string, 'null']
+                        created_at:
+                          type: string
+                          format: date-time
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          description: Unknown or repeated query parameter, or a bad cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller holds neither directory.read nor entitlement.manage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Role-mapping store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'

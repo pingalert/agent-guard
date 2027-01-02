@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pingalert/agent-guard/internal/shared/types"
+	"github.com/lib/pq"
 )
 
 // Every query runs in a tenant-bound transaction (tenancy.BindTx); RLS on app.tenant_id
@@ -208,31 +209,30 @@ func insertCoApproval(ctx context.Context, tx *sql.Tx, tenantID, approvalID, app
 	return err
 }
 
+// agentOwnersQuery lists the sponsors of the requesting agent, each with whether it is a person of the directory of
+// the request's tenant: $1 the requester, $2 the request's run, $3 the request's tenant.
+const agentOwnersQuery = `WITH s AS (SELECT a.sponsor_principal_id AS id, a.tenant_id FROM agents a WHERE a.id = $1::uuid AND a.tenant_id = $3::uuid
+		UNION SELECT a.sponsor_principal_id, a.tenant_id FROM agent_runs ar JOIN agent_versions av ON av.id = ar.agent_version_id AND av.tenant_id = ar.tenant_id
+			JOIN agents a ON a.id = av.agent_id AND a.tenant_id = av.tenant_id WHERE ar.id = $2::uuid AND ar.tenant_id = $3::uuid)
+	SELECT s.id::text, CASE WHEN p.id IS NULL THEN '' ELSE 'listed' END
+	FROM s LEFT JOIN principals p ON p.id = s.id AND p.tenant_id = s.tenant_id AND p.kind = 'user'`
+
 // agentOwners are the sponsors of the requesting agent: the agent the requester principal
 // is, and the agent of the request's run.
-func agentOwners(ctx context.Context, tx *sql.Tx, requester, agentRun string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.sponsor_principal_id::text FROM agents a WHERE a.id = $1::uuid
-		UNION SELECT a.sponsor_principal_id::text FROM agent_runs ar JOIN agent_versions av ON av.id = ar.agent_version_id AND av.tenant_id = ar.tenant_id
-			JOIN agents a ON a.id = av.agent_id AND a.tenant_id = av.tenant_id WHERE ar.id = $2::uuid`, requester, agentRun)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var owner string
-		if err = rows.Scan(&owner); err != nil {
-			return nil, err
-		}
-		out = append(out, owner)
-	}
-	return out, rows.Err()
+func agentOwners(ctx context.Context, tx *sql.Tx, tenantID, requester, agentRun string) (owners, error) {
+	var out owners
+	err := eachRow(ctx, tx, func(owner, listed, _ string) {
+		out.ids, out.listed = append(out.ids, owner), out.listed || listed != ""
+	}, agentOwnersQuery, requester, agentRun, tenantID)
+	return out, err
 }
 
-// coApprovers are the recorded co-approvers of one request for exactly this call digest.
-func coApprovers(ctx context.Context, tx *sql.Tx, approvalID, callDigest string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT approver_principal_id::text FROM hitl_approval_co_approvals WHERE approval_id = $1::uuid AND call_digest = $2`,
-		approvalID, callDigest)
+// coApprovers are the recorded co-approvers of one request of tenantID for exactly this call
+// digest, oldest first (the Tool Gateway's lookup; the view batches the same filters).
+func coApprovers(ctx context.Context, tx *sql.Tx, tenantID, approvalID, callDigest string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT approver_principal_id::text FROM hitl_approval_co_approvals
+		WHERE approval_id = $1::uuid AND call_digest = $2 AND tenant_id = $3::uuid
+		ORDER BY decided_at, approver_principal_id`, approvalID, callDigest, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +246,117 @@ func coApprovers(ctx context.Context, tx *sql.Tx, approvalID, callDigest string)
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// View reads (viewFactsOf): one batched query per kind, whatever the number of requests, each row
+// bound to its request's own tenant (never caller input) on top of the RLS that binds the
+// transaction to the caller's tenant. They apply the filters the Tool Gateway's lookup applies
+// (agentOwners, coApprovers): the owners are the sponsors of the agent the requester is and of the
+// run's agent, and the co-approvers are those of exactly the request's call digest, oldest first.
+
+// viewAgentsQuery names the agent of each request's run: $1 the request ids, $2 their runs, $3
+// their tenants.
+const viewAgentsQuery = `SELECT q.id::text, a.id::text, a.name
+	FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS q(id, run, tenant)
+	JOIN agent_runs ar ON ar.id = q.run AND ar.tenant_id = q.tenant
+	JOIN agent_versions av ON av.id = ar.agent_version_id AND av.tenant_id = ar.tenant_id
+	JOIN agents a ON a.id = av.agent_id AND a.tenant_id = av.tenant_id`
+
+// viewCoApproversQuery lists each request's co-approvers for its call digest, oldest first: $1
+// the request ids, $2 their tenants, $3 their call digests.
+const viewCoApproversQuery = `SELECT q.id::text, c.approver_principal_id::text
+	FROM unnest($1::uuid[], $2::uuid[], $3::text[]) AS q(id, tenant, digest)
+	JOIN hitl_approval_co_approvals c ON c.approval_id = q.id AND c.tenant_id = q.tenant AND c.call_digest = q.digest
+	ORDER BY c.decided_at, c.approver_principal_id`
+
+// viewOwnersQuery lists each request's agent owners, each with whether it is a person of the directory:
+// $1 the request ids, $2 their requesters, $3 their runs, $4 their tenants.
+const viewOwnersQuery = `WITH q AS (SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[]) AS q(id, requester, run, tenant)),
+	s AS (SELECT q.id, q.tenant, a.sponsor_principal_id AS sponsor FROM q JOIN agents a ON a.id = q.requester AND a.tenant_id = q.tenant
+		UNION
+		SELECT q.id, q.tenant, a.sponsor_principal_id FROM q
+			JOIN agent_runs r ON r.id = q.run AND r.tenant_id = q.tenant
+			JOIN agent_versions av ON av.id = r.agent_version_id AND av.tenant_id = r.tenant_id
+			JOIN agents a ON a.id = av.agent_id AND a.tenant_id = av.tenant_id)
+	SELECT s.id::text, s.sponsor::text, CASE WHEN p.id IS NULL THEN '' ELSE 'listed' END
+	FROM s LEFT JOIN principals p ON p.id = s.sponsor AND p.tenant_id = s.tenant AND p.kind = 'user'`
+
+// viewFactsOf reads the facts of the requests' views in the caller's tenant-bound transaction, by
+// request id: the run's agent, the co-approvers and, for the requests in needOwners (the
+// high-consequence ones), the agent owners and the recorded identities of the approvers. A failed read
+// returns the step that failed (agent, co_approvers, owners or approvers).
+func viewFactsOf(ctx context.Context, tx *sql.Tx, items []ApprovalRequest, needOwners map[string]bool) (map[string]viewFacts, string, error) {
+	facts := make(map[string]viewFacts, len(items))
+	ids, runs, tenants, digests := make([]string, 0, len(items)), make([]string, 0, len(items)), make([]string, 0, len(items)),
+		make([]string, 0, len(items))
+	var ownerIDs, ownerRequesters, ownerRuns, ownerTenants []string
+	for _, r := range items {
+		facts[r.ID] = viewFacts{}
+		ids, runs, tenants = append(ids, r.ID), append(runs, r.AgentRunID), append(tenants, r.TenantID)
+		digests = append(digests, CallDigest(r.TenantID, r.AgentRunID, r.Capability, r.ToolVersion, r.ArgsSHA256))
+		if needOwners[r.ID] {
+			ownerIDs, ownerRequesters = append(ownerIDs, r.ID), append(ownerRequesters, r.RequesterPrincipalID)
+			ownerRuns, ownerTenants = append(ownerRuns, r.AgentRunID), append(ownerTenants, r.TenantID)
+		}
+	}
+	if len(items) == 0 {
+		return facts, "", nil
+	}
+	if err := eachRow(ctx, tx, func(id, agentID, name string) {
+		f := facts[id]
+		f.agentID, f.agentName = agentID, name
+		facts[id] = f
+	}, viewAgentsQuery, pq.Array(ids), pq.Array(runs), pq.Array(tenants)); err != nil {
+		return nil, "agent", err
+	}
+	if err := eachRow(ctx, tx, func(id, approver, _ string) {
+		f := facts[id]
+		f.coApprovers = append(f.coApprovers, approver)
+		facts[id] = f
+	}, viewCoApproversQuery, pq.Array(ids), pq.Array(tenants), pq.Array(digests)); err != nil {
+		return nil, "co_approvers", err
+	}
+	if len(ownerIDs) > 0 {
+		if err := eachRow(ctx, tx, func(id, owner, listed string) {
+			f := facts[id]
+			f.owners.ids, f.owners.listed = append(f.owners.ids, owner), f.owners.listed || listed != ""
+			facts[id] = f
+		}, viewOwnersQuery, pq.Array(ownerIDs), pq.Array(ownerRequesters), pq.Array(ownerRuns), pq.Array(ownerTenants)); err != nil {
+			return nil, "owners", err
+		}
+		who, err := approverIdentities(ctx, tx, ownerIDs, ownerTenants)
+		if err != nil {
+			return nil, "approvers", err
+		}
+		for id := range who {
+			f := facts[id]
+			f.approvers = who[id]
+			facts[id] = f
+		}
+	}
+	return facts, "", nil
+}
+
+// eachRow runs query and calls fn with each row's two or three text columns ("" for a missing third).
+func eachRow(ctx context.Context, tx *sql.Tx, fn func(a, b, c string), query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var a, b, c string
+		dest := []any{&a, &b, &c}[:len(columns)]
+		if err = rows.Scan(dest...); err != nil {
+			return err
+		}
+		fn(a, b, c)
+	}
+	return rows.Err()
 }
 
 // runEnded reports whether the agent run is no longer running (cancelled, failed, succeeded or

@@ -22,6 +22,20 @@
 # request of another tenant. Mutations are idempotent per trusted idempotency key: a
 # replay returns the original, the same key for a different request is 409. Unknown
 # fields (for example a maker-checker change) are 400.
+# Every answer that carries the held-call view (list, get, create, approve, deny, co-approve)
+# also names the run's agent, the tool version's high_consequence flag, the co-approvers and
+# the co-approvals still needed, as of that answer. POST /v1/approvals/{id}/co-approve records
+# the HITL second approver of a high-consequence call: two distinct approvers, neither the
+# requester nor the agent owner; the Tool Gateway looks the record up itself by call digest.
+# The agent owner is recognised under their sign-in id and their directory id. Co-approve, and
+# approve of a high-consequence call, answer 403 with details reason=approver_is_sponsor, or
+# reason=approver_unknown when the sponsor is a person of the directory and the caller is not
+# found there; the request stays pending. A tool version without a flag counts as
+# high-consequence; when the flag of a refused approver cannot be read the answer is 503.
+# A replay returns the original request with its current facts. A co-approver who later loses
+# the role or is deprovisioned still counts, in the view and at the gateway alike. An approved
+# request that still needs co-approvals cannot be repaired (co-approve is 412): its resume is
+# refused and the call must be filed again.
 paths:
   /v1/approvals:
     get:
@@ -49,7 +63,7 @@ paths:
                     type: array
                     items: &hitlView
                       type: object
-                      required: [id, tenant_id, kind, agent_run_id, capability, tool_version, resource, environment, args_ref, args_sha256, risk_score, risk_breakdown, state, requester_principal_id, decider_principal_id, created_at, expires_at, decided_at, token_state, resume_state, resumed_at]
+                      required: [id, tenant_id, kind, agent_run_id, capability, tool_version, resource, environment, args_ref, args_sha256, risk_score, risk_breakdown, state, requester_principal_id, decider_principal_id, created_at, expires_at, decided_at, token_state, resume_state, resumed_at, agent_id, agent_name, high_consequence, co_approver_principal_ids, co_approvals_needed]
                       properties:
                         id:
                           type: string
@@ -141,6 +155,40 @@ paths:
                         resumed_at:
                           type: [string, 'null']
                           format: date-time
+                        agent_id:
+                          type: [string, 'null']
+                          format: uuid
+                          description: The agent of the request's run, in the request's tenant; null when that run has no row there
+                        agent_name:
+                          type: [string, 'null']
+                          description: That agent's current name (also once the agent is deleted); null with agent_id
+                        high_consequence:
+                          type: [boolean, 'null']
+                          description: >-
+                            The operator-declared high_consequence flag of this tool version as of this answer
+                            (not frozen when the call was held), as the Tool Gateway reads it: a tool version with
+                            no declared flag counts as high-consequence, and a failed read also counts as
+                            high-consequence. Null when the server has no consequence source. With the gateway's
+                            autonomy gate on, a high-consequence call resumes only with two distinct qualifying
+                            approvers; a resume refused because the flag changed is final
+                        co_approver_principal_ids:
+                          type: array
+                          items:
+                            type: string
+                            format: uuid
+                          description: >-
+                            The principals that co-approved this exact call (bound to its call digest), oldest
+                            first; always empty when the caller is the requesting agent
+                        co_approvals_needed:
+                          type: integer
+                          minimum: 0
+                          description: >-
+                            As of this answer, 0 unless high_consequence is true. Pending: how many more
+                            co-approvals the gateway's two-approver check needs before a deciding approver who is
+                            neither the requester, an agent owner nor a co-approver. Approved: 0 when the recorded
+                            decider and co-approvers satisfy the check, otherwise the qualifying approvers still
+                            missing (at least 1; the resume is refused). Denied or expired: the pending count, for
+                            information only
         '400': &hitlInvalid
           description: >-
             Unknown query parameter or field, malformed or missing field, unsafe idempotency key, or (create) a
@@ -151,7 +199,10 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403': &hitlForbidden
-          description: Caller lacks agent.manage, files a request for another principal's call, or decides its own request (separation of duties)
+          description: >-
+            Caller lacks agent.manage, files a request for another principal's call, or decides its own request
+            (separation of duties); or approves a high-consequence call of an agent they sponsor (details
+            reason=approver_is_sponsor) or may sponsor (reason=approver_unknown)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404': &hitlNotFound
           description: agp.identity or exec.temporal off, or the request is unknown or belongs to another tenant (indistinguishable)
@@ -451,3 +502,130 @@ paths:
         '409': *hitlConflict
         '412': *hitlPrecondition
         '503': *hitlUnavailable
+  /v1/approvals/{id}/co-approve:
+    post:
+      operationId: postApprovalsByIdCoApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Record a second approver of a pending HITL approval (never the requester or the agent owner); the request stays pending
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The approval request (state unchanged), with this co-approval in co_approver_principal_ids
+          content: {application/json: {schema: *hitlView}}
+        '409':
+          description: Idempotency key reused or already co-approved (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: Not pending or past its deadline (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: >-
+            Caller lacks approval.decide, filed the request, sponsors the agent (details reason=approver_is_sponsor) or
+            may sponsor it (reason=approver_unknown) (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string

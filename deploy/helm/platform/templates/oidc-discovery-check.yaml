@@ -1,0 +1,88 @@
+{{- /*
+The install-time OIDC discovery check. Before every install and upgrade, a hook Job
+runs the control-api image as --mode=check-oidc-discovery: it fetches <idp.issuer>/.well-known/openid-configuration
+(10 s), applies the sign-in path's discovery rules (oidc.CheckDiscovery) and exits 0, or 1 with one line naming the
+failure, so `helm install` fails before anything else is created. It renders exactly when control-api renders OIDC
+(idp.protocol oidc and an issuer) outside topologies local and ci, whose test IdPs are not reachable before the
+release exists. The hook NetworkPolicy (weight -31) exists before the Job (weight -30), and both before the migrate
+hooks (-20, -10): under the chart's default-deny an upgrade's hook pod reaches only DNS and the issuer's port (443 for
+an https issuer without a port); on a first install the chart's default-deny does not exist yet, so the policy
+confines the pod only on an upgrade or under a default-deny the namespace already has. The Job keeps delete policy
+before-hook-creation, as the migrate hooks: it and its log stay until the next install or upgrade (kubectl logs
+job/platform-oidc-discovery-check). The policy also has hook-succeeded: Helm deletes it once every hook of the event
+succeeded, and before-hook-creation replaces any copy at the next install or upgrade; what Helm does with it after a
+failed hook is not relied on. The pod deadline
+(180 s) covers the image pull and scheduling; the check itself stops after 10 s.
+*/ -}}
+{{- $idp := .Values.idp | default dict }}
+{{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+{{- if and $oidcOn (not (has (toString .Values.topology) (list "local" "ci"))) }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-oidc-discovery-check
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-31"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      batch.kubernetes.io/job-name: platform-oidc-discovery-check
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        {{- include "platform.anyPeer" . | nindent 8 }}
+      ports:
+        - port: {{ include "platform.urlPort" $idp.issuer }}
+          protocol: TCP
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: platform-oidc-discovery-check
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-30"
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    metadata:
+      labels:
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: {{ .Values.controlApi.image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["--mode=check-oidc-discovery"]
+          env:
+            - name: CONTROL_API_OIDC_ISSUER
+              value: {{ $idp.issuer | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+{{- end }}

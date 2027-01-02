@@ -37,8 +37,12 @@ import (
 	shareddelegation "github.com/pingalert/agent-guard/internal/shared/delegation"
 	"github.com/pingalert/agent-guard/internal/shared/directory"
 	"github.com/pingalert/agent-guard/internal/shared/edition"
+	"github.com/pingalert/agent-guard/internal/shared/identity"
+	"github.com/pingalert/agent-guard/internal/shared/identity/scim"
+	"github.com/pingalert/agent-guard/internal/shared/identity/setup"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
 	"github.com/pingalert/agent-guard/internal/shared/rbac/binding"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 	"github.com/pingalert/agent-guard/internal/shared/ssf"
 )
 
@@ -111,9 +115,9 @@ var mountInventory = []inventoryEntry{
 	{Constructor: "modules/governance/graph.NewHandler", Plane: planeGovernance, Packs: packs(graph.Pack), Routes: []string{
 		"GET /v1/agents/capability-graph"}},
 	{Constructor: "modules/governance/contextfw.NewHandler", Plane: planeGovernance, Packs: packs(contextfw.Pack), Routes: []string{
-		"GET /v1/context/sources/{source_id}/acl", "PUT /v1/context/sources/{source_id}/acl", "POST /v1/context/retrievals"}},
+		"GET /v1/context/sources", "GET /v1/context/sources/{source_id}/acl", "PUT /v1/context/sources/{source_id}/acl", "POST /v1/context/retrievals"}},
 	{Constructor: "modules/governance/contextfw.NewIFCHandler", Plane: planeGovernance, Packs: packs(contextfw.Pack), Routes: []string{
-		"PUT /v1/context/destinations", "POST /v1/context/flow-decisions"}},
+		"GET /v1/context/destinations", "PUT /v1/context/destinations", "POST /v1/context/flow-decisions"}},
 	{Constructor: "modules/governance/hitl.NewHandler", Plane: planeGovernance, Packs: packs(shareddelegation.Pack, packExecTemporal), Routes: []string{
 		"POST /v1/approvals", "GET /v1/approvals", "GET /v1/approvals/{id}", "GET /v1/approvals/{id}/arguments", "GET /v1/approvals/{id}/result",
 		"POST /v1/approvals/{id}/approve", "POST /v1/approvals/{id}/deny", "POST /v1/approvals/{id}/co-approve"}},
@@ -171,6 +175,10 @@ var mountInventory = []inventoryEntry{
 		"POST /v1/kill", "GET /v1/kill", "GET /v1/kill/{id}", "POST /v1/kill/{id}/ack", "POST /v1/kill/{id}/reenable"}},
 	// the tenant's principal directory (active users), for the UI's people pickers.
 	{Constructor: "shared/directory.NewHandler", Plane: planeShared, Routes: []string{directory.Route}},
+	// A person, their groups and mapped role for the console's People screen (entitlement.manage), core, no pack.
+	{Constructor: "shared/directory.NewPersonHandler", Plane: planeShared, Routes: []string{directory.PersonRoute}},
+	// the tenant's role mapping and its history (api/openapi/fragments/cx-role-mapping.yaml), core, no pack.
+	{Constructor: "shared/rbac/rolemap.NewHandler", Plane: planeShared, Routes: rolemap.Routes},
 	// resource-scoped role bindings (api/openapi/fragments/cx-role-bindings.yaml), core RBAC, no pack.
 	{Constructor: "shared/rbac/binding.NewHandler", Plane: planeShared, Routes: binding.Routes},
 	{Constructor: "exec/modelgw.Register", Plane: planeShared, Packs: packs(modelgw.PackID), Routes: []string{modelgw.RoutePattern}},
@@ -181,10 +189,21 @@ var mountInventory = []inventoryEntry{
 	// the policy decision log tool-gw writes with every decision (pack agp.policy).
 	{Constructor: "shared/audit/decisionlog.NewHandler", Plane: planeShared, Packs: packs(decisionlog.Pack), Routes: []string{decisionlog.ListRoute, decisionlog.SummaryRoute, decisionlog.DetailRoute}},
 	{Constructor: "shared/identity.NewHandler", Plane: planeShared, Chain: chainPublic, Routes: []string{
-		"GET /auth/login", "GET /auth/callback", "POST /auth/callback", "POST /auth/logout", "GET /auth/session"}},
+		"GET /auth/login", "GET /auth/callback", "POST /auth/callback", "POST /auth/logout", "GET /auth/session",
+		// Console P0-2: the caller's own sessions; the handler authenticates the cookie and checks CSRF itself.
+		"GET /auth/sessions", "DELETE /auth/sessions/{ref}", "POST /auth/sessions/revoke-all"}},
+	{Constructor: "shared/identity.NewSetupStatusHandler", Plane: planeShared, Chain: chainPublic, Routes: []string{"GET /auth/setup-status"}},
+	// The install's identity provider for the console's Identity provider screen (entitlement.manage), core, no pack.
+	{Constructor: "shared/identity.NewProviderHandler", Plane: planeShared, Routes: []string{identity.ProviderRoute}},
+	// Console P0-2, P0-3: a person's sessions, listed and ended by session.manage (core identity, no pack).
+	{Constructor: "shared/identity.NewPrincipalSessionsHandler", Plane: planeShared, Routes: identity.PrincipalSessionsRoutes},
 	{Constructor: "shared/identity/scim.NewHandler", Plane: planeShared, Chain: chainOwnAuth, Routes: []string{
 		"POST /scim/v2/Users", "GET /scim/v2/Users/{id}", "PUT /scim/v2/Users/{id}", "PATCH /scim/v2/Users/{id}", "DELETE /scim/v2/Users/{id}",
 		"POST /scim/v2/Groups", "GET /scim/v2/Groups/{id}", "DELETE /scim/v2/Groups/{id}"}},
+	// SCIM bearer tokens minted, listed and revoked through the API (entitlement.manage), core, no
+	// pack; composed only with CONTROL_API_SCIM=enabled (scim_tokens.go), else 503.
+	{Constructor: "shared/identity/scim.NewTokenHandler", Plane: planeShared, Routes: scim.TokenRoutes},
+	{Constructor: "shared/identity/setup.NewHandler", Plane: planeShared, Routes: setup.Routes},
 	{Constructor: "shared/statuspage.Handler", Plane: planeShared, Chain: chainPublic, Routes: []string{"GET /status"}},
 	{Constructor: "shared/telemetry.Readiness", Plane: planeShared, Chain: chainPublic, Routes: []string{"GET /readyz"}},
 	// the SSF/CAEP receiver (api/openapi/fragments/cx-ssf-receiver.yaml). Public at the HTTP layer:

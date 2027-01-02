@@ -52,9 +52,9 @@ function sources(dir: string): string[] {
 }
 
 describe('the matrix fixture', () => {
-  it('the matrix fixture reads: eight roles and the 22 actions of rbac.matrix.v2', () => {
+  it('the matrix fixture reads: eight roles and the 23 actions of rbac.matrix.v2', () => {
     expect(ROLES).toEqual(['admin', 'operator', 'reviewer', 'adjudicator', 'agent-owner', 'auditor', 'security-lead', 'change-approver']);
-    expect(matrix.actions).toHaveLength(22);
+    expect(matrix.actions).toHaveLength(23);
     expect(matrix.scoped).toEqual({ 'agent-owner': ['delegation.revoke', 'approval.deny', 'riskcontext.reject'] });
   });
 });

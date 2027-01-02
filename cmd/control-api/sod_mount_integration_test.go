@@ -31,9 +31,9 @@ const (
 
 func TestCompositionMakerCheckerMount(t *testing.T) {
 	fx := newCompFx(t, true)
-	fx.d.cfg.roleMap.groups["sod-ops"] = "operator"
-	fx.d.cfg.roleMap.groups["sod-auditors"] = "auditor"
-	fx.d.cfg.roleMap.groups["sod-approvers"] = "change-approver"
+	fx.d.roles.(fixedRoles).doc.Groups["sod-ops"] = "operator"
+	fx.d.roles.(fixedRoles).doc.Groups["sod-auditors"] = "auditor"
+	fx.d.roles.(fixedRoles).doc.Groups["sod-approvers"] = "change-approver"
 	store := fx.d.sessions.(interface {
 		PutSession(context.Context, identity.Session, time.Duration) error
 	})

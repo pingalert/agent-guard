@@ -145,6 +145,9 @@ func validPayload(kind Kind, now time.Time) map[string]any {
 	case KindSoDMatrix:
 		return map[string]any{"matrix": map[string]any{"policy_change": map[string]any{"makers": []any{"admin"}, "required_checkers": json.Number("2")}},
 			"base_version": json.Number("0")}
+	case KindRoleMapping:
+		return map[string]any{"document": map[string]any{"groups": map[string]any{"platform-admins": "admin", "platform-approvers": "change-approver"},
+			"precedence": []any{"admin", "change-approver"}}, "base_revision": json.Number("0")}
 	}
 	return nil
 }

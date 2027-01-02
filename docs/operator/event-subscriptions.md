@@ -38,8 +38,10 @@ environment including SaaS, dedicated, hybrid and air-gapped installs: an entry 
 that names one is refused at create. A public name that resolves to a private address is refused only at delivery
 (`DialControl`), not at create: creation never touches the network.
 
-The Helm chart does not set this variable or the publisher's delivery variables yet, so in
-a chart install every create is refused and nothing is delivered.
+In a chart install, `controlApi.eventSubscriptions.allowedHosts` sets this variable, and the same list goes to the
+publisher once its delivery is on (below, "Chart values"). The list is empty by default, so every create is refused
+until you fill it. The render refuses an entry that would stop a binary at boot, any IP address (public ones too) and
+the vendor token hosts.
 
 Narrowing the allow-list leaves stored subscriptions active. Delivery re-checks every subscription with `ValidEndpoint`
 before each send and ends any delivery that fails it dead with the reason `endpoint_refused`; a tenant administrator
@@ -76,8 +78,8 @@ table's CHECK ties the prefix to the row's tenant. No secret value is accepted, 
 
 Tenants cannot provision secrets themselves. The operator places each secret in outbox-publisher's webhook secret
 directory (`OUTBOX_WEBHOOK_SECRET_DIR`): the operator projects the tenant secret's key to the path `tenants/<tenant_id>/event-subscriptions/<name>`
-under the publisher's secret directory (Helm `items[].path`, as tool-gw does for its per-tenant secrets). A
-Kubernetes Secret key cannot contain `/`, but a projected path can.
+under the publisher's secret directory. A Kubernetes Secret key cannot contain `/`, but the path it is mounted at can:
+the Helm chart mounts one Secret whose keys are the plain names (below, "Chart values").
 
 ## The cap
 
@@ -120,6 +122,50 @@ is off unless all of these are set; a bad value stops the publisher at boot:
 | `OUTBOX_WEBHOOKS_ENABLED` | `true` turns delivery on. Any other value, or none, leaves it off. |
 | `OUTBOX_WEBHOOK_ALLOWED_HOSTS` | The publisher's own allow-list, in the same format and with the same rules as control-api's. It should equal control-api's list plus, for the vendor sinks, the token endpoints' hosts (`login.microsoftonline.com:443`, `oauth2.googleapis.com:443`). Never add the token hosts to control-api's list, where a tenant could name them as an endpoint. An endpoint outside it is never sent to. |
 | `OUTBOX_WEBHOOK_SECRET_DIR` | An absolute directory holding the signing secrets at `tenants/<tenant_id>/event-subscriptions/<name>`. Only the publisher's own tenant's names are read, through `os.Root`: a path or symbolic link that leads outside the directory is refused, and one that stays inside it (a Kubernetes projected volume's `..data/` links) is followed. Each publisher's directory must hold only `tenants/<OUTBOX_TENANT_ID>/event-subscriptions/`: never project another tenant's secrets into it. |
+
+### Chart values
+
+| Value (`deploy/helm/platform/values.yaml`) | Default | Meaning |
+|---|---|---|
+| `controlApi.eventSubscriptions.allowedHosts` | `[]` | The allow-list, a list of lowercase `host:port` with public DNS names: no IP address, no private name, no vendor token host. It sets `CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS` and, with delivery on, `OUTBOX_WEBHOOK_ALLOWED_HOSTS`. |
+| `outboxPublisher.webhooks.enabled` | `false` | Turns delivery on. |
+| `outboxPublisher.webhooks.secretName` | `""` | The Secret holding the signing secrets, one key per name (`<name>`, no path). It must be a Secret of its own: a tenant can name any key in it. |
+| `outboxPublisher.webhooks.tokenHosts` | `[]` | For the vendor sinks: `login.microsoftonline.com:443`, `oauth2.googleapis.com:443` or both, added to the publisher's list only. |
+
+The render fails when delivery is on without `outboxPublisher.enabled`, an allowed host, a Secret of its own, or an
+install tenant. The install tenant needs an OIDC identity provider (`idp.protocol: oidc` and `idp.issuer`), and in
+`local` and `ci` also `tenant.id`. So `hybrid-dp`, whose values set no identity provider, refuses delivery:
+subscriptions belong to the control plane, so turn it on there. `airgap` refuses the publisher itself.
+The render recognises only the Secrets of the publisher, control-api and the SIEM export; it cannot tell that another
+Secret is in use.
+
+The list alone does not deliver. With `allowedHosts` set and delivery off, tenants can create subscriptions, but nothing
+is sent and each delivery log stays empty. **Turning delivery on sends the backlog:** every event of a subscribed type
+emitted since each active subscription was created, and for an audit stream every audit row since then. Tell the
+receivers first, or have the tenants delete and create the subscriptions again just before.
+
+To turn delivery on:
+
+1. Have the publisher running. It needs `outboxPublisher.enabled`, `image` (a digest), `sinkURL`, `sinkAllowedHost` and
+   `secretName`, a Secret with the keys `tenant-id`, `database-url` and `sink-token`. The install-wide sink is required
+   even when you want only tenant subscriptions.
+2. Create the signing Secret in the release namespace, with one key per name your tenant's subscriptions use. A
+   subscription whose `secret_ref` ends in `/orders-hook` needs the key `orders-hook`.
+3. Check that the key `tenant-id` of the publisher's own Secret is the install's tenant, the value of
+   `CONTROL_API_INSTALL_TENANT_ID` in the rendered control-api Deployment.
+4. Set the values and upgrade. The publisher's NetworkPolicy then admits egress to public addresses on the ports of the
+   list. A NetworkPolicy cannot name a host: the publisher itself refuses unlisted hosts and private addresses.
+5. Read a subscription's delivery log after the next event of its type.
+
+The whole Secret is mounted read-only, so keep only this tenant's signing secrets in it. A key added or replaced later
+reaches the publisher without an upgrade, once the kubelet refreshes the mount (about a minute).
+
+| What you see | Cause | What to do |
+|---|---|---|
+| The install-wide sink works, and deliveries are pending with `secret_unavailable` | The signing Secret or its key is missing, empty or misspelt. The Secret is optional to the pod, so the publisher runs without it. | Create or correct it. No restart is needed: a pending delivery succeeds at its next attempt, at most an hour later. One that is already dead (12 attempts, about five hours) needs a replay, and a halted stream a resume. |
+| Delivery is on, but the delivery logs stay empty after new events | `tenant-id` in the publisher's Secret is another tenant: the publisher serves that tenant, not yours. | Correct the key, then run `kubectl rollout restart deployment/outbox-publisher` in the release namespace: the id is read at start. The events since each subscription was created are then sent, so no replay is needed. |
+
+### The delivery loop
 
 Every second the loop:
 
@@ -191,8 +237,12 @@ them once the receiver has the new secret.
 
 | Route | Capability | |
 |---|---|---|
-| `GET /v1/event-subscriptions/{id}/deliveries?after=<delivery id>` | `entitlement.manage` or `audit.read` | The subscription's deliveries (active or deleted subscription), lowest id first, 100 at a time; `after` is the last id read. |
+| `GET /v1/event-subscriptions/{id}/deliveries?after=<delivery id>&order=<asc or desc>&state=<state>` | `entitlement.manage` or `audit.read` | The subscription's deliveries (active or deleted subscription), 100 at a time, lowest (oldest) id first, or highest first with `order=desc`. `after` is the last id read: the next page continues in the same order. `state` keeps only `pending`, `delivered` or `dead` deliveries. All three are optional; a repeated, unknown or malformed parameter is 400. |
 | `POST /v1/event-subscriptions/{id}/replay?from_cursor=<delivery id>` | `entitlement.manage`, `Idempotency-Key` | 202 `{"replayed": n}`: a new pending delivery for each delivered or dead first delivery from that id on (inclusive), at most 500, skipping any with a replay still pending. |
+
+To see what failed last, read `?order=desc&state=dead`. A delivery that settles while you page through one state
+may be missed: read again from the start, or without `state` for the complete log. A read with `state` that takes longer
+than ten seconds (few matches in a very long log) is stopped and answers 503; read without `state` instead.
 
 A replay is per tenant: another tenant's subscription is 404, and a deleted subscription is 404 (nothing is sent to it
 again). Each replay writes an audit row (`agp.event_subscription.replay`) and the CloudEvent

@@ -168,6 +168,9 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 // publicMessage never echoes request data, tenant identity or storage detail.
 func publicMessage(err error) string {
 	var noResult *ResultError
+	if message, _ := approverError(err); message != "" {
+		return message
+	}
 	switch {
 	case errors.As(err, &noResult):
 		return noResult.Reason
@@ -205,10 +208,13 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	writeJSON(w, status, map[string]any{"code": code, "message": publicMessage(err), "request_id": requestID, "details": errorDetails(err)})
 }
 
-// errorDetails is ErrorV1.details: empty, except for the three errors a requester acts on,
-// which name their reason as "reason=<reason>" (the Tool Gateway's 412 convention).
+// errorDetails is ErrorV1.details: empty, except for the three errors a requester acts on and the
+// two an approver does, which name their reason as "reason=<reason>" (the Tool Gateway's 412 convention).
 func errorDetails(err error) []string {
 	var noResult *ResultError
+	if _, reason := approverError(err); reason != "" {
+		return []string{"reason=" + reason}
+	}
 	switch {
 	case errors.As(err, &noResult):
 		return []string{"reason=" + noResult.Reason}

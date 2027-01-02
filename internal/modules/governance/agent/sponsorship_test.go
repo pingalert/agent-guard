@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,7 +64,6 @@ func TestSponsorshipArgsValidation(t *testing.T) {
 		agentID = "01999999-0000-7000-8000-0000000004a1"
 		sponsor = "01999999-0000-7000-8000-0000000004b1"
 		other   = "01999999-0000-7000-8000-0000000004b2"
-		third   = "01999999-0000-7000-8000-0000000004b3"
 	)
 	svc := NewService(nil)
 	ctx := context.Background()
@@ -71,23 +71,26 @@ func TestSponsorshipArgsValidation(t *testing.T) {
 		tenant, cascade, env, after string
 		sponsors                    []string
 	}{
-		"tenant":         {"nope", cascade, "ci", "", []string{sponsor}},
-		"tenant v4":      {"01999999-0000-4000-8000-000000000001", cascade, "ci", "", []string{sponsor}},
-		"cascade":        {tenant, "nope", "ci", "", []string{sponsor}},
-		"environment":    {tenant, cascade, "prod", "", []string{sponsor}},
-		"no sponsors":    {tenant, cascade, "ci", "", nil},
-		"three sponsors": {tenant, cascade, "ci", "", []string{sponsor, other, third}},
-		"bad sponsor":    {tenant, cascade, "ci", "", []string{sponsor, "nope"}},
-		"cursor":         {tenant, cascade, "ci", "nope", []string{sponsor}},
-		"cursor upper":   {tenant, cascade, "ci", strings.ToUpper(agentID), []string{sponsor}},
+		"tenant":       {"nope", cascade, "ci", "", []string{sponsor}},
+		"tenant v4":    {"01999999-0000-4000-8000-000000000001", cascade, "ci", "", []string{sponsor}},
+		"cascade":      {tenant, "nope", "ci", "", []string{sponsor}},
+		"environment":  {tenant, cascade, "prod", "", []string{sponsor}},
+		"no sponsors":  {tenant, cascade, "ci", "", nil},
+		"102 sponsors": {tenant, cascade, "ci", "", slices.Repeat([]string{sponsor}, 102)},
+		"bad sponsor":  {tenant, cascade, "ci", "", []string{sponsor, "nope"}},
+		"cursor":       {tenant, cascade, "ci", "nope", []string{sponsor}},
+		"cursor upper": {tenant, cascade, "ci", strings.ToUpper(agentID), []string{sponsor}},
 	} {
 		if _, err := svc.SuspendSponsoredPage(ctx, c.tenant, c.sponsors, c.cascade, c.env, c.after); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("SuspendSponsoredPage %s: %v, want ErrInvalid", name, err)
 		}
 	}
-	// Valid arguments reach the (nil) database: ErrUnavailable, never ErrInvalid.
-	if _, err := svc.SuspendSponsoredPage(ctx, tenant, []string{sponsor, other}, cascade, "ci", agentID); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("valid SuspendSponsoredPage: %v, want ErrUnavailable", err)
+	// Valid arguments reach the (nil) database: ErrUnavailable, never ErrInvalid. A cascade brings the directory id and at
+	// most 100 logins.
+	for _, sponsors := range [][]string{{sponsor, other}, slices.Repeat([]string{sponsor}, 101)} {
+		if _, err := svc.SuspendSponsoredPage(ctx, tenant, sponsors, cascade, "ci", agentID); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("SuspendSponsoredPage with %d sponsors: %v, want ErrUnavailable", len(sponsors), err)
+		}
 	}
 	for name, args := range map[string][2]string{"tenant": {"nope", cascade}, "cascade": {tenant, "nope"}} {
 		if _, err := svc.CascadeSuspensions(ctx, args[0], args[1]); !errors.Is(err, ErrInvalid) {

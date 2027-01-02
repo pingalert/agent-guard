@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,6 +54,25 @@ var (
 	ErrForbidden       = errors.New("forbidden")
 	ErrUnavailable     = errors.New("unavailable")
 	ErrInvalid         = errors.New("invalid request")
+	// ErrPrecondition is a stale If-Match on an ACL replacement: 412 with
+	// ReasonACLVersionConflict as the only ErrorV1 detail.
+	ErrPrecondition = errors.New("precondition failed")
+	// ErrACLExists is a create-only write (If-None-Match: *) on a source that already has an
+	// ACL: an ErrPrecondition whose only ErrorV1 detail is ReasonACLExists.
+	ErrACLExists = fmt.Errorf("the source already has an ACL: %w", ErrPrecondition)
+)
+
+// ReasonACLVersionConflict is the fixed detail of a 412 ACL replacement: the If-Match
+// version is not the stored version, or no ACL exists for the source yet.
+const ReasonACLVersionConflict = "acl_version_conflict"
+
+// ReasonACLExists is the fixed detail of a 412 create-only ACL write.
+const ReasonACLExists = "acl_exists"
+
+// Page bounds of the list reads.
+const (
+	DefaultPageLimit = 50
+	MaxPageLimit     = 200
 )
 
 // DeniedError is an ACL deny: 403 with the fixed reason as the only ErrorV1 detail.
@@ -82,6 +102,8 @@ func StatusOf(err error) (int, string) {
 		return 404, "ERROR_CODE_V1_NOT_FOUND"
 	case errors.Is(err, ErrConflict):
 		return 409, "ERROR_CODE_V1_ALREADY_EXISTS"
+	case errors.Is(err, ErrPrecondition):
+		return 412, "ERROR_CODE_V1_FAILED_PRECONDITION"
 	default:
 		return 503, "ERROR_CODE_V1_UNAVAILABLE"
 	}
@@ -339,9 +361,75 @@ func (s *Service) GetACL(ctx context.Context, sourceID string) (SourceACL, error
 	return acl, commit(tx)
 }
 
+// ListQuery is one list read's page request: Limit in 1..MaxPageLimit, Cursor "" or the
+// last id of the previous page, and Kind "" or a destination kind (destinations only).
+type ListQuery struct {
+	Limit  int
+	Cursor string
+	Kind   string
+}
+
+func (q ListQuery) valid(withKind bool) bool {
+	return q.Limit >= 1 && q.Limit <= MaxPageLimit && (q.Cursor == "" || validPrincipal(q.Cursor)) &&
+		(q.Kind == "" || (withKind && (q.Kind == DestinationModel || q.Kind == DestinationTool)))
+}
+
+// ACLPage is one page of source ACLs in source_id order. NextCursor is the last item's
+// source_id when more ACLs follow, else null.
+type ACLPage struct {
+	Items      []SourceACL `json:"items"`
+	NextCursor *string     `json:"next_cursor"`
+}
+
+// ListACLs reads one page of the caller's tenant's source ACLs. It is a read: no audit
+// row, no event and no idempotency key. The handler authorizes first; this check is
+// defence in depth for any other caller.
+func (s *Service) ListACLs(ctx context.Context, q ListQuery) (ACLPage, error) {
+	scope, actor, err := s.authorize(ctx, false)
+	if err != nil {
+		return ACLPage{}, err
+	}
+	if !q.valid(false) {
+		return ACLPage{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, scope, actor, false)
+	if err != nil {
+		return ACLPage{}, err
+	}
+	defer tx.Rollback()
+	acls, err := listACLs(ctx, tx, q.Cursor, q.Limit+1)
+	if err != nil {
+		return ACLPage{}, storeErr(err)
+	}
+	page := ACLPage{Items: acls}
+	if len(acls) > q.Limit {
+		page.Items = acls[:q.Limit]
+		next := page.Items[q.Limit-1].SourceID
+		page.NextCursor = &next
+	}
+	return page, commit(tx)
+}
+
 // PutACL creates or replaces the ACL of a source in the caller's tenant (version + 1),
 // with its audit row and agp.context.acl.updated event in the same transaction.
 func (s *Service) PutACL(ctx context.Context, sourceID string, in ACLInput) (SourceACL, error) {
+	return s.PutACLIfMatch(ctx, sourceID, in, 0)
+}
+
+// PutACLIfMatch is PutACL with an optional precondition: ifMatch 0 is none (today's
+// behaviour); ifMatch >= 1 must equal the stored version, else ErrPrecondition and
+// nothing is written. An idempotent replay is answered before the precondition.
+func (s *Service) PutACLIfMatch(ctx context.Context, sourceID string, in ACLInput, ifMatch int) (SourceACL, error) {
+	return s.putACL(ctx, sourceID, in, ifMatch, false)
+}
+
+// PutACLCreateOnly is PutACL for a source with no ACL yet: when one is stored it is
+// ErrACLExists and nothing is written. An idempotent replay is answered before that check.
+func (s *Service) PutACLCreateOnly(ctx context.Context, sourceID string, in ACLInput) (SourceACL, error) {
+	return s.putACL(ctx, sourceID, in, 0, true)
+}
+
+func (s *Service) putACL(ctx context.Context, sourceID string, in ACLInput, ifMatch int, createOnly bool) (SourceACL, error) {
 	scope, actor, err := s.authorize(ctx, true)
 	if err != nil {
 		return SourceACL{}, err
@@ -350,10 +438,19 @@ func (s *Service) PutACL(ctx context.Context, sourceID string, in ACLInput) (Sou
 		return SourceACL{}, ErrNotFound
 	}
 	next, err := validateACL(in)
-	if err != nil {
-		return SourceACL{}, err
+	if err != nil || ifMatch < 0 {
+		return SourceACL{}, ErrInvalid
 	}
-	hash := requestHash("put_acl", map[string]any{"source_id": sourceID, "acl": in})
+	// Without a precondition the request hash is the one earlier releases recorded, so their
+	// idempotency keys still replay.
+	body := map[string]any{"source_id": sourceID, "acl": in}
+	if ifMatch > 0 {
+		body["if_match"] = ifMatch
+	}
+	if createOnly {
+		body["if_none_match"] = "*"
+	}
+	hash := requestHash("put_acl", body)
 	tx, err := s.begin(ctx, scope, actor, true, "source:"+sourceID)
 	if err != nil {
 		return SourceACL{}, err
@@ -380,6 +477,15 @@ func (s *Service) PutACL(ctx context.Context, sourceID string, in ACLInput) (Sou
 	}
 	now := s.clock()
 	current, err := aclBySource(ctx, tx, sourceID, true)
+	// Either precondition is checked under the row lock (FOR UPDATE) and the source advisory
+	// lock, so two replacements guarded by the same version serialise: one wins, one is 412.
+	// An absent row cannot be locked; the source lock is what gives racing creates one winner.
+	if ifMatch > 0 && (errors.Is(err, ErrNotFound) || (err == nil && current.Version != ifMatch)) {
+		return SourceACL{}, ErrPrecondition
+	}
+	if createOnly && err == nil {
+		return SourceACL{}, ErrACLExists
+	}
 	next.TenantID, next.SourceID, next.UpdatedAt = scope.TenantID, sourceID, now
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -589,7 +695,7 @@ func (s *Service) emit(ctx context.Context, tx *sql.Tx, scope tenancy.Scope, act
 
 // storeErr keeps domain sentinels and hides every database detail behind ErrUnavailable.
 func storeErr(err error) error {
-	for _, known := range []error{ErrNotFound, ErrConflict, ErrInvalid, ErrForbidden, ErrUnauthenticated} {
+	for _, known := range []error{ErrNotFound, ErrConflict, ErrInvalid, ErrForbidden, ErrUnauthenticated, ErrPrecondition} {
 		if errors.Is(err, known) {
 			return err
 		}

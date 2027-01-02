@@ -105,6 +105,23 @@ controlApi:
     allowedHosts: []
     secretName: ""
     egressPorts: [443]
+  # Tenant event subscriptions (docs/operator/event-subscriptions.md): the public https endpoints, each a lowercase
+  # host:port with a public DNS name (no IP address), a tenant administrator may subscribe. Empty (the default) refuses
+  # every create. The publisher's webhook delivery (outboxPublisher.webhooks) sends to the same list.
+  eventSubscriptions:
+    allowedHosts: []
+# The console, the production web interface: served at the ingress root (the demo UI only when the console is
+# disabled). image is a digest reference; two or more replicas also render a PodDisruptionBudget.
+console:
+  enabled: true
+  image: registry.example.invalid/console@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  replicas: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
 ui:
   image: registry.example.invalid/ui@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
   resources:
@@ -117,6 +134,16 @@ ui:
   # rendered only when both are set; refused outside topology local.
   localTenantID: ""
   localPrincipalID: ""
+# The install's one tenant. Every sign-in from idp.issuer belongs to it, and control-api creates it at its first start
+# when the database holds no other tenant's data. id: a lowercase UUIDv7; empty derives a fixed id from the release
+# namespace and name, idp.issuer and idp.clientID, the same at every upgrade and in every render. Copy the id the
+# install notes print into tenant.id: a changed release, namespace or IdP app then keeps the tenant, where an empty
+# id would stop control-api until the old id is set. Set it before upgrading an install that already has a tenant.
+# organizationName: the organization's name when the tenant is created (empty: "Default organization"). The local and
+# ci topologies keep the token's tenant_id claim unless id is set.
+tenant:
+  id: ""
+  organizationName: ""
 postgres:
   enabled: false
   image: docker.io/library/postgres:18.6@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
@@ -132,7 +159,8 @@ valkey:
   # Managed hosts that serve TLS on another port set it, for example Azure Cache for Redis on 6380.
   externalPort: 6379
   # an optional ACL user, and TLS to an external Valkey (the in-chart Valkey serves no TLS). caSecretName
-  # names a Secret with key ca.crt and is required with tls.enabled (the control-api image has no system CA bundle;
+  # names a Secret with key ca.crt and is required with tls.enabled (the control-api image trusts only the public CA roots,
+  # so a Valkey with a private CA needs its CA there;
   # for a publicly trusted managed Valkey, put the provider's root CA in it); serverName overrides the verified name
   # (empty: externalHost).
   username: ""
@@ -151,6 +179,25 @@ ingress:
   host: platform.example.invalid
   tlsSecretName: platform-tls
   controllerNamespace: ingress-nginx
+# Console P0-1: the session lifetime, rendered as control-api's CONTROL_API_SESSION_IDLE_TTL and
+# CONTROL_API_SESSION_ABSOLUTE_TTL (Go durations; control-api refuses to start unless 1m <= idleTTL <= absoluteTTL <= 24h).
+session:
+  idleTTL: 30m
+  absoluteTTL: 12h
+# idp.extraScopes: scopes the sign-in requests after openid profile email (for example groups), each 1-64 printable
+# characters without space, quote, dollar, comma or backslash, at most 8; rendered as CONTROL_API_OIDC_EXTRA_SCOPES.
+# List only scopes that add ID-token claims. A claim that grants a role or names a tenant must come from a mapper
+# that is always in the ID token, or from a scope listed here;
+# never from an Optional scope the install does not request (a visitor can add one).
+# See docs/operator/identity-provider.md. The other idp values are set per topology (values-<topology>.yaml).
+idp:
+  extraScopes: []
+# The enterprise licence is install config, like the identity provider
+# (docs/operator/identity-provider.md). secretName names a Secret holding the key licence.json; it is mounted read-only
+# into control-api and the shadow-sync job and named by PLATFORM_LICENCE_FILE, which both read at start. "" (the
+# default) runs the open-source edition.
+licence:
+  secretName: ""
 scim:
   entitlement: "off"
   ingress:
@@ -165,6 +212,15 @@ outboxPublisher:
   secretName: ""
   sinkURL: ""
   sinkAllowedHost: ""
+  # Signed delivery to the tenant's event subscriptions, off by default. enabled needs
+  # controlApi.eventSubscriptions.allowedHosts and secretName, a Secret of its own holding only the publisher's own
+  # tenant's signing secrets, one key per name a subscription uses. The publisher Secret's tenant-id must be the install's tenant
+  # (tenant.id, or the id the chart derives). tokenHosts are the token endpoints of the vendor SIEM formats; they go on
+  # the publisher's list only.
+  webhooks:
+    enabled: false
+    secretName: ""
+    tokenHosts: []
 telemetry:
   enabled: false
   egressEndpoint: ""

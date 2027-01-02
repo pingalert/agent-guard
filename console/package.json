@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "name": "agent-guard-console",
+  "version": "0.0.1",
+  "packageManager": "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871",
+  "engines": { "node": "24.21.0" },
+  "scripts": { "dev": "next dev --hostname 127.0.0.1 --port 3220", "build": "next build", "start": "next start" },
+  "dependencies": { "next": "16.5.3", "react": "19.3.0", "react-dom": "19.3.0" },
+  "devDependencies": { "@playwright/test": "1.63.0", "@types/node": "24.10.1", "@types/react": "19.2.14", "@types/react-dom": "19.2.3", "typescript": "7.0.2", "vitest": "5.0.5" }
+}

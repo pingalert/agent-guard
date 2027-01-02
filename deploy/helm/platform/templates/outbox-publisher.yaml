@@ -1,3 +1,29 @@
+{{- /*
+platform.webhooks is the publisher's delivery to the tenant's event subscriptions, as JSON: enabled, hosts (the
+control API's allow-list plus the vendor token hosts, which only the publisher may reach), ports (each port of hosts
+once) and tenant (the one tenant whose signing secrets are mounted). This file reads it for the Deployment and
+control-api.yaml for the NetworkPolicy, so the two sides cannot disagree. A switch that could not deliver fails the
+render.
+*/ -}}
+{{- define "platform.webhooks" -}}
+{{- $out := dict "enabled" false "hosts" list "ports" list "tenant" "" -}}
+{{- $cfg := .Values.outboxPublisher.webhooks | default dict -}}
+{{- if $cfg.enabled -}}
+{{- $needs := "outboxPublisher.webhooks.enabled requires" -}}
+{{- $allowed := (include "platform.eventSubscriptionHosts" . | fromJson).hosts -}}
+{{- if not .Values.outboxPublisher.enabled }}{{ fail (printf "%s outboxPublisher.enabled" $needs) }}{{ end -}}
+{{- if not $allowed }}{{ fail (printf "%s controlApi.eventSubscriptions.allowedHosts: with an empty list nothing can be delivered" $needs) }}{{ end -}}
+{{- if not $cfg.secretName }}{{ fail (printf "%s outboxPublisher.webhooks.secretName: every delivery is signed" $needs) }}{{ end -}}
+{{- if and $cfg.secretName (has $cfg.secretName (list .Values.outboxPublisher.secretName .Values.controlApi.secretName (.Values.controlApi.siemExport | default dict).secretName)) }}{{ fail (printf "outboxPublisher.webhooks.secretName %q is a Secret another setting uses: give the signing secrets a Secret of their own, because a tenant can name any key in it" $cfg.secretName) }}{{ end -}}
+{{- if ne (include "platform.installTenant.renders" .) "true" }}{{ fail (printf "%s an install tenant: set idp.protocol oidc and idp.issuer, and in local and ci also tenant.id" $needs) }}{{ end -}}
+{{- $hosts := concat $allowed ($cfg.tokenHosts | default list) | uniq -}}
+{{- $ports := list -}}
+{{- range $hosts }}{{ $ports = append $ports (int (last (splitList ":" .))) | uniq }}{{ end -}}
+{{- $out = dict "enabled" true "hosts" $hosts "ports" $ports "tenant" (include "platform.installTenantID" .) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+{{- $webhooks := include "platform.webhooks" . | fromJson }}
 {{- if .Values.outboxPublisher.enabled }}
 apiVersion: apps/v1
 kind: Deployment
@@ -33,10 +59,23 @@ spec:
               value: {{ required "outboxPublisher.sinkAllowedHost required" .Values.outboxPublisher.sinkAllowedHost | quote }}
             - name: OUTBOX_SECRET_DIR
               value: /var/run/secrets/outbox
+            {{- if $webhooks.enabled }}
+            - name: OUTBOX_WEBHOOKS_ENABLED
+              value: "true"
+            - name: OUTBOX_WEBHOOK_ALLOWED_HOSTS
+              value: {{ join "," $webhooks.hosts | quote }}
+            - name: OUTBOX_WEBHOOK_SECRET_DIR
+              value: /var/run/secrets/outbox-webhooks
+            {{- end }}
           volumeMounts:
             - name: publisher-secrets
               mountPath: /var/run/secrets/outbox
               readOnly: true
+            {{- if $webhooks.enabled }}
+            - name: outbox-webhooks
+              mountPath: {{ printf "/var/run/secrets/outbox-webhooks/tenants/%s/event-subscriptions" $webhooks.tenant | quote }}
+              readOnly: true
+            {{- end }}
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
@@ -52,4 +91,12 @@ spec:
                 path: database-url
               - key: sink-token
                 path: sink-token
+        {{- if $webhooks.enabled }}
+        # The whole Secret: each key is the name a subscription uses, so a new or replaced secret needs no new render.
+        # Optional: without it the publisher still starts and serves its sink, and deliveries retry as secret_unavailable.
+        - name: outbox-webhooks
+          secret:
+            secretName: {{ .Values.outboxPublisher.webhooks.secretName | quote }}
+            optional: true
+        {{- end }}
 {{- end }}

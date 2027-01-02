@@ -1,0 +1,121 @@
+/*
+ * Design tokens of the console. Every colour is a custom property here and nowhere else; components.css and the
+ * pages use them through var(). Light is the default; dark applies under [data-theme="dark"], and under the OS
+ * preference when the person has made no choice (no data-theme, or "system"). A subtree can set data-theme too.
+ * The dark values are repeated in the OS rule: a test keeps both copies equal and checks text contrast.
+ */
+
+:root {
+  --ag-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ag-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ag-font-size-small: 12px;
+  --ag-font-size-body: 13px;
+  --ag-font-size-h3: 14px;
+  --ag-font-size-h2: 16px;
+  --ag-font-size-h1: 20px;
+  --ag-line-height: 1.45;
+  --ag-row-height: 32px;
+  --ag-control-height: 30px;
+  --ag-space-1: 4px;
+  --ag-space-2: 8px;
+  --ag-space-3: 12px;
+  --ag-space-4: 16px;
+  --ag-space-5: 24px;
+  --ag-space-6: 32px;
+  --ag-radius-1: 4px;
+  --ag-radius-2: 6px;
+  --ag-rail-width: 224px;
+  --ag-topbar-height: 44px;
+}
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --ag-bg: #f5f7fa;
+  --ag-surface: #ffffff;
+  --ag-surface-raised: #ffffff;
+  --ag-surface-sunken: #eef1f5;
+  --ag-border: #d5dbe2;
+  --ag-border-strong: #b4bec9;
+  --ag-text: #16202c;
+  --ag-text-muted: #556270;
+  --ag-accent: #1f5fd6;
+  --ag-on-accent: #ffffff;
+  --ag-focus: #1f5fd6;
+  --ag-danger: #c4202d;
+  --ag-on-danger: #ffffff;
+  --ag-backdrop: #16202c;
+  --ag-status-allowed-fg: #17703a;
+  --ag-status-allowed-bg: #e3f5e9;
+  --ag-status-denied-fg: #c4202d;
+  --ag-status-denied-bg: #fdecec;
+  --ag-status-held-fg: #8a5a00;
+  --ag-status-held-bg: #fdf3d7;
+  --ag-status-killed-fg: #a3155f;
+  --ag-status-killed-bg: #fbe9f2;
+  --ag-status-tainted-fg: #7240c8;
+  --ag-status-tainted-bg: #f1ebfc;
+  --ag-status-pending-fg: #2f5d8a;
+  --ag-status-pending-bg: #e8f0f8;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --ag-bg: #0c1015;
+  --ag-surface: #141a21;
+  --ag-surface-raised: #1b222b;
+  --ag-surface-sunken: #0a0d11;
+  --ag-border: #29313b;
+  --ag-border-strong: #3c4652;
+  --ag-text: #e4eaf0;
+  --ag-text-muted: #9aa6b2;
+  --ag-accent: #5b9cff;
+  --ag-on-accent: #07101c;
+  --ag-focus: #5b9cff;
+  --ag-danger: #ff7a7a;
+  --ag-on-danger: #1a0608;
+  --ag-backdrop: #000000;
+  --ag-status-allowed-fg: #4cc47a;
+  --ag-status-allowed-bg: #10281a;
+  --ag-status-denied-fg: #ff7a7a;
+  --ag-status-denied-bg: #33161a;
+  --ag-status-held-fg: #e3b341;
+  --ag-status-held-bg: #2e2410;
+  --ag-status-killed-fg: #ff6fb5;
+  --ag-status-killed-bg: #331528;
+  --ag-status-tainted-fg: #b99aff;
+  --ag-status-tainted-bg: #231a38;
+  --ag-status-pending-fg: #8ab8e6;
+  --ag-status-pending-bg: #16222f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ag-bg: #0c1015;
+    --ag-surface: #141a21;
+    --ag-surface-raised: #1b222b;
+    --ag-surface-sunken: #0a0d11;
+    --ag-border: #29313b;
+    --ag-border-strong: #3c4652;
+    --ag-text: #e4eaf0;
+    --ag-text-muted: #9aa6b2;
+    --ag-accent: #5b9cff;
+    --ag-on-accent: #07101c;
+    --ag-focus: #5b9cff;
+    --ag-danger: #ff7a7a;
+    --ag-on-danger: #1a0608;
+    --ag-backdrop: #000000;
+    --ag-status-allowed-fg: #4cc47a;
+    --ag-status-allowed-bg: #10281a;
+    --ag-status-denied-fg: #ff7a7a;
+    --ag-status-denied-bg: #33161a;
+    --ag-status-held-fg: #e3b341;
+    --ag-status-held-bg: #2e2410;
+    --ag-status-killed-fg: #ff6fb5;
+    --ag-status-killed-bg: #331528;
+    --ag-status-tainted-fg: #b99aff;
+    --ag-status-tainted-bg: #231a38;
+    --ag-status-pending-fg: #8ab8e6;
+    --ag-status-pending-bg: #16222f;
+  }
+}

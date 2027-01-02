@@ -163,7 +163,7 @@ func writeRegistryError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	actor, _ := actorFrom(r.Context()) // the cap is reached only after authorizeRegistry, so an actor is present
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, status, map[string]string{"code": code, "message": "connector limit reached", "request_id": actor.RequestID})
+	writeJSON(w, status, map[string]any{"code": code, "message": "connector limit reached", "request_id": actor.RequestID, "details": []string{}})
 }
 
 func commitRegistry(tx *sql.Tx) error {

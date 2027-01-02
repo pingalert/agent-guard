@@ -9,6 +9,8 @@
 # agp.context off every path is an indistinguishable 404. The retrieval proxy's
 # DestinationGuard (internal/exec/contextfw.IFCGuard) calls POST
 # /v1/context/flow-decisions with the joined run taint before anything is sent.
+# GET /v1/context/destinations lists the registry a page at a time in destination_ref
+# order, optionally of one kind (a read: no audit row, no idempotency key).
 paths:
   /v1/context/destinations:
     put:
@@ -41,7 +43,7 @@ paths:
           description: Stored registration (or the original on an idempotent replay); audit row and agp.context.destination.registered event written in the same transaction
           content:
             application/json:
-              schema:
+              schema: &taintDestinationView
                 type: object
                 required: [destination_ref, kind, id, visibility, version, updated_at]
                 properties:
@@ -75,6 +77,42 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': &taintUnavailable
           description: A dependency (database) is unavailable; callers treat it as a deny
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getContextDestinations
+      security:
+        - sessionCookie: []
+      summary: List the tenant's registered destinations in destination_ref order, a page at a time, optionally of one kind (agp.context; agent.manage)
+      parameters:
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [model, tool]}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: cursor, in: query, required: false, schema: {type: string, format: uuid}, description: A next_cursor value (lowercase UUIDv7)}
+      responses:
+        '200':
+          description: One page of registrations; next_cursor is the last item's destination_ref when more follow, else null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: *taintDestinationView
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Unknown or repeated query parameter, or a kind, limit or cursor out of shape
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *taintUnauthenticated
+        '403':
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *taintNotFound
+        '503':
+          description: A dependency (database) is unavailable
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
   /v1/context/flow-decisions:
     post:

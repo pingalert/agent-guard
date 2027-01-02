@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/pingalert/agent-guard/internal/shared/entitlement"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 	"github.com/pingalert/agent-guard/internal/shared/telemetry"
 )
 
@@ -268,10 +270,14 @@ func fakeEntDB(t *testing.T) (*sql.DB, *entDriver) {
 	return db, fakeEnts
 }
 
-// memSessions is an in-memory identity.SessionStore.
+// memSessions is an in-memory identity.SessionStore. Opaque keys are kept only once opaque is set (nil: PutOpaque
+// is a no-op and GetOpaque unsupported, as before console P0-2).
 type memSessions struct {
 	mu       sync.Mutex
 	sessions map[string]identity.Session
+	opaque   map[string]string
+	// afterGet runs after every GetSession (console P0-2: a revoke between a reader's GET and its write-back).
+	afterGet func(id string)
 }
 
 func newMemSessions(sessions ...identity.Session) *memSessions {
@@ -296,12 +302,39 @@ func (m *memSessions) PutSession(_ context.Context, s identity.Session, _ time.D
 }
 func (m *memSessions) GetSession(_ context.Context, id string) (identity.Session, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
+	hook := m.afterGet
+	m.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	if !ok {
 		return identity.Session{}, errors.New("not found")
 	}
 	return s, nil
+}
+
+// RefreshSession writes back a session only while it is stored (SET ... XX, console P0-2).
+func (m *memSessions) RefreshSession(_ context.Context, s identity.Session, _ time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[s.ID]; !ok {
+		return identity.ErrSessionGone
+	}
+	m.sessions[s.ID] = s
+	return nil
+}
+
+// EachSession calls fn with each stored session of one principal in one tenant, by id, stopping at its first error.
+func (m *memSessions) EachSession(ctx context.Context, tenantID, principalID string, fn func(identity.Session) error) error {
+	sessions, _ := m.ListSessions(ctx, tenantID, principalID)
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
+	for _, s := range sessions {
+		if err := fn(s); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (m *memSessions) DeleteSession(_ context.Context, id string) error {
 	m.mu.Lock()
@@ -310,8 +343,26 @@ func (m *memSessions) DeleteSession(_ context.Context, id string) error {
 	return nil
 }
 func (m *memSessions) PutOpaque(context.Context, string, string, time.Duration) error { return nil }
-func (m *memSessions) GetOpaque(context.Context, string) (string, error) {
+func (m *memSessions) GetOpaque(_ context.Context, key string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.opaque[key]; ok {
+		return v, nil
+	}
 	return "", errors.New("unsupported")
+}
+
+// ListSessions lists the stored sessions of one principal in one tenant (console P0-2), in no order.
+func (m *memSessions) ListSessions(_ context.Context, tenantID, principalID string) ([]identity.Session, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []identity.Session{}
+	for _, s := range m.sessions {
+		if s.TenantID == tenantID && s.PrincipalID == principalID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 func liveSession(id, tenant, principal, csrf string, groups ...string) identity.Session {
@@ -320,7 +371,16 @@ func liveSession(id, tenant, principal, csrf string, groups ...string) identity.
 		CreatedAt: now, AbsoluteExpiry: now.Add(time.Hour), IdleExpiry: now.Add(30 * time.Minute)}
 }
 
-var testRoles = roleMap{groups: map[string]string{"ops": "operator", "admins": "admin", "readers": "reviewer", "audit": "auditor"}}
+var testRoles = rolemap.Document{Groups: map[string]string{"ops": "operator", "admins": "admin", "readers": "reviewer", "audit": "auditor"}}
+
+// fixedRoles resolves every tenant through one document, with rolemap's own resolution (tests only). A test that
+// adds groups after composing adds them to doc.Groups.
+type fixedRoles struct{ doc rolemap.Document }
+
+func (f fixedRoles) Resolve(_ context.Context, _ string, groups []string) (string, bool, error) {
+	role, ok := f.doc.Resolve(groups, "")
+	return role, ok, nil
+}
 
 // allInstall enables every composed pack at install level.
 func allInstall() kernel.Entitlements {
@@ -337,7 +397,8 @@ func testComposition(t *testing.T, mutate func(*deps)) (*composition, *deps, *en
 	t.Helper()
 	db, ents := fakeEntDB(t)
 	d := &deps{
-		cfg:      config{environment: "staging", maxInflight: 8, roleMap: testRoles},
+		cfg:      config{environment: "staging", maxInflight: 8},
+		roles:    fixedRoles{doc: testRoles},
 		db:       db,
 		ents:     entitlement.NewPostgres(db, nil, nil, allInstall()),
 		install:  allInstall(),

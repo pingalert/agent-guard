@@ -89,14 +89,14 @@ func TestRBACRolesFromMatrix(t *testing.T) {
 	if !slices.Equal(accepted, want) {
 		t.Fatalf("accepted roles %v, want %v", accepted, want)
 	}
-	m, err := parseRoleMap([]byte(`{"groups":{"rev":"reviewer","adj":"adjudicator","ops":"operator"},"precedence":["operator","reviewer","adjudicator"]}`))
+	m, err := parseRoleMap([]byte(`{"groups":{"rev":"reviewer","adj":"adjudicator","ops":"operator"},"precedence":["operator","reviewer","adjudicator"]}`), testBootstrapGroup)
 	if err != nil {
 		t.Fatalf("a role map naming reviewer and adjudicator is refused: %v", err)
 	}
-	if got, ok := m.resolve([]string{"rev"}); !ok || got != "reviewer" {
+	if got, ok := m.Resolve([]string{"rev"}, testBootstrapGroup); !ok || got != "reviewer" {
 		t.Fatalf("resolve(rev) = %q,%v, want reviewer", got, ok)
 	}
-	if got, ok := m.resolve([]string{"adj"}); !ok || got != "adjudicator" {
+	if got, ok := m.Resolve([]string{"adj"}, testBootstrapGroup); !ok || got != "adjudicator" {
 		t.Fatalf("resolve(adj) = %q,%v, want adjudicator", got, ok)
 	}
 }

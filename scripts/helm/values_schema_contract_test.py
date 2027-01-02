@@ -334,6 +334,23 @@ class ValuesSchemaContractTest(unittest.TestCase):
             found = [p for key in NEW_KEYS for p in closedness_problems(mutant["properties"][key], mutant, key)]
             self.assertIn(expected, found)
 
+    def test_event_subscription_values(self):
+        """The allow-list and the publisher's delivery settings: closed, and only entries the binaries can parse."""
+        hosts, delivery = ("controlApi", "eventSubscriptions"), ("outboxPublisher", "webhooks")
+        for path in (hosts, delivery):
+            self.assertEqual(closedness_problems(schema_node(self.schema, path), self.schema, ".".join(path)), [])
+            self.assertNotEqual(self.errors(put(load(BASE), path + (UNKNOWN,), 1)), [], f"{path} takes an unknown key")
+        cases = [(hosts + ("allowedHosts",), ["hooks.example.com:443", "events.example.org:65535"], True)]
+        cases += [(hosts + ("allowedHosts",), [bad], False) for bad in (
+            "hooks.example.com", "Hooks.example.com:443", "https://hooks.example.com:443", "hooks.example.com:0", "hooks.example.com:0443",
+            "hooks.example.com:65536", "hooks.example.com:443/path", "*.example.com:443", "")]
+        cases += [(hosts + ("allowedHosts",), ["hooks.example.com:443"] * 2, False),
+                  (delivery + ("tokenHosts",), ["login.microsoftonline.com:443", "oauth2.googleapis.com:443"], True),
+                  (delivery + ("tokenHosts",), ["hooks.example.com:443"], False), (delivery + ("enabled",), "true", False)]
+        for path, value, admitted in cases:
+            with self.subTest(path=".".join(path), value=value):
+                self.assertEqual(self.errors(put(load(BASE), path, value)) == [], admitted, "the schema's verdict on this value")
+
     def test_wrong_types_and_out_of_set_values_rejected(self):
         document = full_document()
         checked = enumerated = 0

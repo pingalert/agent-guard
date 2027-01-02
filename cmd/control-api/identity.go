@@ -16,12 +16,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
 
 	platformv1 "github.com/pingalert/agent-guard/gen/go/platform/v1"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -42,9 +44,11 @@ type verified struct {
 	// CSRF is the session's token (human sessions only); unsafe methods must echo it.
 	CSRF string
 	// Subject is the session's IdP subject (human sessions only; empty for a mock, service or agent identity):
-	// binding.Covers matches the caller's SCIM user by external_id = Subject. The session's user name is
-	// not carried: it never grants.
+	// binding.Covers matches the caller's SCIM user by external_id = Subject.
 	Subject string
+	// UserName is the session's login name (human sessions only). It reaches hitl.Actor alone, where it finds the
+	// directory entries of an approver; it never gives a role and binding.Covers does not see it.
+	UserName string
 	// Mock marks the local mock identity (local mode only; no CSRF token exists).
 	Mock bool
 	// Service is set for an allowlisted workload identity.
@@ -55,6 +59,9 @@ type verified struct {
 	// Relay is the service that relayed an agent principal's run start or end (
 	// run_relay.go; service listener only); nil for every other identity.
 	Relay *serviceCaller
+	// BootstrapAdmin marks a session whose groups hold CONTROL_API_BOOTSTRAP_ADMIN_GROUP (console P0-5): only such a
+	// session may write first-run setup. Always false for every other identity.
+	BootstrapAdmin bool
 	// AgentVersionID is the version an agent principal's SVID proves ("" when it proves
 	// none): the chat route holds such an agent to the run tokens of that version.
 	AgentVersionID string
@@ -73,36 +80,57 @@ func verifiedFrom(ctx context.Context) (verified, bool) {
 
 // sessionAuth resolves ag_session through the P0 SessionStore and applies the same idle and
 // absolute expiry rules as identity's own /auth/session (internal/shared/identity/service.go
-// current): an expired session is deleted and refused; a live one slides its idle expiry.
+// current): an expired session is deleted and refused; a live one slides its idle expiry. A passive read
+// (identity.IsPassive: a GET or HEAD with X-AG-Passive: 1, console P0-1) passes the same checks but neither slides
+// the idle expiry nor writes the session back.
 type sessionAuth struct {
-	store   identity.SessionStore
-	roles   roleMap
-	idleTTL time.Duration
-	now     func() time.Time
+	store identity.SessionStore
+	roles rolemap.Resolver // deps.roleResolver(): the tenant's stored mapping; nil resolves no session
+	// bootstrapGroup is CONTROL_API_BOOTSTRAP_ADMIN_GROUP on the human listener (verified.BootstrapAdmin); "" marks nobody.
+	bootstrapGroup string
+	idleTTL        time.Duration
+	now            func() time.Time
+	// installTenant is CONTROL_API_INSTALL_TENANT_ID ("" when unset): a session or mock identity of any other
+	// tenant is refused, and the session deleted.
+	installTenant string
 }
 
 const defaultIdleTTL = 30 * time.Minute
 
-func (a sessionAuth) resolve(ctx context.Context, r *http.Request) (identity.Session, bool) {
+// resolve returns the cookie's live session, errNoIdentity when there is none (no cookie, unknown, malformed,
+// expired, wrong shape), or errSessionUnavailable when the session store cannot answer (: 503, the session
+// kept, nothing deleted).
+func (a sessionAuth) resolve(ctx context.Context, r *http.Request) (identity.Session, error) {
 	if a.store == nil {
-		return identity.Session{}, false
+		return identity.Session{}, errNoIdentity
 	}
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil || cookie.Value == "" || len(cookie.Value) > 256 {
-		return identity.Session{}, false
+		return identity.Session{}, errNoIdentity
 	}
 	session, err := a.store.GetSession(ctx, cookie.Value)
-	if err != nil || session.ID != cookie.Value {
-		return identity.Session{}, false
+	if err != nil {
+		return identity.Session{}, sessionStoreFailure(err)
+	}
+	if session.ID != cookie.Value {
+		return identity.Session{}, errNoIdentity
 	}
 	now := a.clock()
 	if !now.Before(session.AbsoluteExpiry) || !now.Before(session.IdleExpiry) {
 		_ = a.store.DeleteSession(ctx, session.ID)
-		return identity.Session{}, false
+		return identity.Session{}, errNoIdentity
 	}
 	if !uuidV7.MatchString(session.TenantID) || !uuidV7.MatchString(session.PrincipalID) || session.CSRF == "" {
-		return identity.Session{}, false
+		return identity.Session{}, errNoIdentity
 	}
+	if a.installTenant != "" && session.TenantID != a.installTenant {
+		_ = a.store.DeleteSession(ctx, session.ID)
+		return identity.Session{}, errNoIdentity
+	}
+	if identity.IsPassive(r) {
+		return session, nil
+	}
+	session.LastSeenAt = now
 	idle := a.idleTTL
 	if idle <= 0 {
 		idle = defaultIdleTTL
@@ -111,10 +139,28 @@ func (a sessionAuth) resolve(ctx context.Context, r *http.Request) (identity.Ses
 	if session.IdleExpiry.After(session.AbsoluteExpiry) {
 		session.IdleExpiry = session.AbsoluteExpiry
 	}
-	if err = a.store.PutSession(ctx, session, session.AbsoluteExpiry.Sub(now)); err != nil {
-		return identity.Session{}, false
+	// RefreshSession, never PutSession: a session revoked since the GET above stays revoked (console P0-2;
+	// identity.ErrSessionGone is errNoIdentity).
+	if err = a.store.RefreshSession(ctx, session, session.AbsoluteExpiry.Sub(now)); err != nil {
+		return identity.Session{}, sessionStoreFailure(err)
 	}
-	return session, true
+	return session, nil
+}
+
+// sessionStoreFailure is resolve's answer to a session-store error: an outage (identity.ErrUnavailable) is
+// errSessionUnavailable; anything else (not found, a malformed record) is errNoIdentity.
+func sessionStoreFailure(err error) error {
+	if errors.Is(err, identity.ErrUnavailable) {
+		return errSessionUnavailable
+	}
+	return errNoIdentity
+}
+
+// sessionResolver is the request path's session resolver with the install's idle timeout
+// (CONTROL_API_SESSION_IDLE_TTL, console P0-1). Every authenticator of this binary is built with it.
+func (d *deps) sessionResolver() sessionAuth {
+	return sessionAuth{store: d.sessions, roles: d.roleResolver(), idleTTL: d.cfg.sessionIdleTTL, bootstrapGroup: d.cfg.bootstrapAdminGroup,
+		installTenant: d.cfg.installTenantID}
 }
 
 func (a sessionAuth) clock() time.Time {
@@ -149,6 +195,9 @@ var (
 	errNoIdentity      = errors.New("no verified identity")
 	errGateRefused     = errors.New("session principal deprovisioned")
 	errGateUnavailable = errors.New("login gate unavailable")
+	// errSessionUnavailable: the session store could not answer (console P0-1): 503 on every method.
+	errSessionUnavailable = errors.New("session store unavailable")
+	errRoleUnavailable    = errors.New("role mapping unavailable")
 )
 
 // Local mock identity headers (the existing local preview contract, cx_audit_register.go).
@@ -158,6 +207,9 @@ func (a authenticator) mock(r *http.Request) (verified, bool) {
 	}
 	tenant, principal, role := r.Header.Get(localTenantHeader), r.Header.Get(localPrincipalHeader), r.Header.Get(localRoleHeader)
 	if !uuidV7.MatchString(tenant) || !uuidV7.MatchString(principal) || !rbacRoles[role] {
+		return verified{}, false
+	}
+	if a.sessions.installTenant != "" && tenant != a.sessions.installTenant {
 		return verified{}, false
 	}
 	return verified{TenantID: tenant, PrincipalID: principal, Role: role, PrincipalType: platformv1.PrincipalTypeV1_PRINCIPAL_TYPE_V1_USER, Mock: true}, true
@@ -170,7 +222,8 @@ func (a authenticator) identify(r *http.Request) (verified, bool) {
 }
 
 // authenticate is identify with the reason: errNoIdentity (401), or, on the session path with
-// a gate, errGateRefused (401, cookies cleared) or errGateUnavailable (503).
+// a gate, errGateRefused (401, cookies cleared) or errGateUnavailable (503); errRoleUnavailable (503) when the
+// tenant's role mapping cannot be read.
 func (a authenticator) authenticate(r *http.Request) (verified, error) {
 	// the relay's agent header is honoured on the service listener's run routes only.
 	if len(r.Header.Values(serviceAgentHeader)) > 0 {
@@ -196,8 +249,19 @@ func (a authenticator) authenticate(r *http.Request) (verified, error) {
 		}
 		return found(a.services.identify(r))
 	}
-	if session, ok := a.sessions.resolve(r.Context(), r); ok {
-		role, ok := a.sessions.roles.resolve(session.Groups)
+	session, err := a.sessions.resolve(r.Context(), r)
+	if errors.Is(err, errSessionUnavailable) {
+		return verified{}, err
+	}
+	if err == nil {
+		if a.sessions.roles == nil {
+			return verified{}, errNoIdentity
+		}
+		role, ok, err := a.sessions.roles.Resolve(r.Context(), session.TenantID, session.Groups)
+		if err != nil {
+			slog.Warn("role_mapping.unavailable", "path", "request") // 503; no ids
+			return verified{}, errRoleUnavailable
+		}
 		if !ok {
 			return verified{}, errNoIdentity
 		}
@@ -207,7 +271,8 @@ func (a authenticator) authenticate(r *http.Request) (verified, error) {
 			}
 		}
 		return verified{TenantID: session.TenantID, PrincipalID: session.PrincipalID, Role: role,
-			PrincipalType: platformv1.PrincipalTypeV1_PRINCIPAL_TYPE_V1_USER, CSRF: session.CSRF, Subject: session.Subject}, nil
+			PrincipalType: platformv1.PrincipalTypeV1_PRINCIPAL_TYPE_V1_USER, CSRF: session.CSRF, Subject: session.Subject, UserName: session.UserName,
+			BootstrapAdmin: rolemap.IsBootstrapAdmin(session.Groups, a.sessions.bootstrapGroup)}, nil
 	}
 	return found(a.mock(r))
 }
@@ -248,12 +313,12 @@ func clearSessionCookies(w http.ResponseWriter) {
 }
 
 // Authenticate writes 401 for a request without a valid identity, and 503 when the login gate
-// cannot decide.
+// or the session store cannot decide, or the role mapping cannot be read.
 func (a authenticator) Authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v, err := a.authenticate(r)
 		switch {
-		case errors.Is(err, errGateUnavailable):
+		case errors.Is(err, errGateUnavailable), errors.Is(err, errSessionUnavailable), errors.Is(err, errRoleUnavailable):
 			writeError(w, r, http.StatusServiceUnavailable, "ERROR_CODE_V1_UNAVAILABLE", "unavailable")
 			return
 		case errors.Is(err, errGateRefused):

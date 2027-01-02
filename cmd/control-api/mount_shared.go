@@ -11,6 +11,7 @@ import (
 	"github.com/pingalert/agent-guard/internal/modules/governance/sod"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -181,17 +182,35 @@ func (d *deps) starter(taskQueue string) exectemporal.Starter {
 	return exectemporal.Starter{Executor: d.temporal.executor, TaskQueue: taskQueue, Registry: reg, Entitlements: d.tenantEntitlements}
 }
 
+// identityConfig is the /auth handler's configuration: the install's session lifetime (CONTROL_API_SESSION_IDLE_TTL,
+// CONTROL_API_SESSION_ABSOLUTE_TTL; console P0-1) and the request path's own role resolution
+// (authenticator.authenticate), so the role /auth/session reports is the role the session's requests are authorized as.
+func (d *deps) identityConfig() identity.Config {
+	return identity.Config{IssuerName: "agent-guard", PublicBase: func() string { return d.cfg.publicBase },
+		IdleTTL: d.cfg.sessionIdleTTL, AbsoluteTTL: d.cfg.sessionAbsoluteTTL, StateTTL: 10 * time.Minute, RoleOf: d.sessionRole(),
+		CapabilitiesOf: sessionCapabilities, Admit: d.installAdmit(d.sessionAdmit()), TenantName: d.tenantName, BootstrapAdmin: d.isBootstrapAdmin,
+		Tenant: d.loginTenant()}
+}
+
 // identityDeps are the /auth adapters with the session store and, when a database is
-// configured, the login/logout audit sink (X20); without one Audit stays nil.
+// configured, the login/logout audit sink (X20) and the recorded sign-in principals; without one
+// both stay nil.
 func (d *deps) identityDeps() identity.Deps {
 	login := d.login
 	login.Store = d.sessions
+	login.Health = d.identityHealthHooks()
 	if d.db != nil {
 		sink := identityAuditSink{db: d.db}
 		if d.completionMetrics != nil {
 			sink.result = d.completionMetrics.identityAudit
 		}
 		login.Audit = sink
+		if login.Logins == nil {
+			login.Logins = identity.NewPostgresLogins(d.db)
+		}
+		if d.completionMetrics != nil {
+			login.LoginRecorded = func(result string) { d.completionMetrics.loginRecords.WithLabelValues(result).Inc() }
+		}
 	}
 	return login
 }
@@ -218,6 +237,20 @@ func sessionCapabilities(role string) []string {
 	return capabilities
 }
 
+// sessionRole is identity.Config.RoleOf: the request path's own resolution, in the session's tenant, so the role
+// /auth/session reports is the role the session's requests are authorized as. A store failure (503) logs
+// role_mapping.unavailable, without ids, as the request path does.
+func (d *deps) sessionRole() func(ctx context.Context, tenantID string, groups []string) (string, bool, error) {
+	resolver := d.roleResolver()
+	return func(ctx context.Context, tenantID string, groups []string) (string, bool, error) {
+		role, ok, err := resolver.Resolve(ctx, tenantID, groups)
+		if err != nil {
+			slog.Warn("role_mapping.unavailable", "path", "/auth/session")
+		}
+		return role, ok, err
+	}
+}
+
 func mountShared(d *deps, h map[string]http.Handler) error {
 	// Public: /status (install-level enable only), /readyz, /auth/*.
 	if d.cfg.statusPage {
@@ -233,12 +266,14 @@ func mountShared(d *deps, h map[string]http.Handler) error {
 		h["shared/telemetry.Readiness"] = telemetry.Readiness(d.readiness)
 	}
 	if d.sessions != nil {
-		// RoleOf is the request path's own resolution (authenticator.authenticate), so the role
-		// /auth/session reports is the role the session's requests are authorized as.
-		h["shared/identity.NewHandler"] = identity.NewHandler(identity.Config{IssuerName: "agent-guard", PublicBase: func() string { return d.cfg.publicBase },
-			IdleTTL: defaultIdleTTL, AbsoluteTTL: 12 * time.Hour, StateTTL: 10 * time.Minute, RoleOf: d.cfg.roleMap.resolve,
-			CapabilitiesOf: sessionCapabilities, Admit: d.sessionAdmit(), TenantName: d.tenantName}, d.identityDeps())
+		h["shared/identity.NewHandler"] = identity.NewHandler(d.identityConfig(), d.identityDeps())
 	}
+
+	// P0-7: the public setup status, always composed (without a session store its facts read unknown).
+	h["shared/identity.NewSetupStatusHandler"] = identity.NewSetupStatusHandler(d.identityHealth())
+	// The console's identity provider view (entitlement.manage), always composed: it reads install config, the
+	// session store's health facts and the identity health (identity_reads.go).
+	h["shared/identity.NewProviderHandler"] = identity.NewProviderHandler(d.identityProvider())
 
 	// Audit trail: unchanged installCXAudit, mounted on an inner mux behind the chain.
 	auditMux := newInnerMux()
@@ -279,7 +314,16 @@ func mountShared(d *deps, h map[string]http.Handler) error {
 	}
 	h["shared/tenancy.NewHandler"] = tenancy.NewHandler(store)
 	h["shared/directory.NewHandler"] = directory.NewHandler(directory.NewService(d.db))
+	// A person, their groups and mapped role for the console (entitlement.manage, identity_reads.go).
+	h["shared/directory.NewPersonHandler"] = directory.NewPersonHandler(d.personReader(), d.mappedRole())
+	// the tenant's role mapping and its history (role_mapping.go); writes go through the role_mapping
+	// change request.
+	h["shared/rbac/rolemap.NewHandler"] = d.roleMappingHandler()
 	h["shared/rbac/binding.NewHandler"] = binding.NewHandler(binding.NewService(d.db))
+	// Console P0-2: the admin session routes (principal_sessions.go); without a session store they answer 503.
+	if d.sessions != nil {
+		h["shared/identity.NewPrincipalSessionsHandler"] = identity.NewPrincipalSessionsHandler(d.identityConfig(), d.identityDeps(), d.principalLogin())
+	}
 	h["shared/tenancy.NewLifecycleHandler"] = tenancy.NewLifecycleHandler(tenancy.NewLifecycle(d.db, store, metering.Journal{},
 		d.lifecycleOptions()...))
 	// SCIM: mounted only with CONTROL_API_SCIM=enabled; unset, the entry stays
@@ -291,6 +335,10 @@ func mountShared(d *deps, h map[string]http.Handler) error {
 		}
 		h["shared/identity/scim.NewHandler"] = scim.NewHandler(scim.Config{Enabled: true, Environment: d.cfg.environment, IssuerName: d.cfg.scimIssuerName}, sd)
 	}
+	// SCIM tokens minted, listed and revoked through the API (scim_tokens.go); nil (503) unless SCIM is enabled.
+	h["shared/identity/scim.NewTokenHandler"] = d.scimTokenHandler()
+	// P0-5: first-run setup (503 without a database).
+	h["shared/identity/setup.NewHandler"] = d.setupHandler()
 	// the policy decision log (agp.policy), read from the rows tool-gw writes.
 	h["shared/audit/decisionlog.NewHandler"] = decisionlog.NewHandler(decisionlog.NewService(d.db, decisionlog.WithPack(d.packOn(decisionlog.Pack))))
 	// the compliance report export (pack agp.policy), reading the same decision log.

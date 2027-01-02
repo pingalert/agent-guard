@@ -2,13 +2,13 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/pingalert/agent-guard/internal/shared/rbac"
 	"github.com/pingalert/agent-guard/internal/shared/tenancy"
@@ -43,14 +43,26 @@ func NewHandler(db *sql.DB) http.Handler {
 			auditError(w, http.StatusForbidden, "ERROR_CODE_V1_PERMISSION_DENIED", "permission denied")
 			return
 		}
+		// A query that does not parse is refused whole: url.URL.Query would drop the bad pair
+		// silently, and a dropped filter widens the read.
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			auditErrorDetails(w, http.StatusBadRequest, "ERROR_CODE_V1_INVALID_ARGUMENT", "invalid argument", []string{"field:query"})
+			return
+		}
 		limit := 50
-		if value := r.URL.Query().Get("limit"); value != "" {
+		if value := q.Get("limit"); value != "" {
 			var err error
 			limit, err = strconv.Atoi(value)
 			if err != nil || limit < 1 || limit > 100 {
 				auditError(w, http.StatusBadRequest, "ERROR_CODE_V1_INVALID_ARGUMENT", "invalid limit")
 				return
 			}
+		}
+		filter, err := ParseFilter(q, time.Now())
+		if err != nil {
+			auditErrorDetails(w, http.StatusBadRequest, "ERROR_CODE_V1_INVALID_ARGUMENT", "invalid argument", errorDetails(err))
+			return
 		}
 		tx, err := db.BeginTx(r.Context(), nil)
 		if err != nil {
@@ -63,19 +75,24 @@ func NewHandler(db *sql.DB) http.Handler {
 			return
 		}
 		var before int64
-		if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+		if cursor := q.Get("cursor"); cursor != "" {
 			if err := tx.QueryRowContext(r.Context(), "SELECT sequence FROM audit_events WHERE id = $1 AND tenant_id = $2", cursor, scope.TenantID).Scan(&before); err != nil {
 				auditError(w, http.StatusNotFound, "ERROR_CODE_V1_NOT_FOUND", "not found")
 				return
 			}
 		}
-		rows, err := tx.QueryContext(r.Context(), `SELECT id, occurred_at, actor, action, resource, outcome, request_id, trace_id, policy_bundle, previous_hash, event_hash
-            FROM audit_events WHERE tenant_id = $1 AND ($2::bigint = 0 OR sequence < $2) ORDER BY sequence DESC LIMIT $3`, scope.TenantID, before, limit+1)
+		// The cursor is a position in the tenant's chain: the next page holds the matching
+		// events before it, so a page read with other filters still neither skips nor repeats.
+		conditions, args := filter.clause(scope.TenantID, []any{scope.TenantID, before})
+		args = append(args, limit+1)
+		rows, err := tx.QueryContext(r.Context(), `SELECT sequence, id, occurred_at, actor, action, resource, outcome, request_id, trace_id, policy_bundle, previous_hash, event_hash
+            FROM audit_events WHERE tenant_id = $1 AND ($2::bigint = 0 OR sequence < $2)`+conditions+` ORDER BY sequence DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 		if err != nil {
 			auditError(w, http.StatusServiceUnavailable, "ERROR_CODE_V1_UNAVAILABLE", "unavailable")
 			return
 		}
 		type item struct {
+			Sequence     int64  `json:"sequence"`
 			ID           string `json:"id"`
 			OccurredAt   string `json:"occurred_at"`
 			Actor        string `json:"actor"`
@@ -91,7 +108,7 @@ func NewHandler(db *sql.DB) http.Handler {
 		items := make([]item, 0)
 		for rows.Next() {
 			var e item
-			if err = rows.Scan(&e.ID, &e.OccurredAt, &e.Actor, &e.Action, &e.Resource, &e.Outcome, &e.RequestID, &e.TraceID, &e.PolicyBundle, &e.PreviousHash, &e.EventHash); err != nil {
+			if err = rows.Scan(&e.Sequence, &e.ID, &e.OccurredAt, &e.Actor, &e.Action, &e.Resource, &e.Outcome, &e.RequestID, &e.TraceID, &e.PolicyBundle, &e.PreviousHash, &e.EventHash); err != nil {
 				break
 			}
 			items = append(items, e)
@@ -109,8 +126,13 @@ func NewHandler(db *sql.DB) http.Handler {
 			items = items[:limit]
 			next = items[len(items)-1].ID
 		}
-		actorHash := sha256.Sum256([]byte("ent-harness/audit-actor/v1\x00" + scope.TenantID + "\x00" + identity.principalID))
-		if _, err = (AuditWriter{}).AppendTx(r.Context(), tx, Event{Actor: "principal:" + hex.EncodeToString(actorHash[:]), Action: "audit.read", Resource: "audit_events", Outcome: "allowed"}); err != nil {
+		// The read row names the filters used, never their values.
+		payload, err := json.Marshal(map[string]string{"filters": filter.Names()})
+		if err != nil {
+			auditError(w, http.StatusServiceUnavailable, "ERROR_CODE_V1_UNAVAILABLE", "unavailable")
+			return
+		}
+		if _, err = (AuditWriter{}).AppendTx(r.Context(), tx, Event{Actor: auditReadActor(scope.TenantID, identity.principalID), Action: "audit.read", Resource: "audit_events", Outcome: "allowed", Payload: payload}); err != nil {
 			auditError(w, http.StatusServiceUnavailable, "ERROR_CODE_V1_UNAVAILABLE", "unavailable")
 			return
 		}
@@ -128,12 +150,20 @@ func NewHandler(db *sql.DB) http.Handler {
 }
 
 func auditError(w http.ResponseWriter, status int, code, message string) {
+	auditErrorDetails(w, status, code, message, nil)
+}
+
+func auditErrorDetails(w http.ResponseWriter, status int, code, message string, details []string) {
 	id, err := eventID()
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	body := map[string]any{"code": code, "message": message, "request_id": id}
+	if len(details) > 0 {
+		body["details"] = details
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "message": message, "request_id": id})
+	_ = json.NewEncoder(w).Encode(body)
 }

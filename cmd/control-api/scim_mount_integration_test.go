@@ -182,7 +182,7 @@ func (s *scimFx) putSession(t *testing.T, session identity.Session) {
 // another tenant's bearer gets 404 on read, replace and delete and A's row is unchanged; the
 // deprovision disables and audits the principal, revokes the sessions stored under its SCIM id
 // (through the "session:" namespace of the login store), writes exactly one audit row (digests
-// and count only) and one outbox event under the derived key; a replay is 204 with no new row.
+// and counts only) and one outbox event under the derived key; a replay is 204 with no new row.
 func TestSCIMMountIntegration(t *testing.T) {
 	fx := newSCIMFx(t)
 	id := fx.createUser(t, "okta|00u1", "Alice@Example.com")
@@ -224,7 +224,8 @@ func TestSCIMMountIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		if rows[0]["actor"] != scimAuditActor || rows[0]["resource"] != "principal" || rows[0]["outcome"] != "disabled" ||
-			payload["revoked_sessions"] != "1" || payload["principal_sha256"] != scimDigest(id) || len(payload["envelope_sha256"]) != 64 || len(payload) != 3 {
+			payload["revoked_sessions"] != "1" || payload["principal_sha256"] != scimDigest(id) || len(payload["envelope_sha256"]) != 64 ||
+			payload["logins"] != "0" || payload["logins_unclear"] != "0" || len(payload) != 5 {
 			t.Fatalf("audit row = %v payload = %v", rows[0], payload)
 		}
 		if strings.Contains(rows[0]["payload"], id) || strings.Contains(rows[0]["payload"], "alice") {
@@ -364,7 +365,7 @@ func TestSCIMAuditSinkReplay(t *testing.T) {
 }
 
 // TestSCIMMountStoreUnavailable (F14, F16): Valkey down during a deprovision is 503 with the
-// principal active and unaudited and no audit row; a Postgres failure while disabling is 503
+// principal inactive (so the login gate refuses it), unaudited and no audit row; a Postgres failure while disabling is 503,
 // and never marks the principal audited; a login gate whose store is down answers 503 and
 // keeps the session.
 func TestSCIMMountStoreUnavailable(t *testing.T) {
@@ -385,7 +386,7 @@ func TestSCIMMountStoreUnavailable(t *testing.T) {
 		if r := fx.scim(t, http.MethodDelete, "/scim/v2/Users/"+id, "", scimTokenA); r.code != http.StatusServiceUnavailable {
 			t.Fatalf("delete with Valkey down = %d %s", r.code, r.body)
 		}
-		if active, audited, _ := fx.principalRow(t, id); !active || audited {
+		if active, audited, _ := fx.principalRow(t, id); active || audited {
 			t.Fatalf("active=%v audited=%v", active, audited)
 		}
 		if n := len(fx.auditRows(t, scimDeprovisioned)); n != 0 {
@@ -445,9 +446,10 @@ func (s *scimFx) gateRequest(t *testing.T, session string) (*http.Response, stri
 // admitted from the cache until 60 seconds after their lookup and refused at the first request
 // at or after it: 401, both cookies cleared, the session deleted and one
 // identity.session.refused audit row each (digest actor, match kind only). A session created
-// after the deprovision is refused at its first request.
+// after the deprovision is refused at its first request. The revoker finds no session here, so that the gate alone is
+// tested (TestSCIMPatchWithoutPathEndsAccess has the real one).
 func TestSCIMDeprovisionRefusesLiveSession(t *testing.T) {
-	fx := newSCIMFx(t)
+	fx := newSCIMFx(t, func(d *deps) { d.scimRevoker = noRevoker{} })
 	byExternal := fx.createUser(t, "okta|00uA", "carol@example.com")
 	byName := fx.createUser(t, "okta|00uB", "Bob@Example.com")
 	one := liveSession("login-session-one", tenantA, scimLoginOne, "csrf-1", "admins")
@@ -467,7 +469,6 @@ func TestSCIMDeprovisionRefusesLiveSession(t *testing.T) {
 	if r := fx.scim(t, http.MethodPatch, "/scim/v2/Users/"+byName, patch, scimTokenA); r.code != http.StatusOK {
 		t.Fatalf("patch deprovision = %d %s", r.code, r.body)
 	}
-	// The revoker found nothing: the login sessions are not indexed under the SCIM ids.
 	for _, s := range []identity.Session{one, two} {
 		if _, err := fx.sessions.GetSession(context.Background(), s.ID); err != nil {
 			t.Fatalf("login session %s unexpectedly revoked", s.ID)
@@ -574,9 +575,9 @@ func TestSCIMReprovisionAudited(t *testing.T) {
 }
 
 // TestSCIMRedeleteAfterReactivation (F12): a
-// DELETE without Idempotency-Key is never answered from the handler's replay cache, so a
-// second DELETE after a reactivation deprovisions again (principal inactive, a second audit
-// row); a DELETE that resends a client key is still answered from the cache.
+// DELETE is never answered from the handler's replay cache, so a second DELETE after a
+// reactivation deprovisions again (principal inactive, one more audit row), also when it resends
+// the client's Idempotency-Key.
 func TestSCIMRedeleteAfterReactivation(t *testing.T) {
 	fx := newSCIMFx(t)
 	id := fx.createUser(t, "okta|redel", "redel@example.com")
@@ -600,7 +601,7 @@ func TestSCIMRedeleteAfterReactivation(t *testing.T) {
 	if n, k := len(fx.auditRows(t, scimDeprovisioned)), len(fx.outboxKeys(t)); n != 2 || k != 2 {
 		t.Fatalf("second delete audit=%d outbox=%d, want 2 and 2", n, k)
 	}
-	// A client-sent key is still replayed from the cache: the resend changes nothing.
+	// The same with a client's key: the resend is carried out too.
 	keyed := func() itResp {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodDelete, fx.srv.URL+"/scim/v2/Users/"+id, nil)
@@ -625,11 +626,11 @@ func TestSCIMRedeleteAfterReactivation(t *testing.T) {
 	if r := keyed(); r.code != http.StatusNoContent {
 		t.Fatalf("keyed resend = %d %s", r.code, r.body)
 	}
-	if active, _, _ := fx.principalRow(t, id); !active {
-		t.Fatal("a resent client key was not answered from the cache")
+	if active, audited, _ := fx.principalRow(t, id); active || !audited {
+		t.Fatalf("after a resent client key active=%v audited=%v", active, audited)
 	}
-	if n := len(fx.auditRows(t, scimDeprovisioned)); n != 3 {
-		t.Fatalf("audit rows after the keyed delete and its resend = %d, want 3", n)
+	if n := len(fx.auditRows(t, scimDeprovisioned)); n != 4 {
+		t.Fatalf("audit rows after the keyed delete and its resend = %d, want 4", n)
 	}
 }
 
@@ -654,9 +655,10 @@ func (s *scimFx) sessionEndpoint(t *testing.T, session string) (*http.Response, 
 // gate, so it stops reporting a deprovisioned principal's session without waiting for a gated
 // request: within the gate's 60-second cache it still answers 200, at the cache expiry it is 401
 // with both cookies cleared, the session deleted and one identity.session.refused row; a new
-// session of the deprovisioned subject is refused at its first /auth/session.
+// session of the deprovisioned subject is refused at its first /auth/session. The revoker finds no session here, so that
+// the gate alone is tested.
 func TestSCIMSessionEndpointRefusesDeprovisioned(t *testing.T) {
-	fx := newSCIMFx(t)
+	fx := newSCIMFx(t, func(d *deps) { d.scimRevoker = noRevoker{} })
 	id := fx.createUser(t, "okta|00uS", "sess@example.com")
 	one := liveSession("login-session-endpoint-one", tenantA, scimLoginOne, "csrf-1", "admins")
 	one.Subject = "okta|00uS"

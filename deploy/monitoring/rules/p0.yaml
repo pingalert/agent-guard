@@ -373,3 +373,18 @@ groups:
           description: >-
             sum(increase(control_api_kill_containment_total{result="failed"}[10m])) has stayed above 0 for at least 10 minutes: containment passes keep failing a step (the kind label, and the stage of control-api.kill_contain_failed), so covered approval requests or runs may stay open.
           runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"
+
+  - name: p0-scim-deprovision
+    rules:
+      - alert: P0GoldenSignalBreach
+        expr: sum(increase(control_api_scim_deprovision_logins_total{result="unclear"}[1h])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: control-api
+          signal: scim_deprovision_logins_unclear
+        annotations:
+          summary: "a deactivated user has sign-ins that an operator must decide"
+          description: >-
+            sum(increase(control_api_scim_deprovision_logins_total{result="unclear"}[1h])) is above 0: SCIM deactivated a user in the last hour who has sign-ins that nothing proves to be theirs. What was granted, asked for or sponsored under them is still in force, and a session of theirs can be live, until an operator decides.
+          runbook_url: "https://github.com/pingalert/agent-guard/blob/main/docs/runbooks/paging.md"

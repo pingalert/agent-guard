@@ -87,6 +87,8 @@ ALLOWED_METRICS = {
     "toolgw_invocation_duration_seconds_count",
     # control-api kill containment (cmd/control-api/kill_contain.go).
     "control_api_kill_containment_total",
+    # control-api SCIM deprovision (cmd/control-api/scim.go).
+    "control_api_scim_deprovision_logins_total",
 }
 
 # PromQL aggregation/range/comparison keywords and functions that appear as

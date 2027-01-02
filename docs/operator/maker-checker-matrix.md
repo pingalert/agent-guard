@@ -76,7 +76,7 @@ Only earlier approvals that still qualify count: not the maker, not the deciding
 Requiring more checkers than the tenant has change-approvers stops that kind, including `sod_matrix` itself: no request of the kind can be approved, so they expire.
 
 - **Detect it.** Each recorded approval's `agp.change.co_approve` row carries `approvals` and `required_checkers`. An `agp.change.expire` row with `approvals` below `required_checkers` (for example `"2"` of `"3"`) is a request that expired short of its checkers. An admin reads both with `audit.read`.
-- **Recover.** Add principals to the IdP group mapped to `change-approver` (`CONTROL_API_ROLE_MAP_FILE`), then re-file. Granting that role is not itself a maker-checker action, so it cannot be locked out. There is no platform override.
+- **Recover.** In the identity provider, add people to a group that is already mapped to `change-approver`, let them sign in, then re-file. That is not a maker-checker action, so it cannot be locked out. Mapping another group to the role is a change request itself once setup is finished (kind `role_mapping`). There is no platform override.
 - **Break glass.** Beyond the break-glass cap only security-leads count, so a `break_glass` row with N > 1 needs N security-leads beyond the cap.
 
 ## What the audit rows carry

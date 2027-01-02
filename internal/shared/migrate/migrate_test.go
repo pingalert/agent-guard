@@ -43,10 +43,10 @@ func TestDisabledPackMigrationsStillRun(t *testing.T) {
 		}
 		moduleEntries += len(m.Migrations)
 	}
-	if len(all) != 30+moduleEntries {
-		t.Fatalf("migrations = %d, want 30 shared + %d module", len(all), moduleEntries)
+	if len(all) != 36+moduleEntries {
+		t.Fatalf("migrations = %d, want 36 shared + %d module", len(all), moduleEntries)
 	}
-	for i, migration := range all[:30] {
+	for i, migration := range all[:36] {
 		if migration.Module != "shared" || migration.Version != i+1 {
 			t.Fatalf("unexpected migration %d: %+v", i, migration)
 		}
@@ -124,11 +124,11 @@ func TestLoadExecutesModulesInFixedOrder(t *testing.T) {
 			t.Fatalf("missing checksum for %s/%d", m.Module, m.Version)
 		}
 	}
-	want := []string{"shared/1", "shared/2", "shared/3", "shared/4", "shared/5", "shared/6", "shared/7", "shared/8", "shared/9", "shared/10", "shared/11", "shared/12", "shared/13", "shared/14", "shared/15", "shared/16", "shared/17", "shared/18", "shared/19", "shared/20", "shared/21", "shared/22", "shared/23", "shared/24", "shared/25", "shared/26", "shared/27", "shared/28", "shared/29", "shared/30", "governance/1", "governance/2", "governance/3"}
+	want := []string{"shared/1", "shared/2", "shared/3", "shared/4", "shared/5", "shared/6", "shared/7", "shared/8", "shared/9", "shared/10", "shared/11", "shared/12", "shared/13", "shared/14", "shared/15", "shared/16", "shared/17", "shared/18", "shared/19", "shared/20", "shared/21", "shared/22", "shared/23", "shared/24", "shared/25", "shared/26", "shared/27", "shared/28", "shared/29", "shared/30", "shared/31", "shared/32", "shared/33", "shared/34", "shared/35", "shared/36", "governance/1", "governance/2", "governance/3"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
-	if all[9].Checksum == all[30].Checksum || all[9].Checksum == all[0].Checksum {
+	if all[9].Checksum == all[36].Checksum || all[9].Checksum == all[0].Checksum {
 		t.Fatal("module version 1 checksums collide with another namespace")
 	}
 }
@@ -216,6 +216,51 @@ func TestEmbeddedSQLParity(t *testing.T) {
 	}
 }
 
+// TestAuditTimeIndexBoundsItsLockWait: shared 0035 builds an index on audit_events inside the
+// runner's transaction, so it must bound its wait for the table lock before the build, or a long
+// open writer queues every audit write behind the migration.
+func TestAuditTimeIndexBoundsItsLockWait(t *testing.T) {
+	const name = "0035_audit_events_time_index.up.sql"
+	canonical, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := migrationFiles.ReadFile("sql/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for copyName, body := range map[string]string{"canonical": string(canonical), "embedded": string(embedded)} {
+		bound, build := strings.Index(body, "SET LOCAL lock_timeout = '10s';"), strings.Index(body, "CREATE INDEX")
+		if bound < 0 || build < 0 || bound > build {
+			t.Fatalf("%s %s: lock_timeout must be set before CREATE INDEX", copyName, name)
+		}
+	}
+}
+
+// TestLoginPrincipalsAreWrittenOnce: shared 0036 lets the application role insert and read a sign-in's principal and
+// change nothing but its directory entry, forces row-level security, keys the row by tenant, and bounds its lock wait
+// before the first statement.
+func TestLoginPrincipalsAreWrittenOnce(t *testing.T) {
+	const name = "0036_login_principals.up.sql"
+	body, err := migrationFiles.ReadFile("sql/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, want := range []string{"PRIMARY KEY (tenant_id, issuer, subject)", "FORCE ROW LEVEL SECURITY",
+		"REVOKE ALL ON login_principals FROM PUBLIC;", "GRANT SELECT, INSERT, UPDATE (directory_id) ON login_principals TO tenancy_app;"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s has no %q", name, want)
+		}
+	}
+	if strings.Count(text, "GRANT ") != 1 {
+		t.Errorf("%s has more than one GRANT", name)
+	}
+	if bound, create := strings.Index(text, "SET LOCAL lock_timeout = '10s';"), strings.Index(text, "CREATE TABLE"); bound < 0 || bound > create {
+		t.Errorf("%s: lock_timeout must be set before CREATE TABLE", name)
+	}
+}
+
 func TestMigrationUpDownEmptyDB(t *testing.T) {
 	db := emptyDB(t)
 	r := Runner{DB: db, LockTimeout: time.Second}
@@ -224,7 +269,7 @@ func TestMigrationUpDownEmptyDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := r.Version(ctx)
-	if err != nil || v != 30 {
+	if err != nil || v != 36 {
 		t.Fatalf("version = %d: %v", v, err)
 	}
 	if err := r.Up(ctx); err != nil {
@@ -361,7 +406,7 @@ func TestRetiredDataevalLedgerRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(versions) != 2 || versions[0].Module != "shared" || versions[0].Version != 30 || versions[1].Module != "governance" || versions[1].Version < 30 {
+	if len(versions) != 2 || versions[0].Module != "shared" || versions[0].Version != 36 || versions[1].Module != "governance" || versions[1].Version < 30 {
 		t.Fatalf("fresh versions = %v", versions)
 	}
 	// 3. A migrated database that also carries a dataeval ledger row (a database of an older build).

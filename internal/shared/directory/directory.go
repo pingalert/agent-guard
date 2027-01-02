@@ -6,6 +6,7 @@
 // It lists the tenant's active user principals (SCIM users; deactivated users are not listed) ordered
 // by principal id. Groups are listed on request (kind=group,: the SCIM owner groups of agent
 // sets and the group subjects of role bindings), active ones only, each as {principal_id, display_name}.
+// A person's display_name is "" when the identity provider gave no real name (names.go): it is never a login.
 // It carries no role, external id or member list: the
 // directory says who exists, never what they may do. The caller needs a verified identity and
 // directory.read (admin, operator, agent-owner and auditor); user_name, the login key and usually an e-mail
@@ -178,6 +179,9 @@ func (s *Service) list(ctx context.Context, scope tenancy.Scope, limit int, curs
 		var p Person
 		if err = rows.Scan(&p.PrincipalID, &p.UserName, &p.DisplayName); err != nil {
 			return Page{}, &errUnavailable
+		}
+		if kind == kindUser {
+			p.DisplayName = RealName(p.DisplayName, p.UserName)
 		}
 		page.Items = append(page.Items, p)
 	}

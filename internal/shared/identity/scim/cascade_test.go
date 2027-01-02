@@ -26,6 +26,8 @@ type fakeLogins struct {
 	byExt  map[string]string
 	fail   bool
 	lookup []string
+	// unclear is what is left to an operator for "<tenant>/<entry>".
+	unclear map[string][]string
 }
 
 func (f *fakeLogins) LoginPrincipal(_ context.Context, tenantID, externalID string) (string, error) {
@@ -36,6 +38,29 @@ func (f *fakeLogins) LoginPrincipal(_ context.Context, tenantID, externalID stri
 		return "", errors.New("session store unavailable")
 	}
 	return f.byExt[externalID], nil
+}
+
+// EntryLogins is the logins of externalIDs in their order, and unclear for every entry.
+func (f *fakeLogins) EntryLogins(ctx context.Context, tenantID, entryID string, externalIDs []string) (scim.EntryLogins, error) {
+	logins := scim.EntryLogins{Unclear: f.unclear[tenantID+"/"+entryID]}
+	for _, externalID := range externalIDs {
+		id, err := f.LoginPrincipal(ctx, tenantID, externalID)
+		if err != nil {
+			return scim.EntryLogins{}, err
+		}
+		if id != "" {
+			logins.Theirs = append(logins.Theirs, id)
+		}
+	}
+	return logins, nil
+}
+
+// firstLogin is the record's first login, or "".
+func firstLogin(rec scim.AuditRecord) string {
+	if len(rec.Logins.Theirs) == 0 {
+		return ""
+	}
+	return rec.Logins.Theirs[0]
 }
 
 func (f *fakeLogins) calls() int {
@@ -73,29 +98,51 @@ func (f *fakeStarter) count() int {
 	return len(f.starts)
 }
 
-// perPrincipalRevoker is the fake revoker with a per-principal fail switch and a call log.
+// perPrincipalRevoker is the fake revoker with a switch that keeps one principal's sessions from ending, and a count of
+// its searches.
 type perPrincipalRevoker struct {
 	inner   *fakeRevoker
 	mu      sync.Mutex
 	failFor map[string]bool
-	calls   []string
+	calls   int
+	// during, when set, runs once inside the next search.
+	during func()
 }
 
-func (r *perPrincipalRevoker) Revoke(ctx context.Context, tenantID, principalID string) (int, error) {
+func (r *perPrincipalRevoker) Find(ctx context.Context, tenantID string, match func(scim.LiveSession) bool) ([]scim.LiveSession, error) {
 	r.mu.Lock()
-	r.calls = append(r.calls, principalID)
-	fail := r.failFor[principalID]
+	r.calls++
+	during := r.during
+	r.during = nil
 	r.mu.Unlock()
-	if fail {
-		return 0, errors.New("session store unavailable")
+	if during != nil {
+		during()
 	}
-	return r.inner.Revoke(ctx, tenantID, principalID)
+	return r.inner.Find(ctx, tenantID, match)
+}
+
+func (r *perPrincipalRevoker) End(ctx context.Context, tenantID string, sessions []scim.LiveSession) (int, error) {
+	ended := 0
+	for _, s := range sessions {
+		r.mu.Lock()
+		fail := r.failFor[s.PrincipalID]
+		r.mu.Unlock()
+		if fail {
+			return ended, errors.New("session store unavailable")
+		}
+		n, err := r.inner.End(ctx, tenantID, []scim.LiveSession{s})
+		if err != nil {
+			return ended, err
+		}
+		ended += n
+	}
+	return ended, nil
 }
 
 func (r *perPrincipalRevoker) callCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.calls)
+	return r.calls
 }
 
 type cascadeHarness struct {
@@ -110,7 +157,7 @@ type cascadeHarness struct {
 func newCascadeHarness(t *testing.T, withLogins, withStarter bool) *cascadeHarness {
 	t.Helper()
 	store := scim.NewMemoryStore()
-	inner := &fakeRevoker{live: map[string]int{}}
+	inner := &fakeRevoker{}
 	revoke := &perPrincipalRevoker{inner: inner, failFor: map[string]bool{}}
 	audit := &auditLog{}
 	logs := &spyLog{}
@@ -188,8 +235,8 @@ func TestDeprovisionRevokesLoginSessions(t *testing.T) {
 		t.Fatal("another tenant's session under the same login id was revoked")
 	}
 	rec := c.lastRecord(t)
-	if rec.LoginPrincipalID != loginL || !rec.User || rec.Revoked != 5 || rec.PrincipalID != id {
-		t.Fatalf("audit record login %q user %v revoked %d principal %q", rec.LoginPrincipalID, rec.User, rec.Revoked, rec.PrincipalID)
+	if firstLogin(rec) != loginL || !rec.User || rec.Revoked != 5 || rec.PrincipalID != id {
+		t.Fatalf("audit record login %q user %v revoked %d principal %q", firstLogin(rec), rec.User, rec.Revoked, rec.PrincipalID)
 	}
 
 	// A user whose external id has no login: only the SCIM id's sessions, login "".
@@ -199,11 +246,11 @@ func TestDeprovisionRevokesLoginSessions(t *testing.T) {
 	if code := c.deleteUser(t, other); code != http.StatusNoContent {
 		t.Fatalf("delete = %d", code)
 	}
-	if rec = c.lastRecord(t); rec.LoginPrincipalID != "" || !rec.User || rec.Revoked != 1 {
-		t.Fatalf("no-login record login %q user %v revoked %d", rec.LoginPrincipalID, rec.User, rec.Revoked)
+	if rec = c.lastRecord(t); firstLogin(rec) != "" || !rec.User || rec.Revoked != 1 {
+		t.Fatalf("no-login record login %q user %v revoked %d", firstLogin(rec), rec.User, rec.Revoked)
 	}
 	if got := c.revoke.callCount() - before; got != 1 {
-		t.Fatalf("no-login deprovision revoked %d principals, want 1", got)
+		t.Fatalf("no-login deprovision searched the sessions %d times, want 1", got)
 	}
 
 	// An empty external id: no lookup, login "".
@@ -215,8 +262,8 @@ func TestDeprovisionRevokesLoginSessions(t *testing.T) {
 	if code := c.deleteUser(t, "01999999-0000-7000-8000-0000000000d2"); code != http.StatusNoContent {
 		t.Fatalf("delete = %d", code)
 	}
-	if c.logins.calls() != lookups || c.lastRecord(t).LoginPrincipalID != "" {
-		t.Fatalf("empty external id looked up (%d -> %d) or recorded %q", lookups, c.logins.calls(), c.lastRecord(t).LoginPrincipalID)
+	if c.logins.calls() != lookups || firstLogin(c.lastRecord(t)) != "" {
+		t.Fatalf("empty external id looked up (%d -> %d) or recorded %q", lookups, c.logins.calls(), firstLogin(c.lastRecord(t)))
 	}
 
 	// No resolver (control-api without an OIDC issuer): login "".
@@ -226,12 +273,13 @@ func TestDeprovisionRevokesLoginSessions(t *testing.T) {
 	if code := n.deleteUser(t, nid); code != http.StatusNoContent {
 		t.Fatalf("delete = %d", code)
 	}
-	if rec = n.lastRecord(t); rec.LoginPrincipalID != "" || n.revoker.count(tenantA, loginL) != 1 {
-		t.Fatalf("nil resolver recorded %q and left %d login sessions", rec.LoginPrincipalID, n.revoker.count(tenantA, loginL))
+	if rec = n.lastRecord(t); firstLogin(rec) != "" || n.revoker.count(tenantA, loginL) != 1 {
+		t.Fatalf("nil resolver recorded %q and left %d login sessions", firstLogin(rec), n.revoker.count(tenantA, loginL))
 	}
 }
 
-// TestDeprovisionLoginLookupFailure (F4): a failed login lookup is 503 before anything changes.
+// TestDeprovisionLoginLookupFailure (F4): a failed login lookup is 503 with the principal inactive, so that the login gate
+// refuses its sessions, and no audit, no revoke and no start.
 func TestDeprovisionLoginLookupFailure(t *testing.T) {
 	c := newCascadeHarness(t, true, true)
 	id := createUser(t, c.harness, tokenA, cascadeExt, true)
@@ -239,8 +287,8 @@ func TestDeprovisionLoginLookupFailure(t *testing.T) {
 	c.logins.fail = true
 	resp := c.do(t, http.MethodDelete, "/scim/v2/Users/"+id, tokenA, nil, "")
 	assertError(t, resp, http.StatusServiceUnavailable)
-	if !c.principal(t, id).Active {
-		t.Fatal("lookup failure disabled the principal")
+	if p := c.principal(t, id); p.Active || p.Audited {
+		t.Fatalf("after a lookup failure the entry is %+v, want it inactive and not audited", p)
 	}
 	if c.records() != 0 || c.revoke.callCount() != 0 || c.starter.count() != 0 || c.revoker.count(tenantA, id) != 1 {
 		t.Fatalf("lookup failure: audits %d revokes %d starts %d", c.records(), c.revoke.callCount(), c.starter.count())
@@ -248,7 +296,7 @@ func TestDeprovisionLoginLookupFailure(t *testing.T) {
 }
 
 // TestDeprovisionLoginRevokeFailure (F4): a failed login-session revoke is 503 with the
-// principal still active, no audit and no start.
+// principal inactive, no audit and no start.
 func TestDeprovisionLoginRevokeFailure(t *testing.T) {
 	c := newCascadeHarness(t, true, true)
 	id := createUser(t, c.harness, tokenA, cascadeExt, true)
@@ -256,8 +304,8 @@ func TestDeprovisionLoginRevokeFailure(t *testing.T) {
 	c.revoke.failFor[loginL] = true
 	resp := c.do(t, http.MethodDelete, "/scim/v2/Users/"+id, tokenA, nil, "")
 	assertError(t, resp, http.StatusServiceUnavailable)
-	if !c.principal(t, id).Active {
-		t.Fatal("login revoke failure disabled the principal")
+	if p := c.principal(t, id); p.Active || p.Audited {
+		t.Fatalf("after a login revoke failure the entry is %+v, want it inactive and not audited", p)
 	}
 	if c.records() != 0 || c.starter.count() != 0 || c.revoker.count(tenantA, loginL) != 2 {
 		t.Fatalf("login revoke failure: audits %d starts %d login sessions %d", c.records(), c.starter.count(), c.revoker.count(tenantA, loginL))
@@ -358,8 +406,8 @@ func TestDeprovisionGroupHasNoCascade(t *testing.T) {
 	if c.logins.calls() != 0 || c.starter.count() != 0 {
 		t.Fatalf("group deprovision: lookups %d starts %d", c.logins.calls(), c.starter.count())
 	}
-	if rec := c.lastRecord(t); rec.User || rec.LoginPrincipalID != "" {
-		t.Fatalf("group record user %v login %q", rec.User, rec.LoginPrincipalID)
+	if rec := c.lastRecord(t); rec.User || firstLogin(rec) != "" {
+		t.Fatalf("group record user %v login %q", rec.User, firstLogin(rec))
 	}
 	resp = c.do(t, http.MethodDelete, "/scim/v2/Groups/"+group, tokenA, nil, "")
 	if body := readBody(t, resp); resp.StatusCode != http.StatusNoContent || c.starter.count() != 0 {

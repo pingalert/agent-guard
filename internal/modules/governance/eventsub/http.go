@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/pingalert/agent-guard/internal/shared/edition"
 	"github.com/pingalert/agent-guard/internal/shared/types"
@@ -24,7 +25,7 @@ var Routes = []string{"POST /v1/event-subscriptions", "GET /v1/event-subscriptio
 //	GET    /v1/event-subscriptions        list the active ones (entitlement.manage or audit.read)
 //	GET    /v1/event-subscriptions/{id}   read one, active or deleted
 //	DELETE /v1/event-subscriptions/{id}   active -> deleted (entitlement.manage; Idempotency-Key)
-//	GET    /v1/event-subscriptions/{id}/deliveries?after=   the delivery log (entitlement.manage or audit.read)
+//	GET    /v1/event-subscriptions/{id}/deliveries?after=&order=&state=   the delivery log (entitlement.manage or audit.read)
 //	POST   /v1/event-subscriptions/{id}/replay?from_cursor=  queue settled deliveries again (entitlement.manage; Idempotency-Key)
 //	GET    /v1/event-subscriptions/{id}/stream   an ocsf subscription's stream (entitlement.manage or audit.read)
 //	POST   /v1/event-subscriptions/{id}/stream/resume?from_event=  resume or rewind it (entitlement.manage; Idempotency-Key)
@@ -72,12 +73,12 @@ func NewHandler(svc *Service) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/event-subscriptions/{id}/deliveries", func(w http.ResponseWriter, r *http.Request) {
-		after, ok := onlyQuery(r, "after")
-		if !ok {
-			writeError(w, r, ErrInvalid)
+		q, err := deliveryQuery(r)
+		if err != nil {
+			writeError(w, r, err)
 			return
 		}
-		list, err := svc.Deliveries(r.Context(), pathID(r), after)
+		list, err := svc.Deliveries(r.Context(), pathID(r), q)
 		respond(w, r, http.StatusOK, map[string]any{"items": list}, err)
 	})
 	mux.HandleFunc("POST /v1/event-subscriptions/{id}/replay", func(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +133,34 @@ func onlyQuery(r *http.Request, name string) (string, bool) {
 		return "", false
 	}
 	return q.Get(name), true
+}
+
+// deliveryQuery reads the delivery log's parameters, each at most once: order (asc, the default, or desc), state (one
+// delivery state) and after, whose id the service checks (an empty after is the start of the log). Any other
+// parameter or value, or a query string that does not parse, is ErrInvalid.
+func deliveryQuery(r *http.Request) (DeliveryQuery, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return DeliveryQuery{}, ErrInvalid
+	}
+	var q DeliveryQuery
+	for name, given := range values {
+		if len(given) != 1 {
+			return DeliveryQuery{}, ErrInvalid
+		}
+		value := given[0]
+		switch {
+		case name == "after":
+			q.After = value
+		case name == "order" && (value == "asc" || value == "desc"):
+			q.NewestFirst = value == "desc"
+		case name == "state" && (value == DeliveryPending || value == DeliveryDelivered || value == DeliveryDead):
+			q.State = value
+		default:
+			return DeliveryQuery{}, ErrInvalid
+		}
+	}
+	return q, nil
 }
 
 // pathID is the path id, or "" when it is not a canonical UUIDv7, which Get and Delete answer 404.

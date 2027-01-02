@@ -1,0 +1,4 @@
+[
+  {"id":"read","method":"GET","path":"/things/{id}","fields":["items","items.name","items.id","created"]},
+  {"id":"remove","method":"DELETE","path":"/things/{id}","fields":[]}
+]

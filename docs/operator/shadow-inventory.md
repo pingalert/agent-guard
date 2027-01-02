@@ -34,18 +34,33 @@ reached"), as for event subscriptions. Deleting one frees its place.
  "auth_ref": "inventory-feed"}
 ```
 
-- `kind` is `http_inventory` only: the generic SaaS inventory feed (`InventoryFeedV1`), pulled by the SaaS inventory
-  adapter, whose every connection passes the egress guard at dial time. The other kinds the code knows
+- `kind` is `http_inventory`, `aws_agent_registry` or `google_agent_registry`. `http_inventory` is the generic SaaS
+  inventory feed (`InventoryFeedV1`), pulled by the SaaS inventory adapter, whose every connection passes the egress
+  guard at dial time. The other two read a vendor's own agent registry, have their own settings and are available only
+  when the installation provides them ([Vendor registries](#vendor-registries)). The other kinds the code knows
   (`cloud_agent`, `unusual_sa`, `mcp_list`) are refused until their transport has the same guard.
-- `config.endpoint` is the feed. It must start `https://`, have a host and no user, query, fragment or `%` (no
+- `config.endpoint` is the feed of an `http_inventory` connector. It must start `https://`, have a host and no user, query, fragment or `%` (no
   percent-encoding, which could hide the next two checks), carry no credential word (`token`, `secret`, `password`,
   `bearer` and the like) and no capability token in its path (a run of 16 or more letters and digits that mixes both,
   as for event subscriptions; this also refuses a vendor id of that shape in the path), be at most 2048 bytes, and
-  pass the allow-list below. Nothing else may be in `config`. Every role that reads connectors (`admin`, `operator`,
+  pass the allow-list below. Nothing else may be in its `config`. Every role that reads connectors (`admin`, `operator`,
   `agent-owner`) sees the endpoint, so it must never carry a secret.
 - `auth_ref` is the **name** of the credential, one lowercase name (`[a-z0-9][a-z0-9._-]{0,62}`, no `..`, no credential
   word). The connector stores `tenants/<tenant id>/shadow-connectors/<name>`, so it can never name another tenant's
   credential or a platform secret. The credential itself is never sent to, stored in or returned by the API.
+
+### When a request is refused
+
+Every error body has a `details` list. It holds fixed words only, never an endpoint, a name or a credential, and it is
+empty when there is nothing to add to the status.
+
+| Answer | `details` | What to do |
+|---|---|---|
+| 400 on a create or an update | One `field:` entry for each refused field: `field:kind`, `field:name`, `field:auth_ref`, `field:config`, `field:config.endpoint`, `field:config.region`, `field:config.project`, `field:config.location` | Correct those fields. |
+| 400 on a create | `endpoint_not_allowed`, then `field:config.endpoint` | The endpoint is well formed but the allow-list does not admit it. If the host is public, ask the operator to add its host and port to the allow-list, or use another feed. A private, loopback, link-local or metadata address can never be allowed, and listing one stops control-api at boot. |
+| 412 on a sync | `connector_authentication_required` | The credential is missing, malformed or refused, or the feed's certificate does not verify. |
+| 412 on a sync | `connector_feed_invalid` | The feed answered with a redirect, another unexpected status, a content type other than JSON or too much data, or its body is not an inventory. No agent was recorded. Only a refused body leaves an `agp.shadow.item.quarantine` row; otherwise check the endpoint. |
+| 412 on a sync | `connector_observe_only` | The connector tried to do more than read, and was stopped. |
 
 Kind, `config` and `auth_ref` never change. To read another feed or use another credential name, create another
 connector and delete the old one. A credential's value is rotated in its Secret, under the same name.
@@ -62,6 +77,10 @@ They are never removed: a deleted connector keeps its record (`deleted_at` set, 
 
 The credential is a bearer token of 16 to 4096 printable characters; it is read at each pull and sent only in the
 `Authorization` header to the connector's endpoint. Redirects are never followed.
+
+The allow-list is one setting for the whole installation. `endpoint_not_allowed` lets a tenant administrator test
+whether a host and port is on it without recording a connector. It never says which tenant uses the host, and no name is
+looked up and no connection is made.
 
 **In the Helm chart** both come from the SaaS inventory pack's values: with `modules.governance.enabled`,
 `agp.shadow.enabled` and `agp.shadow.saas_inventory.enabled` on, control-api gets
@@ -101,7 +120,7 @@ credential name or the credential. Syncs write the existing `agp.shadow.item.dis
 
 The CronJob `platform-shadow-sync` runs `cmd/shadow-sync`, which syncs every **enabled, live** connector of
 every tenant, one at a time, through the same sync as the route above: a scheduled and an on-demand sync write the
-same rows. Only `http_inventory` exists in the registry, so only the SaaS inventory adapter runs on a schedule.
+same rows, for `http_inventory` connectors and for the vendor kinds the installation provides.
 
 Each run:
 
@@ -215,7 +234,7 @@ The endpoint is derived from the other settings and a create whose endpoint diff
 other kind (the table's CHECK holds the same rule).
 
 A vendor kind is available only when the installation provides it (the build's registration point and its edition);
-a kind that is not is refused at create with 400 `invalid request` and is never built. Vendor kinds need the
+a kind that is not is refused at create with 400 `invalid request` and the detail `field:kind`, and is never built. Vendor kinds need the
 `agp.shadow` pack only: `agp.shadow.saas_inventory` gates the SaaS inventory adapter (`http_inventory`) and does not
 affect them.
 

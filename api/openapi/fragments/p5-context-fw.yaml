@@ -13,6 +13,11 @@
 # A SourceACL also carries the source's injection terms: injection_threshold and
 # on_injection decide what the retrieval proxy does with a chunk whose injection score reaches
 # the threshold.
+# GET /v1/context/sources lists the tenant's source ACLs a page at a time in source_id order
+# (a read: no audit row, no idempotency key). A source ACL replacement may carry
+# If-Match: "<version>"; a stale version is 412 with acl_version_conflict as the only detail.
+# If-None-Match: * creates only: a source that already has an ACL is 412 with acl_exists as the
+# only detail. Without either header a PUT creates or replaces as before.
 paths:
   /v1/context/sources/{source_id}/acl:
     get:
@@ -104,9 +109,16 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: 'Create or replace a context source ACL (agp.context; agent.manage); each replacement increments version; injection_threshold and on_injection are optional (absent or null: 70 and deny)'
+      summary: 'Create or replace a context source ACL (agp.context; agent.manage); each replacement increments version; injection_threshold and on_injection are optional (absent or null: 70 and deny); optional If-Match guards against a lost update, and If-None-Match: * creates only'
+      description: >-
+        Earlier releases did not refuse a malformed source_id here: they stored the ACL under
+        00000000-0000-7000-8000-000000000000, where it protects no source. After an upgrade, read that id once
+        in each tenant; when it has an ACL, create the ACL again under the source's own id. The stored one
+        cannot be deleted.
       parameters:
         - *ctxSourceId
+        - &ctxIfMatch {name: If-Match, in: header, required: false, schema: {type: string, pattern: '^("[1-9][0-9]{0,8}"|[1-9][0-9]{0,8})$'}, description: 'The ACL version last read, as "<version>"; the PUT then replaces only that version (412 acl_version_conflict otherwise, also when the source has no ACL yet). Absent: create or replace whatever the stored version'}
+        - &ctxIfNoneMatch {name: If-None-Match, in: header, required: false, schema: {type: string, pattern: '^\*$'}, description: 'Exactly *, never with If-Match: create the ACL only when the source has none (412 acl_exists otherwise). Of concurrent creates one wins. Retry a create whose answer was lost with the same Idempotency-Key: with a new key it is 412 even when the stored ACL is your own. Upgrade every control-api replica before sending this header: an earlier release ignores it and replaces the ACL'}
       requestBody:
         required: true
         content:
@@ -125,12 +137,53 @@ paths:
         '200':
           description: Stored ACL (or the original on an idempotent replay); audit row and agp.context.acl.updated event written in the same transaction
           content: {application/json: {schema: *ctxACLView}}
-        '400': *ctxInvalid
+        '400':
+          description: Unknown query parameter, malformed, missing or null field, unsafe idempotency key, a malformed If-Match (list, *, weak tag, empty, 0), or an If-None-Match that is not exactly * or stands beside an If-Match
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401': *ctxUnauthenticated
         '403': *ctxForbidden
-        '404': *ctxNotFound
+        '404':
+          description: agp.context off, or source_id is not a lowercase UUIDv7 (judged after access and before either precondition); nothing is written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '409':
           description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: Nothing is written; details holds exactly acl_version_conflict (If-Match names a version other than the stored one, or the source has no ACL yet) or acl_exists (If-None-Match on a source that has an ACL)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *ctxUnavailable
+  /v1/context/sources:
+    get:
+      operationId: getContextSources
+      security:
+        - sessionCookie: []
+      summary: List the tenant's context source ACLs in source_id order, a page at a time (agp.context; agent.manage)
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: cursor, in: query, required: false, schema: {type: string, format: uuid}, description: A next_cursor value (lowercase UUIDv7)}
+      responses:
+        '200':
+          description: One page of source ACLs; next_cursor is the last item's source_id when more follow, else null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: *ctxACLView
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Unknown or repeated query parameter, or a limit or cursor out of shape
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *ctxUnauthenticated
+        '403': *ctxForbidden
+        '404':
+          description: agp.context off (indistinguishable from an unknown path)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': *ctxUnavailable
   /v1/context/retrievals:

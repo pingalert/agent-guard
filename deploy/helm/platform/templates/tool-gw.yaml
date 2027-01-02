@@ -167,6 +167,28 @@ render when agp.identity is off: tool-gw refuses TOOLGW_RUN_RELAY without AGP_ID
 {{- end -}}
 {{- toYaml $out -}}
 {{- end }}
+{{- /*
+platform.toolgw.trustedIssuers is {enabled, egressPorts} as JSON, from agp.tools.gateway.trustedIssuers: the switch
+for per-tenant trusted issuers (docs/operator/trusted-issuers.md) and the https ports of the tenants' jwks_uri. The
+render fails when the switch is on where this chart renders no tool-gw, which would ignore it in silence. tool-gw also
+needs AGP_IDENTITY_ENABLED=true for it; the chart already refuses agp.tools without agp.identity.
+*/ -}}
+{{- define "platform.toolgw.trustedIssuers" -}}
+{{- $out := dict "enabled" false "egressPorts" list -}}
+{{- $doc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
+{{- $cfg := dig "agp" "tools" "gateway" "trustedIssuers" dict $doc -}}
+{{- $on := dig "enabled" false $cfg -}}
+{{- if not (kindIs "bool" $on) }}{{ fail "agp.tools.gateway.trustedIssuers.enabled must be a boolean" }}{{ end -}}
+{{- if $on -}}
+{{- $needs := "agp.tools.gateway.trustedIssuers.enabled requires" -}}
+{{- if ne (include "platform.toolgw.renders" .) "true" }}{{ fail (printf "%s agp.tools.enabled and modules.governance.enabled in staging, prod-saas or dedicated: nothing else in this chart reads it" $needs) }}{{ end -}}
+{{- $ports := dig "egressPorts" (list 443) $cfg -}}
+{{- if not $ports }}{{ fail (printf "%s agp.tools.gateway.trustedIssuers.egressPorts" $needs) }}{{ end -}}
+{{- $out = dict "enabled" true "egressPorts" $ports -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+{{- $trustedIssuers := include "platform.toolgw.trustedIssuers" . | fromJson -}}
 {{- $toolsDoc := include "platform.toolgw.fragment" (dict "root" . "file" "agp-tools.yaml") | fromYaml -}}
 {{- $tools := get (get $toolsDoc "agp" | default dict) "tools" | default dict -}}
 {{- $packOn := get $tools "enabled" -}}
@@ -414,6 +436,10 @@ spec:
               value: {{ $runRelay.perMinute | quote }}
             - name: TOOLGW_RUN_RELAY_TIMEOUT
               value: {{ $runRelay.timeout | quote }}
+            {{- end }}
+            {{- if $trustedIssuers.enabled }}
+            - name: TOOLGW_TRUSTED_ISSUERS
+              value: "true"
             {{- end }}
             - name: TOOLGW_POLICY_FILE
               value: /etc/agent-guard/policy/authz.rego
@@ -777,5 +803,15 @@ spec:
       ports:
         - port: {{ . }}
           protocol: TCP
+    {{- end }}
+    {{- if $trustedIssuers.enabled }}
+    # The signing keys of the tenants' trusted issuers: each registration's jwks_uri, over https, at public addresses.
+    - to:
+        {{- include "platform.publicPeer" . | nindent 8 }}
+      ports:
+        {{- range $trustedIssuers.egressPorts }}
+        - port: {{ int . }}
+          protocol: TCP
+        {{- end }}
     {{- end }}
 {{- end }}

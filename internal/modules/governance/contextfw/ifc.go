@@ -279,6 +279,41 @@ func (s *Service) PutDestination(ctx context.Context, in DestinationRegistration
 	return next, commit(tx)
 }
 
+// DestinationPage is one page of registered destinations in destination_ref order.
+// NextCursor is the last item's destination_ref when more registrations follow, else null.
+type DestinationPage struct {
+	Items      []RegisteredDestination `json:"items"`
+	NextCursor *string                 `json:"next_cursor"`
+}
+
+// ListDestinations reads one page of the caller's tenant's destination registrations,
+// optionally of one kind. It is a read: no audit row, no event and no idempotency key.
+func (s *Service) ListDestinations(ctx context.Context, q ListQuery) (DestinationPage, error) {
+	scope, actor, err := s.authorize(ctx, false)
+	if err != nil {
+		return DestinationPage{}, err
+	}
+	if !q.valid(true) {
+		return DestinationPage{}, ErrInvalid
+	}
+	tx, err := s.begin(ctx, scope, actor, false)
+	if err != nil {
+		return DestinationPage{}, err
+	}
+	defer tx.Rollback()
+	found, err := listDestinations(ctx, tx, q.Kind, q.Cursor, q.Limit+1)
+	if err != nil {
+		return DestinationPage{}, storeErr(err)
+	}
+	page := DestinationPage{Items: found}
+	if len(found) > q.Limit {
+		page.Items = found[:q.Limit]
+		next := page.Items[q.Limit-1].Ref
+		page.NextCursor = &next
+	}
+	return page, commit(tx)
+}
+
 // DecideFlow records and returns the IFC decision for the joined run taint and a
 // destination. Allow returns the FlowDecision (201); a deny is recorded and returned as
 // *DeniedError (403) with the fixed reason. Nothing is decided from caller-supplied
@@ -374,6 +409,34 @@ func destinationByKey(ctx context.Context, tx *sql.Tx, kind, id string, forUpdat
 	}
 	d.UpdatedAt = d.UpdatedAt.UTC()
 	return d, nil
+}
+
+// listDestinations reads up to limit registrations of kind ("" for every kind) after
+// cursor ("" for the first page) in destination_ref (row id) order.
+func listDestinations(ctx context.Context, tx *sql.Tx, kind, cursor string, limit int) ([]RegisteredDestination, error) {
+	var ofKind, after any
+	if kind != "" {
+		ofKind = kind
+	}
+	if cursor != "" {
+		after = cursor
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id::text, kind, destination_id, visibility, version, updated_at FROM taint_destinations
+		WHERE ($1::text IS NULL OR kind = $1) AND ($2::uuid IS NULL OR id > $2::uuid) ORDER BY id LIMIT $3`, ofKind, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RegisteredDestination{}
+	for rows.Next() {
+		var d RegisteredDestination
+		if err := rows.Scan(&d.Ref, &d.Kind, &d.ID, &d.Visibility, &d.Version, &d.UpdatedAt); err != nil {
+			return nil, err
+		}
+		d.UpdatedAt = d.UpdatedAt.UTC()
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // updateDestination is a compare-and-set on version: a lost race affects no row.
@@ -481,10 +544,25 @@ func (s *Service) emitIFC(ctx context.Context, tx *sql.Tx, scope tenancy.Scope, 
 // (before authentication). Like NewHandler it is not mounted in cmd/control-api by this
 // change.
 //
+//	GET  /v1/context/destinations     list registrations (kind, limit, cursor), destination_ref order
 //	PUT  /v1/context/destinations     register or replace a destination's visibility
 //	POST /v1/context/flow-decisions   decide an IFC flow (201 allow, 403 deny, recorded)
 func NewIFCHandler(svc *Service) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/context/destinations", func(w http.ResponseWriter, r *http.Request) {
+		// Access before parameters, as GET /v1/context/sources.
+		if _, _, err := svc.authorize(r.Context(), false); err != nil {
+			writeError(w, r, err)
+			return
+		}
+		q, err := listQuery(r, true)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		page, err := svc.ListDestinations(r.Context(), q)
+		respond(w, r, http.StatusOK, page, err)
+	})
 	mux.HandleFunc("PUT /v1/context/destinations", func(w http.ResponseWriter, r *http.Request) {
 		var in DestinationRegistrationInput
 		if err := decodeNoQuery(r, &in); err != nil {

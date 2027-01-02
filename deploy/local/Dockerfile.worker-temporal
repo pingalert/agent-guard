@@ -22,6 +22,7 @@ COPY internal/modules/governance/tool ./internal/modules/governance/tool
 COPY internal/shared/audit ./internal/shared/audit
 COPY internal/shared/contracts ./internal/shared/contracts
 COPY internal/shared/delegation ./internal/shared/delegation
+COPY internal/shared/directory ./internal/shared/directory
 COPY internal/shared/edition ./internal/shared/edition
 COPY internal/shared/entitlement ./internal/shared/entitlement
 COPY internal/shared/events ./internal/shared/events

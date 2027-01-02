@@ -49,7 +49,7 @@ func extprocDeps(t *testing.T, flag, pack bool) (*deps, *entDriver) {
 		t.Fatal(err)
 	}
 	db, ents := fakeEntDB(t)
-	return &deps{cfg: config{extprocEnabled: flag, environment: "staging", roleMap: testRoles}, resolved: resolved, install: filtered,
+	return &deps{cfg: config{extprocEnabled: flag, environment: "staging"}, roles: fixedRoles{doc: testRoles}, resolved: resolved, install: filtered,
 		db: db, ents: entitlement.NewPostgres(db, nil, nil, filtered), gateway: &fakeGateway{},
 		sessions: newMemSessions(liveSession(sessionA, tenantA, principalA, csrfA, "ops")), killChecker: noKills{}}, ents
 }

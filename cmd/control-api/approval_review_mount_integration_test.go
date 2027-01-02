@@ -35,8 +35,8 @@ const (
 // The role map is shared by reference with the composed authenticator.
 func approvalReviewSessions(t *testing.T, fx *compFx) {
 	t.Helper()
-	fx.d.cfg.roleMap.groups["ops"] = "operator"
-	fx.d.cfg.roleMap.groups["guests"] = "guest"
+	fx.d.roles.(fixedRoles).doc.Groups["ops"] = "operator"
+	fx.d.roles.(fixedRoles).doc.Groups["guests"] = "guest"
 	store, ok := fx.d.sessions.(interface {
 		PutSession(context.Context, identity.Session, time.Duration) error
 	})

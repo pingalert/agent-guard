@@ -1,0 +1,116 @@
+{{- /* The console, the production web interface. It serves every page at the ingress root and forwards /v1 and /auth
+to control-api's in-cluster Service when they reach it (the ingress sends them to control-api). Not rendered in
+topology airgap, like the demo UI. */}}
+{{- if and .Values.console.enabled (ne .Values.topology "airgap") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: console
+  labels:
+    app.kubernetes.io/name: console
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.console.replicas }}
+  selector:
+    matchLabels:
+      app: console
+  template:
+    metadata:
+      labels:
+        app: console
+        {{- include "platform.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          image: {{ .Values.console.image | quote }}
+          env:
+            # Read on every request, never at build: an origin with no path, admitted by the egress rule below.
+            - name: CONSOLE_CONTROL_API_ORIGIN
+              value: "http://control-api:8080"
+            # The server listens on the address in HOSTNAME, which a container runtime may set to the pod's name.
+            - name: HOSTNAME
+              value: "0.0.0.0"
+          ports:
+            - name: http
+              containerPort: 3000
+          # A TCP check: a page would make readiness depend on control-api and the visitor's session.
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources:
+{{ toYaml .Values.console.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: console
+  labels:
+    app: console
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: console
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+{{- if ge (int .Values.console.replicas) 2 }}
+---
+# Only with two or more replicas: a budget over a single pod only blocks a node drain.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: console
+  labels:
+    app.kubernetes.io/name: console
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: console
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: console
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: console
+  policyTypes: [Ingress, Egress]
+  {{- /* Only the main ingress routes to the console: the SCIM ingress on its own admits nothing here. */}}
+  {{- $controller := "" }}
+  {{- if .Values.ingress.enabled }}
+  {{- $controller = include "platform.ingressControllerPeer" (dict "port" 3000 "Values" .Values) }}
+  {{- end }}
+  {{- if $controller }}
+  ingress:
+    {{- $controller | nindent 4 }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    {{- include "platform.dnsEgress" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: control-api
+      ports:
+        - port: 8080
+          protocol: TCP
+{{- end }}

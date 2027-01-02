@@ -1,0 +1,227 @@
+# The console's identity reads: the signed-in person's own session, the install's identity provider and one
+# person with their groups and mapped role. Fragment only: composed into api/openapi/platform-v1.yaml by the CX owner
+# glob (--glob 'api/openapi/fragments/cx-*.yaml'). Inline block-style schemas only. Backed by
+# internal/shared/identity (GET /auth/session by NewHandler on the public chain, the handler authenticating the
+# session cookie itself; GET /v1/identity/provider by NewProviderHandler) and internal/shared/directory (GET
+# /v1/identity/people/{id} by NewPersonHandler), the /v1 routes behind the human chain.
+paths:
+  /auth/session:
+    get:
+      operationId: getAuthSession
+      security:
+        - sessionCookie: []
+      summary: The signed-in person's own session - identity, role, capabilities, expiries and claims
+      description: >-
+        The session the cookie names, checked as every signed-in request is (both expiries, the SCIM login gate);
+        the read slides the idle expiry unless it carries X-AG-Passive 1. role is the role the session's requests
+        are authorized as (resolved from the session's groups claim by the tenant's role mapping, "" when none
+        resolves) and capabilities what that role may do, sorted; the console only gates on them, the API still
+        authorizes every request. user_name and groups are this session's own claims as the identity provider sent
+        them at sign-in (groups sorted, [] when the claim was absent), never another person's. tenant_name is
+        omitted when the tenant's organisation has no name. Cache-Control is no-store.
+      parameters:
+        - name: X-AG-Passive
+          in: header
+          required: false
+          description: 1 marks a background read, which neither extends the idle timeout nor updates last_seen_at
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The caller's session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_id, principal_id, role, display_name, capabilities, bootstrap_admin, idle_expires_at, absolute_expires_at, groups]
+                properties:
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  tenant_name:
+                    type: string
+                    description: The tenant's organisation name; omitted when it has none
+                  principal_id:
+                    type: string
+                    description: The login principal the sign-in minted
+                  role:
+                    type: string
+                    description: The resolved role, "" when the role mapping resolves none
+                  display_name:
+                    type: string
+                    description: The identity provider's display name, "" when it sent none
+                  user_name:
+                    type: string
+                    description: The identity provider's sign-in name (lower-cased preferred_username, else email); omitted when it sent none
+                  groups:
+                    type: array
+                    description: This session's groups claim, sorted; [] when the claim was absent
+                    items:
+                      type: string
+                  capabilities:
+                    type: array
+                    description: What role may do, sorted; [] when no role resolves
+                    items:
+                      type: string
+                  bootstrap_admin:
+                    type: boolean
+                    description: True when groups hold the install's bootstrap admin group
+                  idle_expires_at:
+                    type: string
+                    format: date-time
+                    description: When the session ends if idle (UTC, whole seconds)
+                  absolute_expires_at:
+                    type: string
+                    format: date-time
+                    description: When the session ends at the latest (UTC, whole seconds)
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. No session, or an expired, unknown or deprovisioned one; a refusal by the SCIM login gate also clears both session cookies
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate or the role mapping cannot answer; the session is kept
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/identity/provider:
+    get:
+      operationId: getIdentityProvider
+      security:
+        - sessionCookie: []
+      summary: The install's identity provider, its last sign-in and SCIM request, and its setup checks (entitlement.manage)
+      description: >-
+        What the install is configured with and how it is doing, for the console's Identity provider screen.
+        protocol is oidc when an OpenID Connect issuer, client ID and client secret are configured, else null (no
+        sign-in is possible). issuer, client_id and bootstrap_admin_group are the install values, null when unset
+        (issuer is also null when the configured value carries user info, which is never returned);
+        scim_base_url is the base URL an identity provider's SCIM client uses, null while SCIM is off.
+        last_login_at and last_scim_at are the last completed sign-in and the last successful SCIM request, null
+        when none is recorded. checks are the statuses of GET /auth/setup-status, in its order. The facts are
+        install-wide (one organisation per install). It never returns the client secret, the name of the Secret or
+        file that holds it, or any text from the identity provider. Identity and capability are checked before
+        anything is read. Nothing is written. Cache-Control is no-store.
+      responses:
+        '200':
+          description: The identity provider view
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [protocol, issuer, client_id, bootstrap_admin_group, scim_enabled, scim_base_url, last_login_at, last_scim_at, checks]
+                properties:
+                  protocol:
+                    type: [string, 'null']
+                    enum: [oidc, saml, null]
+                  issuer:
+                    type: [string, 'null']
+                  client_id:
+                    type: [string, 'null']
+                  bootstrap_admin_group:
+                    type: [string, 'null']
+                  scim_enabled:
+                    type: boolean
+                  scim_base_url:
+                    type: [string, 'null']
+                  last_login_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: UTC, whole seconds
+                  last_scim_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: UTC, whole seconds
+                  checks:
+                    type: array
+                    description: issuer_discovery, groups_claim, bootstrap_group and scim_sync, as GET /auth/setup-status orders them
+                    items:
+                      type: object
+                      required: [check, status]
+                      properties:
+                        check:
+                          type: string
+                          enum: [issuer_discovery, groups_claim, bootstrap_group, scim_sync]
+                        status:
+                          type: string
+                          enum: [ok, failing, unknown]
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller lacks entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store cannot answer or the setup status cannot be computed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/identity/people/{id}:
+    get:
+      operationId: getIdentityPeopleById
+      security:
+        - sessionCookie: []
+      summary: One person, their groups and mapped role (entitlement.manage)
+      description: >-
+        id is an active SCIM user of the caller's tenant, as GET /v1/principals lists it. groups are the tenant's
+        active SCIM groups whose members hold the person, ordered by display name, each with its id and display
+        name only. mapped_role is the tenant's role mapping, as the session path sees it (the role-mapping cache, at
+        most 5 s behind a change made on another replica), applied to those groups' display names: admin with basis
+        bootstrap_group when one of them is the install's bootstrap admin group, else the mapped role with basis
+        mapping, else null with basis none. The platform stores no person's role: a session's role comes
+        from the groups claim of its sign-in, which can differ when the identity provider sends group IDs in the
+        claim and names over SCIM. A group id, an inactive user, another tenant's id or a malformed id is 404. The
+        tenant comes only from the verified identity and every read is bound to it (forced row-level security and
+        an explicit tenant predicate). Identity and capability are checked before the id is read. Nothing is
+        written. Cache-Control is no-store.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: Lower case; any other form is 404
+      responses:
+        '200':
+          description: The person
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [principal_id, display_name, user_name, groups, mapped_role, mapped_role_basis]
+                properties:
+                  principal_id:
+                    type: string
+                    format: uuid
+                  display_name:
+                    type: string
+                    description: May be empty when the identity provider supplied none
+                  user_name:
+                    type: string
+                    description: The SCIM userName (the sign-in key)
+                  groups:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required: [principal_id, display_name]
+                      properties:
+                        principal_id:
+                          type: string
+                          format: uuid
+                        display_name:
+                          type: string
+                  mapped_role:
+                    type: [string, 'null']
+                    description: The role the current mapping gives these groups; null when it gives none
+                  mapped_role_basis:
+                    type: string
+                    enum: [bootstrap_group, mapping, none]
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller lacks entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Not an active user of the caller's tenant, or a malformed id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The directory or the role mapping cannot answer, or the person is in more than 1000 active groups
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}

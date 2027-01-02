@@ -313,7 +313,7 @@ func cxPostgres(t *testing.T) (admin *sql.DB, appDSN string, app *sql.DB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(30 * time.Second)
+		deadline := time.Now().Add(cxReadyBound)
 		for err = db.Ping(); err != nil && time.Now().Before(deadline); err = db.Ping() {
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -347,6 +347,30 @@ func freeAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
+// cxReadyBound is how long the built binary may take to answer /readyz. It allows for a
+// loaded gate host (a load average above 20 has pushed start-up past 30 s).
+const cxReadyBound = 90 * time.Second
+
+// TestControlAPIReadinessBoundToleratesLoad pins the readiness and database waits of the
+// running-binary tests at the loaded-host bound, and that both waits use it.
+func TestControlAPIReadinessBoundToleratesLoad(t *testing.T) {
+	if cxReadyBound < 90*time.Second {
+		t.Fatalf("readiness bound %s is below the loaded-host bound of 90s", cxReadyBound)
+	}
+	source, err := os.ReadFile("cx_audit_register_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The needles are split so this test's own text never matches them.
+	text, wait := string(source), "deadline := time.Now()."
+	if strings.Count(text, wait+"Add(cxReadyBound)") != 2 || strings.Count(text, wait+"Add(") != 2 {
+		t.Fatal("the database ping and /readyz waits must both use cxReadyBound")
+	}
+	if !strings.Contains(text, "readyClient := &http."+"Client{Timeout: 5 * time.Second}") {
+		t.Fatal("the /readyz poll must bound each request")
+	}
+}
+
 func startControlAPI(t *testing.T, binary string, env ...string) string {
 	t.Helper()
 	addr := freeAddr(t)
@@ -359,9 +383,10 @@ func startControlAPI(t *testing.T, binary string, env ...string) string {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	base := "http://" + addr
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(cxReadyBound)
+	readyClient := &http.Client{Timeout: 5 * time.Second}
 	for {
-		resp, err := http.Get(base + "/readyz")
+		resp, err := readyClient.Get(base + "/readyz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {

@@ -506,7 +506,12 @@ func expectedSecurity(method, path string) []secReq {
 			if k, ok := normPattern(p); ok && k == key {
 				switch e.Chain {
 				case chainPublic:
-					return []secReq{}
+					// Console P0-2: the /auth/sessions routes sit on the public chain but authenticate the session
+					// cookie (and, on a write, the CSRF token) in internal/shared/identity, so they declare both. GET
+					// /auth/session authenticates the session cookie the same way.
+					if !strings.HasPrefix(path, "/auth/sessions") && path != "/auth/session" {
+						return []secReq{}
+					}
 				case chainOwnAuth:
 					return []secReq{{"scimBearer": {}}}
 				}

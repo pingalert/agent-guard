@@ -301,9 +301,10 @@ func suspendPeerCalls(ctx context.Context, tx *sql.Tx, record KillRecord, now ti
 	return n, nil
 }
 
-// authorize resolves the authenticated tenant and operator: 401 without either, 403 for
-// a role that may not engage kills, 400 for an unusable idempotency key.
-func (s *Service) authorize(ctx context.Context) (tenancy.Scope, Actor, error) {
+// resolveOperator resolves the authenticated tenant and operator: 401 without either, 403 for a
+// role that may not engage kills. Every kill route runs it, through authorize (writes) or
+// authorizeRead (reads).
+func resolveOperator(ctx context.Context) (tenancy.Scope, Actor, error) {
 	scope, ok := tenancy.FromContext(ctx)
 	if !ok {
 		return tenancy.Scope{}, Actor{}, ErrUnauthenticated
@@ -315,9 +316,33 @@ func (s *Service) authorize(ctx context.Context) (tenancy.Scope, Actor, error) {
 	if !operatorRole(actor.Role) {
 		return tenancy.Scope{}, Actor{}, ErrForbidden
 	}
+	return scope, actor, nil
+}
+
+// authorize is the check of every kill write (engage, acknowledge, re-enable):
+// resolveOperator's 401 and 403, then 400 for a missing or unusable idempotency key. A write stores its key
+// (the kill id, kill_records, the outbox), so a key that looks like a secret is refused.
+func (s *Service) authorize(ctx context.Context) (tenancy.Scope, Actor, error) {
+	scope, actor, err := resolveOperator(ctx)
+	if err != nil {
+		return tenancy.Scope{}, Actor{}, err
+	}
 	if !safeKey.MatchString(actor.IdempotencyKey) || keyLeak.MatchString(actor.IdempotencyKey) {
 		return tenancy.Scope{}, Actor{}, ErrInvalid
 	}
+	return scope, actor, nil
+}
+
+// authorizeRead is the check of every kill read (list, view): resolveOperator's 401 and 403
+// and nothing about the Idempotency-Key. A read is safe to repeat and needs no key; a key
+// it is sent, well formed or not, is ignored: the actor it returns carries none, so a read
+// never logs, echoes, stores, audits or traces it.
+func (s *Service) authorizeRead(ctx context.Context) (tenancy.Scope, Actor, error) {
+	scope, actor, err := resolveOperator(ctx)
+	if err != nil {
+		return tenancy.Scope{}, Actor{}, err
+	}
+	actor.IdempotencyKey = ""
 	return scope, actor, nil
 }
 
@@ -381,7 +406,9 @@ func (s *Service) addEvent(ctx context.Context, tx *sql.Tx, scope tenancy.Scope,
 }
 
 // NewHandler mounts EngageRoute plus every route added through RegisterHTTP; anything
-// else is a 404 identical to a cross-tenant one.
+// else is a 404 identical to a cross-tenant one. A GET or HEAD is a read: it needs no
+// Idempotency-Key, and the actor its handler sees carries none, so no read route, present
+// or added later, can log, echo, store, audit or trace a key it was sent.
 func NewHandler(svc *Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(EngageRoute, func(w http.ResponseWriter, r *http.Request) {
@@ -419,6 +446,12 @@ func NewHandler(svc *Service) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { writeError(w, r, ErrNotFound) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if actor, ok := r.Context().Value(actorKey{}).(Actor); ok && actor.IdempotencyKey != "" {
+				actor.IdempotencyKey = ""
+				r = r.WithContext(WithActor(r.Context(), actor))
+			}
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

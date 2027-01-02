@@ -47,6 +47,8 @@ const (
 	// eventPolicyUpdated: the CloudEvent type pattern admits no underscore (contracts.ParseCloudEventJSON), so the
 	// multi-word segment is hyphenated (the agp.a2a.peer-call.created precedent).
 	eventPolicyUpdated = "agp.agent.sponsor-policy.updated"
+	// maxCascadeSponsors: the directory id and the logins one cascade covers (at most 100, governance 0056).
+	maxCascadeSponsors = 101
 	// nilCursor binds the empty first-page cursor: below every UUIDv7.
 	nilCursor = "00000000-0000-0000-0000-000000000000"
 )
@@ -88,10 +90,10 @@ func digestHex(s string) string {
 const departedQuery = `SELECT EXISTS (SELECT 1 FROM principals p WHERE p.id = $1::uuid AND p.kind = 'user' AND NOT p.active)
 	OR EXISTS (SELECT 1 FROM principal_deprovision_cascades c
 		JOIN principals p ON p.id = c.scim_principal_id AND p.tenant_id = c.tenant_id
-		WHERE c.login_principal_id = $1::uuid AND NOT p.active)`
+		WHERE (c.login_principal_id = $1::uuid OR $1::uuid = ANY(c.login_principal_ids)) AND NOT p.active)`
 
 // sponsorDeparted reports whether sponsor is a deprovisioned user of the bound tenant (test): an inactive SCIM
-// user, or the login principal of a cascade whose SCIM user is inactive.
+// user, or a login principal of a cascade whose SCIM user is inactive.
 func sponsorDeparted(ctx context.Context, tx *sql.Tx, sponsor types.PrincipalID) (bool, error) {
 	var departed bool
 	if err := tx.QueryRowContext(ctx, departedQuery, string(sponsor)).Scan(&departed); err != nil {
@@ -164,9 +166,9 @@ func (s *Service) killBatch() int {
 }
 
 // validCascadeArgs: tenant and cascade are UUIDv7, the environment is one of environments, and
-// one or two UUIDv7 sponsors.
+// one to maxCascadeSponsors UUIDv7 sponsors.
 func validCascadeArgs(tenantID, cascadeID, environment string, sponsors []string) bool {
-	if !validCascadeIDs(tenantID, cascadeID) || !oneOf(environment, environments) || len(sponsors) < 1 || len(sponsors) > 2 {
+	if !validCascadeIDs(tenantID, cascadeID) || !oneOf(environment, environments) || len(sponsors) < 1 || len(sponsors) > maxCascadeSponsors {
 		return false
 	}
 	for _, sponsor := range sponsors {

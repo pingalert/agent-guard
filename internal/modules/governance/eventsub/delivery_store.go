@@ -147,14 +147,31 @@ func exactlyOne(result sql.Result, err error) error {
 	return nil
 }
 
-const noCursor = "00000000-0000-0000-0000-000000000000"
+// The ends of the log: every delivery id (a UUIDv7) lies between them.
+const (
+	beforeFirst = "00000000-0000-0000-0000-000000000000"
+	afterLast   = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+)
 
-// listDeliveries is a subscription's delivery log after the delivery id after, lowest id first.
-func listDeliveries(ctx context.Context, tx *sql.Tx, subscriptionID, after string, limit int) ([]Delivery, error) {
+// listDeliveries is one page of a subscription's delivery log. The index event_deliveries_by_subscription serves both
+// orders. The statement is built from fixed text only; every value is an argument.
+func listDeliveries(ctx context.Context, tx *sql.Tx, subscriptionID string, q DeliveryQuery, limit int) ([]Delivery, error) {
+	after, beyond, order := beforeFirst, "id > $2::uuid", "id"
+	if q.NewestFirst {
+		after, beyond, order = afterLast, "id < $2::uuid", "id DESC"
+	}
+	if q.After != "" {
+		after = q.After
+	}
+	args := []any{subscriptionID, after, limit}
+	if q.State != "" {
+		beyond += " AND state = $4"
+		args = append(args, q.State)
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id::text, subscription_id::text, outbox_id::text, event_type,
 		coalesce(replay_of::text, ''), state, attempts, last_status, reason, created_at, available_at, settled_at
-		FROM event_deliveries WHERE tenant_id = `+boundTenant+` AND subscription_id = $1::uuid AND id > $2::uuid
-		ORDER BY id LIMIT $3`, subscriptionID, after, limit)
+		FROM event_deliveries WHERE tenant_id = `+boundTenant+` AND subscription_id = $1::uuid AND `+beyond+`
+		ORDER BY `+order+` LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,17 @@
+**/.env
+**/.env.*
+**/node_modules
+**/.next
+**/secrets
+**/.npmrc
+**/*.pem
+**/*.key
+**/__pycache__
+/coverage
+/tests
+**/*.test.ts
+**/*.test.tsx
+/e2e
+/playwright.config.ts
+/test-results
+/playwright-report

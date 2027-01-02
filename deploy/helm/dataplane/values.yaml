@@ -25,7 +25,8 @@ postgres:
 valkey:
   externalHost: cache.customer-dp.example.invalid
   # an optional ACL user, and TLS to an external Valkey (the in-chart Valkey serves no TLS). caSecretName
-  # names a Secret with key ca.crt and is required with tls.enabled (the control-api image has no system CA bundle;
+  # names a Secret with key ca.crt and is required with tls.enabled (the control-api image trusts only the public CA roots,
+  # so a Valkey with a private CA needs its CA there;
   # for a publicly trusted managed Valkey, put the provider's root CA in it); serverName overrides the verified name
   # (empty: externalHost).
   username: ""

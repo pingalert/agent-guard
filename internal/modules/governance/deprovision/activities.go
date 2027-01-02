@@ -4,8 +4,16 @@
 // delegation, HITL and agent modules' public Go methods (never their tables), and completes the
 // row once with a canonical evidence document signed by the dedicated evidence key.
 //
+// A row holds every login of the person that was proven when the principal was deactivated (governance 0056). Each step
+// settles them one after the other under the row's one id, and the one evidence document names them, with the logins
+// that were left to an operator.
+//
+// A cascade can run long after the deactivation. A login that belongs to an active user by then (returnedQuery) is left
+// alone, at each page anew, and the evidence document names it. Once left it stays left: if that user is deactivated
+// too, their own cascade covers it.
+//
 // the agents step suspends the live agents sponsored by the SCIM principal or
-// the recorded login principal (also when no login is recorded), and the sweep's sponsor kills
+// a recorded login principal (also when no login is recorded), and the sweep's sponsor kills
 // engage an agent-scope kill through the kill service for each suspended agent whose grace has
 // ended, as the cascade's operator service actor.
 package deprovision
@@ -17,6 +25,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	deprovisionwf "github.com/pingalert/agent-guard/internal/exec/temporal/deprovision"
@@ -28,6 +38,8 @@ import (
 	"github.com/pingalert/agent-guard/internal/shared/kill"
 	"github.com/pingalert/agent-guard/internal/shared/tenancy"
 	"github.com/pingalert/agent-guard/internal/shared/types"
+
+	"github.com/lib/pq"
 )
 
 // delegationResult is a delegation's result word in the evidence.
@@ -154,14 +166,20 @@ func (a *WorkflowActivities) BeginCascade(ctx context.Context, tenantID, cascade
 	return deprovisionwf.Begin{State: deprovisionwf.StatePending, Superseded: superseded}, tx.Commit()
 }
 
-// cascadeRowIDs is a cascade row's state, SCIM principal and login principal (NULL when none was
-// recorded).
+// cascadeRowIDs is a cascade row's state, SCIM principal and covered login principals. left are those of them that the
+// cascade leaves alone.
 type cascadeRowIDs struct {
-	state, scim string
-	login       sql.NullString
+	state, scim  string
+	logins, left []string
 }
 
-// cascadeIDs reads the row's state, SCIM principal and login principal (read-only).
+// without returns those of ids that are not in others.
+func without(ids, others []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(others, id) })
+}
+
+// cascadeIDs reads the row's state, SCIM principal and covered login principals, and records those that have come to belong
+// to an active user as left alone. Nothing may be settled when that cannot be read or recorded.
 func (a *WorkflowActivities) cascadeIDs(ctx context.Context, tenantID, cascadeID string) (cascadeRowIDs, error) {
 	tctx, tx, err := bound(ctx, a.db, tenantID, false)
 	if err != nil {
@@ -169,21 +187,94 @@ func (a *WorkflowActivities) cascadeIDs(ctx context.Context, tenantID, cascadeID
 	}
 	defer tx.Rollback()
 	var ids cascadeRowIDs
-	err = tx.QueryRowContext(tctx, `SELECT state, scim_principal_id::text, login_principal_id::text FROM principal_deprovision_cascades WHERE id = $1`,
-		cascadeID).Scan(&ids.state, &ids.scim, &ids.login)
+	var unclear, steps []string // unclear is not a step's business
+	err = tx.QueryRowContext(tctx, `SELECT state, scim_principal_id::text, `+loginColumns+`, steps_done FROM principal_deprovision_cascades WHERE id = $1`,
+		cascadeID).Scan(&ids.state, &ids.scim, pq.Array(&ids.logins), pq.Array(&unclear), pq.Array(&steps))
 	if errors.Is(err, sql.ErrNoRows) {
 		return cascadeRowIDs{state: deprovisionwf.StateMissing}, tx.Commit()
 	}
+	if err != nil || ids.state != deprovisionwf.StatePending {
+		return ids, err
+	}
+	ids.left = leftLogins(steps)
+	returned, err := returnedTx(tctx, tx, tenantID, without(ids.logins, ids.left))
 	if err != nil {
 		return cascadeRowIDs{}, err
 	}
-	return ids, tx.Commit()
+	if err = tx.Commit(); err != nil || len(returned) == 0 {
+		return ids, err
+	}
+	ids.left, err = a.leave(ctx, tenantID, cascadeID, returned)
+	return ids, err
+}
+
+// leave records, before a step passes over them, that the cascade leaves logins alone, and returns all it has left.
+func (a *WorkflowActivities) leave(ctx context.Context, tenantID, cascadeID string, logins []string) ([]string, error) {
+	tctx, tx, err := bound(ctx, a.db, tenantID, true)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	row, err := lockCascade(tctx, tx, cascadeID)
+	if err != nil {
+		return nil, err
+	}
+	left := append(leftLogins(row.stepsDone), without(logins, leftLogins(row.stepsDone))...)
+	entries := append(slices.DeleteFunc(row.stepsDone, isLeft), leftPrefix+strings.Join(left, ","))
+	if _, err = tx.ExecContext(tctx, `UPDATE principal_deprovision_cascades SET steps_done = $2 WHERE id = $1 AND state = 'pending'`,
+		cascadeID, pq.Array(entries)); err != nil {
+		return nil, err
+	}
+	return left, tx.Commit()
+}
+
+// stepLogin splits a step's cursor into the place of its login among logins and the cursor of that login's page. The
+// first login's cursor is the page's own, as when a row had one login; a later login's is "<login>:<page cursor>".
+func stepLogin(logins []string, cursor string) (int, string, error) {
+	login, after, later := strings.Cut(cursor, ":")
+	if !later {
+		return 0, cursor, nil
+	}
+	i := slices.Index(logins, login)
+	if i < 1 {
+		return 0, "", ErrInvalidRequest
+	}
+	return i, after, nil
+}
+
+// nextPage is page, one of the i-th login's, as the workflow sees it: with a cursor that names the login, and done only
+// after the last login.
+func nextPage(logins []string, i int, page deprovisionwf.Page) deprovisionwf.Page {
+	switch {
+	case page.Done && i+1 < len(logins):
+		page.Last, page.Done = logins[i+1]+":", false
+	case !page.Done && i > 0:
+		page.Last = logins[i] + ":" + page.Last
+	}
+	return page
+}
+
+// markStep records, for a row with several logins, that a step is done for all of them, or with restPrefix for all that
+// were not left alone. CompleteCascade asks for it: an older worker, which stops after the first login, may have run the
+// step before this one took the workflow over.
+func (a *WorkflowActivities) markStep(ctx context.Context, tenantID, cascadeID, step string) error {
+	tctx, tx, err := bound(ctx, a.db, tenantID, true)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(tctx, `UPDATE principal_deprovision_cascades SET steps_done = array_append(steps_done, $2)
+		WHERE id = $1 AND state = 'pending' AND NOT $2 = ANY(steps_done)`, cascadeID, step); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RunStepPage runs one page of step after the cursor (: dispatched by name; an unknown step is
 // an error). A row no longer pending has nothing to do: a done, empty page. So has a row with no
 // login principal, except for the agents step, which also suspends the agents the SCIM principal
-// sponsors.
+// sponsors. The logins of a row are settled one after the other, the agents they
+// sponsor together. A login that is left alone is passed over, from the page on that finds it.
 func (a *WorkflowActivities) RunStepPage(ctx context.Context, tenantID, cascadeID, step, after string) (deprovisionwf.Page, error) {
 	if !validIDs(tenantID, cascadeID) {
 		return deprovisionwf.Page{}, ErrInvalidRequest
@@ -198,38 +289,55 @@ func (a *WorkflowActivities) RunStepPage(ctx context.Context, tenantID, cascadeI
 	if pending := ids.state == deprovisionwf.StatePending; !pending {
 		return deprovisionwf.Page{Done: true}, nil
 	}
-	if !ids.login.Valid && step != deprovisionwf.StepAgents {
+	if len(ids.logins) == 0 && step != deprovisionwf.StepAgents {
 		return deprovisionwf.Page{Done: true}, nil
 	}
-	login := ids.login
+	page, err := a.stepPage(ctx, tenantID, cascadeID, ids, step, after)
+	if err == nil && page.Done && len(ids.logins) > 1 {
+		done := step
+		if len(ids.left) > 0 {
+			done = restPrefix + step
+		}
+		err = a.markStep(ctx, tenantID, cascadeID, done)
+	}
+	if err != nil {
+		return deprovisionwf.Page{}, err
+	}
+	return page, nil
+}
+
+func (a *WorkflowActivities) stepPage(ctx context.Context, tenantID, cascadeID string, ids cascadeRowIDs, step, cursor string) (deprovisionwf.Page, error) {
+	i, after, err := stepLogin(ids.logins, cursor)
+	if err != nil {
+		return deprovisionwf.Page{}, err
+	}
+	if (step == deprovisionwf.StepDelegations || step == deprovisionwf.StepApprovals) && slices.Contains(ids.left, ids.logins[i]) {
+		return nextPage(ids.logins, i, deprovisionwf.Page{Done: true}), nil
+	}
 	switch step {
 	case deprovisionwf.StepDelegations:
 		if a.delegations == nil {
 			return deprovisionwf.Page{}, errUnavailable
 		}
-		p, err := a.delegations.RevokeGrantsPage(ctx, tenantID, login.String, cascadeID, a.environment, after)
+		p, err := a.delegations.RevokeGrantsPage(ctx, tenantID, ids.logins[i], cascadeID, a.environment, after)
 		if err != nil {
 			return deprovisionwf.Page{}, fmt.Errorf("deprovision cascade: delegations: %w", err)
 		}
-		return deprovisionwf.Page{Count: p.Revoked, Last: p.Last, Done: p.Done}, nil
+		return nextPage(ids.logins, i, deprovisionwf.Page{Count: p.Revoked, Last: p.Last, Done: p.Done}), nil
 	case deprovisionwf.StepApprovals:
 		if a.approvals == nil {
 			return deprovisionwf.Page{}, errUnavailable
 		}
-		p, err := a.approvals.SettleRequestsPage(ctx, tenantID, login.String, cascadeID, a.environment, after)
+		p, err := a.approvals.SettleRequestsPage(ctx, tenantID, ids.logins[i], cascadeID, a.environment, after)
 		if err != nil {
 			return deprovisionwf.Page{}, fmt.Errorf("deprovision cascade: approvals: %w", err)
 		}
-		return deprovisionwf.Page{Count: p.Settled, Last: p.Last, Done: p.Done}, nil
+		return nextPage(ids.logins, i, deprovisionwf.Page{Count: p.Settled, Last: p.Last, Done: p.Done}), nil
 	case deprovisionwf.StepAgents:
 		if a.agents == nil {
 			return deprovisionwf.Page{}, errUnavailable
 		}
-		sponsors := []string{ids.scim}
-		if ids.login.Valid {
-			sponsors = append(sponsors, ids.login.String)
-		}
-		p, err := a.agents.SuspendSponsoredPage(ctx, tenantID, sponsors, cascadeID, a.environment, after)
+		p, err := a.agents.SuspendSponsoredPage(ctx, tenantID, append([]string{ids.scim}, without(ids.logins, ids.left)...), cascadeID, a.environment, cursor)
 		if err != nil {
 			return deprovisionwf.Page{}, fmt.Errorf("deprovision cascade: agents: %w", err)
 		}
@@ -239,31 +347,39 @@ func (a *WorkflowActivities) RunStepPage(ctx context.Context, tenantID, cascadeI
 	}
 }
 
-// stepEvidence lists one step's items of this cascade, ordered by id.
-func (a *WorkflowActivities) stepEvidence(ctx context.Context, tenantID, login, cascadeID, step string) ([]EvidenceItem, error) {
+// stepEvidence lists one step's items of this cascade over every login, ordered by id, each once. What it ended of a login
+// before it left that one alone is among them; a call of such a login that is under way is not.
+func (a *WorkflowActivities) stepEvidence(ctx context.Context, tenantID string, logins, left []string, cascadeID, step string) ([]EvidenceItem, error) {
 	items := []EvidenceItem{}
 	switch step {
 	case deprovisionwf.StepDelegations:
 		if a.delegations == nil {
 			return nil, errUnavailable
 		}
-		ids, err := a.delegations.CascadeRevocations(ctx, tenantID, login, cascadeID)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			items = append(items, EvidenceItem{ID: id, Result: delegationResult})
+		for _, login := range logins {
+			ids, err := a.delegations.CascadeRevocations(ctx, tenantID, login, cascadeID)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
+				items = append(items, EvidenceItem{ID: id, Result: delegationResult})
+			}
 		}
 	case deprovisionwf.StepApprovals:
 		if a.approvals == nil {
 			return nil, errUnavailable
 		}
-		settled, err := a.approvals.CascadeSettlements(ctx, tenantID, login, cascadeID)
-		if err != nil {
-			return nil, err
-		}
-		for _, s := range settled {
-			items = append(items, EvidenceItem{ID: s.ApprovalID, Result: s.Result})
+		for _, login := range logins {
+			settled, err := a.approvals.CascadeSettlements(ctx, tenantID, login, cascadeID)
+			if err != nil {
+				return nil, err
+			}
+			for _, s := range settled {
+				if s.Result == hitl.SettleInFlight && slices.Contains(left, login) {
+					continue
+				}
+				items = append(items, EvidenceItem{ID: s.ApprovalID, Result: s.Result})
+			}
 		}
 	case deprovisionwf.StepAgents:
 		if a.agents == nil {
@@ -279,7 +395,8 @@ func (a *WorkflowActivities) stepEvidence(ctx context.Context, tenantID, login, 
 	default:
 		return nil, fmt.Errorf("deprovision cascade: unknown step %q", step)
 	}
-	return items, nil
+	slices.SortFunc(items, func(x, y EvidenceItem) int { return strings.Compare(x.ID, y.ID) })
+	return slices.Compact(items), nil // one grant can hang below two logins' grants
 }
 
 func randomHex(n int) (string, error) {
@@ -295,7 +412,8 @@ func randomHex(n int) (string, error) {
 // its audit row: completed with every step's items (built from the database, not workflow
 // history), or superseded with no step. A row already out of pending returns its stored state and
 // writes nothing (a later or concurrent completion). A signer error, or a document over the 8 MiB
-// CHECK, fails and leaves the row pending.
+// CHECK, fails and leaves the row pending. So does a row with several logins while a step is not done
+// for all of them (markStep): the sweep runs it again.
 func (a *WorkflowActivities) CompleteCascade(ctx context.Context, tenantID, cascadeID, outcome string) (string, error) {
 	if !validIDs(tenantID, cascadeID) || (outcome != deprovisionwf.StateCompleted && outcome != deprovisionwf.StateSuperseded) {
 		return "", ErrInvalidRequest
@@ -319,23 +437,28 @@ func (a *WorkflowActivities) CompleteCascade(ctx context.Context, tenantID, casc
 	if state != deprovisionwf.StatePending {
 		return state, tx.Commit()
 	}
+	if outcome == deprovisionwf.StateCompleted && len(row.logins) > 1 {
+		for _, step := range deprovisionwf.CascadeSteps {
+			if !slices.Contains(row.stepsDone, step) && !slices.Contains(row.stepsDone, restPrefix+step) {
+				return "", fmt.Errorf("deprovision cascade: %s is not done for every login", step)
+			}
+		}
+	}
 	completedAt := a.clock()
 	ev := Evidence{
 		Version: evidenceVersion, CascadeID: cascadeID, TenantID: tenantID, SCIMPrincipalID: row.scimPrincipalID,
 		DeactivatedAt: evidenceTime(row.deactivatedAt), CompletedAt: evidenceTime(completedAt), Outcome: outcome,
 		SessionsRevoked: row.sessionsRevoked, Steps: map[string][]EvidenceItem{},
 	}
-	if row.login.Valid {
-		login := row.login.String
-		ev.LoginPrincipalID = &login
-	}
+	left := leftLogins(row.stepsDone)
+	ev.setLogins(row.logins, row.unclear, left)
 	if outcome == deprovisionwf.StateCompleted {
 		for _, step := range deprovisionwf.CascadeSteps {
 			ev.Steps[step] = []EvidenceItem{}
-			if !row.login.Valid && step != deprovisionwf.StepAgents {
+			if len(row.logins) == 0 && step != deprovisionwf.StepAgents {
 				continue
 			}
-			if ev.Steps[step], err = a.stepEvidence(ctx, tenantID, row.login.String, cascadeID, step); err != nil {
+			if ev.Steps[step], err = a.stepEvidence(ctx, tenantID, row.logins, left, cascadeID, step); err != nil {
 				return "", err
 			}
 		}

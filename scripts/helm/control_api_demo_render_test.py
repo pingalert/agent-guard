@@ -274,7 +274,7 @@ class ControlApiDemoRenderTest(unittest.TestCase):
         self.assertIs(node.get("additionalProperties"), False)
         self.assertEqual(set(node["properties"]), {"image", "secretName", "resources", "mockAuth", "packsDefault", "auditTrail",
                                                    "statusPage", "entitlements", "marketplaceVerifierSecretName", "runtime", "modelGateway", "injectionModel",
-                                                   "replicas", "autoscaling", "siemExport"})  # replicas, autoscaling:; siemExport:
+                                                   "replicas", "autoscaling", "siemExport", "eventSubscriptions"})  # replicas, autoscaling:; siemExport:
         self.assertEqual(set(node["required"]), {"image", "secretName", "resources"})
         for key in ("mockAuth", "packsDefault", "auditTrail", "statusPage", "entitlements", "marketplaceVerifierSecretName", "runtime", "modelGateway"):
             self.assertEqual(closedness_problems(node["properties"][key], schema, f"controlApi.{key}"), [])
@@ -758,14 +758,14 @@ class ControlApiDemoRenderTest(unittest.TestCase):
     # ------------------------------------------------------------------------ §5 ingress, §2b UI
 
     def test_ingress_routes_v1_auth_api_to_control_api(self) -> None:
-        """F11: /api, /v1 and /auth go to control-api, / to the UI; nothing else is routed."""
+        """F11: /api, /v1 and /auth go to control-api, / to the console; nothing else is routed."""
         for topology in ("staging", "local", "dedicated"):
             with self.subTest(topology=topology):
                 ing = objects(render(topology, "--set", "ingress.enabled=true"), "Ingress")["platform"]
                 paths = [(p["path"], p["pathType"], p["backend"]["service"]["name"], p["backend"]["service"]["port"]["name"])
                          for rule in ing["spec"]["rules"] for p in rule["http"]["paths"]]
                 self.assertEqual(paths, [("/api", "Prefix", "control-api", "http"), ("/v1", "Prefix", "control-api", "http"),
-                                         ("/auth", "Prefix", "control-api", "http"), ("/", "Prefix", "ui", "http")])
+                                         ("/auth", "Prefix", "control-api", "http"), ("/", "Prefix", "console", "http")])
 
     def test_ui_env_per_topology(self) -> None:
         """F28: the UI has session auth and the control-api origin everywhere it renders; the demo

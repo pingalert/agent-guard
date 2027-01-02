@@ -117,7 +117,7 @@ func agentClaims(audience, tenant, agent string, issuedAt time.Time, ttl time.Du
 
 // localAgentConfig is the configuration loadConfig produces for a valid local setup.
 func (k *agentKeys) config() config {
-	return config{environment: "local", plaintextBearer: true, maxInflight: 8, roleMap: testRoles,
+	return config{environment: "local", plaintextBearer: true, maxInflight: 8,
 		agents: agentIdentityConfig{key: &k.private.PublicKey, trustDomain: spiffeid.RequireTrustDomainFromString(agentTD), issuer: agentIssuerName}}
 }
 

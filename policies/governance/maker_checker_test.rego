@@ -180,7 +180,7 @@ test_overlapping_expiry_frontier if {
 # auditor checker is conflicting_roles: approving, and for break_glass approving and rejecting
 # before and beyond the cap.
 test_auditor_never_checks if {
-	every kind in ["policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "tool_attributes", "sod_matrix"] {
+	every kind in ["policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "tool_attributes", "sod_matrix", "role_mapping"] {
 		count(maker_checker.matrix[kind].makers) > 0
 		every maker_role in maker_checker.matrix[kind].makers {
 			d := maker_checker.decision with input as pair(kind, maker_role, "auditor")
@@ -200,7 +200,7 @@ test_auditor_never_checks if {
 
 # change-approver checks every kind and never makes.
 test_change_approver_never_makes if {
-	every kind in ["policy_change", "break_glass", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "tool_attributes", "sod_matrix"] {
+	every kind in ["policy_change", "break_glass", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "tool_attributes", "sod_matrix", "role_mapping"] {
 		d := maker_checker.decision with input as pair(kind, "change-approver", "change-approver")
 		d.allow == false
 	}
@@ -272,6 +272,22 @@ test_sod_matrix_pairs if {
 	}
 	every checker_role in ["auditor", "security-lead", "admin", "operator"] {
 		d := maker_checker.decision with input as pair("sod_matrix", "admin", checker_role)
+		d == {"allow": false, "reason": "conflicting_roles"}
+	}
+}
+
+# role_mapping (the tenant's IdP group -> role mapping) is made by admin only and checked by
+# change-approver only; operator, agent-owner, auditor, security-lead and change-approver never make it, and
+# auditor, security-lead, admin and operator never check it.
+test_role_mapping_pairs if {
+	d := maker_checker.decision with input as pair("role_mapping", "admin", "change-approver")
+	d == {"allow": true, "reason": ""}
+	every maker_role in ["operator", "agent-owner", "auditor", "security-lead", "change-approver"] {
+		d := maker_checker.decision with input as pair("role_mapping", maker_role, "change-approver")
+		d == {"allow": false, "reason": "conflicting_roles"}
+	}
+	every checker_role in ["auditor", "security-lead", "admin", "operator"] {
+		d := maker_checker.decision with input as pair("role_mapping", "admin", checker_role)
 		d == {"allow": false, "reason": "conflicting_roles"}
 	}
 }

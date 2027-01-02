@@ -5,8 +5,11 @@ Off by default in every topology (no SCIM env, no scim-tokens mount). With
 scim.entitlement=enabled the control-api Deployment renders exactly CONTROL_API_SCIM=enabled,
 CONTROL_API_SCIM_ISSUER_NAME and CONTROL_API_SCIM_TOKENS_DIR, mounts the scim-tokens volume
 read-only and builds it from the operator's token Secret (keys: token SHA-256 hex digests,
-values: tenant UUIDv7). An unset Secret name fails the render; an issuer outside the grammar
-fails the closed schema. The test sets only scim.* values and asserts neither the presence nor
+values: tenant UUIDv7). the Secret is optional (tokens minted through the API live in the
+database): an empty or null scim.tokenSecretName renders no token directory env, mount or
+volume; a named Secret that does not exist still keeps the pod from starting. With the SCIM
+ingress on, CONTROL_API_SCIM_BASE_URL is https://<scim.ingress.host>/scim/v2. An issuer
+outside the grammar fails the closed schema. The test sets only scim.* values and asserts neither the presence nor
 the absence of the database or Valkey env (owns that wiring).
 
 Run: python3 -m unittest scripts/helm/scim_mount_render_test.py -v
@@ -121,12 +124,33 @@ class SCIMMountRenderTest(unittest.TestCase):
                     added.remove(line)
                 self.assertEqual(sorted(added), sorted(allowed))
 
-    def test_token_secret_name_required(self):
-        res = render("staging", "scim.entitlement=enabled", "scim.tokenSecretName=null")
-        self.assertNotEqual(res.returncode, 0, "rendered without a token Secret name")
-        self.assertIn("scim.tokenSecretName required", res.stderr)
+    def test_token_secret_name_optional(self):
+        """SCIM runs without a token Secret; then no token directory env, mount or volume renders."""
+        for unset in ("scim.tokenSecretName=", "scim.tokenSecretName=null"):
+            with self.subTest(value=unset):
+                res = render("staging", "scim.entitlement=enabled", unset)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                deploy = deployment(res.stdout)
+                self.assertEqual(env_value(deploy, "CONTROL_API_SCIM"), "enabled")
+                self.assertNotIn("CONTROL_API_SCIM_TOKENS_DIR", deploy, "token directory rendered without a Secret")
+                self.assertNotIn("scim-tokens", deploy, "token directory rendered without a Secret")
         res = render("staging", "scim.tokenSecretName=null")
-        self.assertEqual(res.returncode, 0, "the Secret name is required only when SCIM is enabled: " + res.stderr)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_scim_base_url_with_ingress(self):
+        """the SCIM base URL a created token's answer names: the SCIM ingress host and /scim/v2 (the path
+        control-api serves; the ingress path is a Prefix with no rewrite)."""
+        host = "scim.example.invalid"
+        for path in ("/scim/v2", "/scim/v2/", "/scim", "/"):
+            with self.subTest(path=path):
+                res = render("staging", "scim.entitlement=enabled", "scim.ingress.enabled=true",
+                             "scim.ingress.host=" + host, "scim.ingress.path=" + path)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(env_value(deployment(res.stdout), "CONTROL_API_SCIM_BASE_URL"),
+                                 "https://" + host + "/scim/v2", "ingress path used")
+        res = render("staging", "scim.entitlement=enabled", "scim.ingress.host=" + host)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("CONTROL_API_SCIM_BASE_URL", deployment(res.stdout))
 
     def test_issuer_refused(self):
         for bad in ("Agent-Guard", ".ent", "agent_guard", "a" * 64):

@@ -90,3 +90,21 @@ migrations:
   - version: 30
     name: audit_stream_cursors
     phase: expand
+  - version: 31
+    name: role_mappings
+    phase: expand
+  - version: 32
+    name: scim_tokens
+    phase: expand
+  - version: 33
+    name: setup_state
+    phase: expand
+  - version: 34
+    name: install_tenant_guard
+    phase: expand
+  - version: 35
+    name: audit_events_time_index
+    phase: expand
+  - version: 36
+    name: login_principals
+    phase: expand

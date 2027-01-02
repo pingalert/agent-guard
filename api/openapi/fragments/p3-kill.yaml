@@ -11,7 +11,7 @@ paths:
           csrfToken: []
       summary: Engage a kill on an agent version, agent, tool, purpose or the whole tenant
       description: >
-        Requires an authenticated operator or admin (RBAC agent.manage). The tenant comes
+        Requires an authenticated operator or admin (RBAC kill.engage). The tenant comes
         only from verified identity. The kill record (Postgres kill_records, the source of
         truth), one redacted audit row (kill.engage) and the platform.kill.engaged
         PlatformCloudEventV1 commit in one transaction; the kill id is derived from the
@@ -24,8 +24,8 @@ paths:
         fabric and the gateway, not AGP workers. Any matching kill denies; the most
         specific scope (agent_version > agent > tool > purpose > tenant) is reported.
         The idempotency key comes from the Idempotency-Key header (bound by the
-        control-API mount); replaying it with the same body returns the recorded kill
-        (200), with another body 409.
+        control-API mount) and is required; replaying it with the same body returns the
+        recorded kill (200), with another body 409.
       requestBody:
         required: true
         content:
@@ -104,7 +104,7 @@ paths:
             application/json:
               schema: *killRecord
         '400':
-          description: Missing, null or malformed field, unknown field, unknown scope, malformed scope_id, past or non-UTC expires_at, or unusable idempotency key
+          description: Missing, null or malformed field, unknown field, unknown scope, malformed scope_id, past or non-UTC expires_at, or a missing or unusable Idempotency-Key
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}
@@ -130,13 +130,17 @@ paths:
         - sessionCookie: []
       summary: List the tenant's kills with their recovery state, newest first
       description: >
-        Requires an authenticated operator or admin (RBAC agent.manage), exactly as
+        Requires an authenticated operator or admin (RBAC kill.engage), exactly as
         GET /v1/kill/{id}; the tenant comes only from verified identity. Each item is the
-        KillRecoveryViewV1 the single read returns. Pages are ordered by created_at, then id,
+        KillRecoveryViewV1 the single read returns, with when and by whom the kill was engaged,
+        acknowledged and re-enabled; never the tenant, the idempotency key, a request digest or the
+        re-enable evidence. Pages are ordered by created_at, then id,
         descending; next_cursor is opaque and null on the last page. Each successful read appends
         one audit.read row (resource kill) carrying the item count, whether another page
         follows and the status filter, never a record or an id; a read that cannot
-        be audited returns 503 and nothing. It publishes no event.
+        be audited returns 503 and nothing. It publishes no event. A read needs no
+        Idempotency-Key; one sent, well formed or not, is ignored and never stored,
+        logged or echoed.
       parameters:
         - name: status
           in: query
@@ -163,7 +167,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status]
+                      required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status, created_at, actor_principal_id, ack_principal_id]
                       properties:
                         id: {type: string, format: uuid}
                         scope: {type: string, enum: [agent_version, agent, tool, purpose, tenant]}
@@ -175,10 +179,15 @@ paths:
                         mttk_ms: {type: [integer, 'null']}
                         audit_event_id: {type: string}
                         status: {type: string, enum: [engaged, acknowledged, reenabled, expired]}
+                        created_at: {type: string, format: date-time, description: 'When the kill was engaged'}
+                        actor_principal_id: {type: string, format: uuid, description: 'The principal who engaged the kill'}
+                        agent_id: {type: string, format: uuid, description: 'For an agent_version kill, the agent its version belongs to; absent for every other scope and for a version kill stored without one'}
+                        ack_principal_id: {type: [string, 'null'], format: uuid, description: 'The principal who acknowledged the kill; null until acknowledged; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173'}
+                        reenable_principal_id: {type: string, format: uuid, description: 'The principal who re-enabled the kill; present only once re-enabled; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173'}
                   next_cursor:
                     type: [string, 'null']
         '400':
-          description: Unknown or repeated query parameter, bad status, limit or cursor (including another tenant's cursor), or unusable idempotency key
+          description: Unknown or repeated query parameter, bad status, limit or cursor (including another tenant's cursor)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator

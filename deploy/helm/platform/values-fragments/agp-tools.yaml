@@ -49,6 +49,13 @@ agp:
         enabled: false
         perMinute: 30
         timeout: 5s
+      # Per-tenant trusted issuers, off by default: a tenant registers its own identity provider, and the
+      # gateway accepts that issuer's tokens as the tenant's mapped agents (docs/operator/trusted-issuers.md).
+      # enabled needs agp.identity.enabled and renders the gateway's switch and egress to egressPorts, the
+      # https ports of the tenants' jwks_uri. A change takes effect when tool-gw restarts.
+      trustedIssuers:
+        enabled: false
+        egressPorts: [443]
       # require_run_binding. tool-gw denies an agent call that names no run
       # (run_binding_required) in staging, prod-saas and dedicated (and airgap, hybrid-control); each tenant listed
       # here (lowercase UUIDv7 tenant ids, at most 256) gets the opposite (TOOLGW_REQUIRE_RUN_BINDING_EXCEPT).

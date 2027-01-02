@@ -21,6 +21,7 @@ from pathlib import Path
 
 GO_LABEL = "io.pingalert.agentguard.local.go-source-sha256"
 UI_LABEL = "io.pingalert.agentguard.local.ui-source-sha256"
+CONSOLE_LABEL = "io.pingalert.agentguard.local.console-source-sha256"
 # The source label of each locally built image kind (adds migrate and worker;
 # adds the demo profile's Tool Gateway, mock tools server and local issuer mint tool; adds the
 # demo LangGraph agent, the one Python image; adds the audit archive job); the hash reaches
@@ -31,7 +32,8 @@ LABELS = {"go": GO_LABEL, "ui": UI_LABEL, "migrate": "io.pingalert.agentguard.lo
           "demotools": "io.pingalert.agentguard.local.demotools-source-sha256",
           "localsvid": "io.pingalert.agentguard.local.localsvid-source-sha256",
           "demoagent": "io.pingalert.agentguard.local.demoagent-source-sha256",
-          "auditarchive": "io.pingalert.agentguard.local.auditarchive-source-sha256"}
+          "auditarchive": "io.pingalert.agentguard.local.auditarchive-source-sha256",
+          "console": CONSOLE_LABEL}
 # The demo's run-time code (up.sh, toolcall.py, the seeder and its story) lives in deploy/local/demo/.
 DEMO_DIR = "deploy/local/demo"
 DEMO_UP = DEMO_DIR + "/up.sh"
@@ -82,6 +84,7 @@ COPY_FILES = {
     # the hashed lock is everything the agent image installs (pip --require-hashes --no-deps).
     "demoagent": (AGENT_LOCK_FILE,),
     "auditarchive": ("go.mod", "go.sum"),
+    "console": ("console/package.json", "console/pnpm-lock.yaml", "console/tsconfig.json", "console/next.config.ts", "console/proxy.ts"),
 }
 # "go" must equal the package directories COPY'd by deploy/local/Dockerfile.control-api, i.e.
 # the agent-guard import closure of ./cmd/control-api (go list -deps); test_local_compose checks both.
@@ -155,6 +158,8 @@ COPY_DIRS = {"go": (
     "internal/shared/valkey",
     "internal/shared/wim",
 ), "ui": ("ui/app", "ui/components", "ui/lib"),
+    # The console image copies these four directories and the five files of COPY_FILES (console/Dockerfile).
+    "console": ("console/app", "console/lib", "console/areas", "console/design", "console/public"),
     # "migrate" and "worker" equal the directories COPY'd by deploy/local/Dockerfile.migrate
     # and Dockerfile.worker-temporal, i.e. the agent-guard import closures of ./cmd/migrate and
     # ./cmd/worker-temporal (go list -deps); test_local_compose checks both directions.
@@ -176,6 +181,7 @@ COPY_DIRS = {"go": (
         "internal/shared/audit",
         "internal/shared/contracts",
         "internal/shared/delegation",
+        "internal/shared/directory",
         "internal/shared/edition",
         "internal/shared/entitlement",
         "internal/shared/events",
@@ -216,6 +222,7 @@ COPY_DIRS = {"go": (
         "internal/shared/bundle",
         "internal/shared/contracts",
         "internal/shared/delegation",
+        "internal/shared/directory",
         "internal/shared/edition",
         "internal/shared/events",
         "internal/shared/guardrail",
@@ -273,7 +280,8 @@ POLICY_FILES = {"go": ("deploy/local/Dockerfile.control-api", ".dockerignore"), 
                 "demotools": ("deploy/local/Dockerfile.demo-tools", ".dockerignore"),
                 "localsvid": ("deploy/local/Dockerfile.local-svid", ".dockerignore"),
                 "demoagent": ("deploy/local/Dockerfile.demo-agent", ".dockerignore"),
-                "auditarchive": ("deploy/local/Dockerfile.audit-archive", ".dockerignore")}
+                "auditarchive": ("deploy/local/Dockerfile.audit-archive", ".dockerignore"),
+                "console": ("console/Dockerfile", "console/.dockerignore")}
 
 
 def project_name(root):
@@ -827,7 +835,7 @@ DEMO_TENANT_PLACEHOLDER = "00000000-0000-7000-8000-000000000000"
 RUN_PROFILES = {"local-svid": "svid", "audit-archive": "archive"}
 RUN_SERVICES = tuple(RUN_PROFILES)
 # the services `rebuild` may rebuild and recreate alone (the built ones that `up` starts with the demo profile).
-REBUILD_SERVICES = ("control-api", "ui", "worker-temporal", "tool-gw",
+REBUILD_SERVICES = ("control-api", "ui", "console", "worker-temporal", "tool-gw",
                     "demo-tools", "demo-agent", "demo-agent-identity", "demo-agent-control-identity")
 RUN_PROFILE = RUN_PROFILES["local-svid"]
 # the demo agent (service demo-agent) and its identity sidecars (demo-agent-identity for the
@@ -1606,7 +1614,7 @@ def demo_profile(environ=None):
 def verify_image_labels(root):
     expected = source_hashes(root)
     # Running services, then the exited one-shots (ps -a), then the demo worker when that profile runs.
-    checks = [("control-api", "go", ["-q"]), ("ui", "ui", ["-q"]), ("migrate", "migrate", ["-a", "-q"]),
+    checks = [("control-api", "go", ["-q"]), ("ui", "ui", ["-q"]), ("console", "console", ["-q"]), ("migrate", "migrate", ["-a", "-q"]),
               ("temporal-bootstrap", "worker", ["-a", "-q"])]
     if demo_profile():
         # the Tool Gateway and the mock tools server run with the demo profile; local-svid

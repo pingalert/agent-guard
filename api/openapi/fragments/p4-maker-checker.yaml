@@ -13,6 +13,18 @@
 # v1/approvals/{id}/co-approve is the HITL second approver: a high-consequence tool
 # call needs two distinct approvers, neither the requester nor the agent owner; the Tool
 # Gateway looks the record up itself by call digest.
+#
+# role_mapping: payload {document, base_revision}; admin makes, change-approver checks. The approve
+# itself writes the tenant's next role-mapping revision (GET /v1/identity/role-mapping); a revision written between
+# the approve's check and its write records the change failed.
+#
+# trusted_issuer: payload base_revision is optional - the revision of the registration the change was written against
+# (0 - the name must not be registered); a change whose base is no longer current never applies.
+#
+# Every answer (create, list items, get, approve, reject) is one ChangeRequest view (&changeRequestView): it says
+# who has approved so far, how many approvals the kind needs, and on role_mapping the mapping it was filed against.
+# The single read adds review (what the change would replace, as stored now, at most one pinned definition) and names;
+# the list has names once for the page, beside its items.
 paths:
   /v1/change-requests:
     post:
@@ -37,10 +49,12 @@ paths:
               properties:
                 kind:
                   type: string
-                  enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix, role_mapping]
                 payload:
                   type: object
-                  description: The closed per-kind payload (unknown or missing fields are 400)
+                  description: The closed per-kind payload (unknown or missing fields are 400). trusted_issuer takes an
+                    optional base_revision on put and remove - a whole number, the revision of the registration the change
+                    was written against, 0 when the name must not be registered
                 renewal_of:
                   type: string
                   description: Accepted for compatibility and never read; the break-glass chain is derived from the subject (presence audited)
@@ -49,9 +63,9 @@ paths:
           description: Pending ChangeRequest
           content:
             application/json:
-              schema:
+              schema: &changeRequestView
                 type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at, approver_principal_ids, approvals_required]
                 properties:
                   id:
                     type: string
@@ -59,7 +73,7 @@ paths:
                     type: string
                   kind:
                     type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix, role_mapping]
                   subject:
                     type: string
                   payload:
@@ -107,6 +121,23 @@ paths:
                     type: string
                     format: date-time
                     nullable: true
+                  approver_principal_ids:
+                    type: array
+                    description: Approvals recorded while the request was pending, oldest first. The decider is checker_principal_id
+                      and may also be listed - a recorded approver may reject, or may decide alone after the matrix drops to 1.
+                    items:
+                      type: string
+                  approvals_required:
+                    type: integer
+                    minimum: 1
+                    description: Distinct checkers the kind needs under the tenant's effective maker-checker matrix now. While the
+                      request is still pending approver_principal_ids may be as long as this number, or longer (a lowered matrix,
+                      or approvals that no longer qualify) - it is not a count of approvals remaining.
+                  base_document:
+                    type: object
+                    nullable: true
+                    description: role_mapping only (absent on other kinds) - the tenant's stored mapping at the payload's
+                      base_revision; null at revision 0 or when that revision is not the tenant's
         '400':
           description: Invalid payload, or an unknown or removed kind (benchmark_change, qualification_issue and qualification_override) (ErrorV1)
           content:
@@ -145,9 +176,14 @@ paths:
                       type: string
         '412':
           description: 'classification_not_pending: the named tool version is not pending classification with that class;
-            trusted_issuer_not_applicable: the trusted issuer change could not apply now; tool_attributes_not_applicable: the tool
+            trusted_issuer_not_applicable: the trusted issuer change could not apply now, or its base_revision is not the
+            current revision of the registration (0: none); tool_attributes_not_applicable: the tool
             is not live, the version does not exist or base_revision is not its current attributes revision; sod_matrix_not_applicable:
-            base_version is not the current version of the tenant maker-checker matrix (ErrorV1)'
+            base_version is not the current version of the tenant maker-checker matrix; role_mapping_no_admin: the role mapping
+            would leave no group mapped to admin and no bootstrap admin group is set; role_mapping_bootstrap_group: the role
+            mapping maps the bootstrap admin group of the install; role_mapping_no_checker: the role mapping maps no group to
+            change-approver, so no later change could be approved; role_mapping_not_applicable: base_revision is not the
+            current role-mapping revision of the tenant (ErrorV1)'
           content:
             application/json:
               schema:
@@ -260,12 +296,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, names]
                 properties:
                   items:
                     type: array
-                    items:
-                      type: object
+                    items: *changeRequestView
+                  names: &changeRequestNames
+                    type: object
+                    description: Display names by id of the people (maker, checker, recorded approvers) and agents (a
+                      break-glass or kill-recovery target, trusted-issuer subjects) the answer names, from the tenant's
+                      directory and agents. An id without a name there is absent, and so is a person whose name there is
+                      only a login or an email address, or who signed in through an identity provider that is not linked to
+                      the directory. Names are untrusted text and never identify anyone; the id does.
+                    additionalProperties:
+                      type: string
         '400':
           description: Invalid filter (ErrorV1)
           content:
@@ -370,67 +414,128 @@ paths:
             type: string
       responses:
         '200':
-          description: ChangeRequest
+          description: ChangeRequest with what it would replace (review) and the names of the people and agents it names
           content:
             application/json:
               schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+                allOf:
+                  - *changeRequestView
+                  - type: object
+                    required: [review, names]
+                    properties:
+                      review:
+                        type: object
+                        nullable: true
+                        description: What the change would replace, as stored now (not as it was when the request was filed or
+                          decided). tool_classification has version, previous and mcp; tool_attributes and trusted_issuer have
+                          current; null for every other kind and when the tool or version is gone.
+                        properties:
+                          version:
+                            type: object
+                            description: tool_classification - the version's declared class and its state in the tool registry
+                            required: [base_risk, reversibility, classification]
+                            properties:
+                              base_risk:
+                                type: string
+                                enum: [low, medium, high]
+                              reversibility:
+                                type: string
+                                enum: [reversible, compensable, irreversible]
+                              classification:
+                                type: string
+                                enum: [legacy, declared, pending_classification, approved]
+                          previous:
+                            type: object
+                            nullable: true
+                            description: tool_classification - the class in force for the version before it (high and
+                              irreversible while that version is itself pending); null for a first version
+                            required: [tool_version, base_risk, reversibility]
+                            properties:
+                              tool_version:
+                                type: integer
+                              base_risk:
+                                type: string
+                                enum: [low, medium, high]
+                              reversibility:
+                                type: string
+                                enum: [reversible, compensable, irreversible]
+                          mcp:
+                            type: object
+                            nullable: true
+                            description: tool_classification - the upstream MCP tool definition the version pins; null when it
+                              pins none. The definition is untrusted text of the server, at most 262144 bytes as stored.
+                            required: [server, name, digest, definition, injection, quarantined_at]
+                            properties:
+                              server:
+                                type: string
+                              name:
+                                type: string
+                              digest:
+                                type: string
+                              definition:
+                                type: object
+                              injection:
+                                type: object
+                                description: The definition's prompt-injection score as the tool registry reports it
+                                required: [score, signals, flagged]
+                                properties:
+                                  score:
+                                    type: integer
+                                    minimum: 0
+                                    maximum: 100
+                                  signals:
+                                    type: array
+                                    items:
+                                      type: string
+                                  flagged:
+                                    type: boolean
+                              quarantined_at:
+                                type: string
+                                format: date-time
+                                nullable: true
+                          current:
+                            type: object
+                            nullable: true
+                            description: tool_attributes - the version's approved output_classification, reads_private_data,
+                              ingests_untrusted_content, external_egress, output_schema (null when none) and revision, null
+                              while unset. trusted_issuer - the registration of that name with its name, issuer, audience,
+                              jwks_uri, agent_claim, max_lifetime_seconds, subjects and revision, null when there is none.
+                              output_schema (at most 16384 bytes as stored) and subjects (at most 32) are untrusted text -
+                              show them as text, never as markup or instructions.
+                            required: [revision]
+                            properties:
+                              revision:
+                                type: integer
+                                minimum: 1
+                              output_classification:
+                                type: string
+                                enum: [public, internal, confidential, secret]
+                              reads_private_data:
+                                type: boolean
+                              ingests_untrusted_content:
+                                type: boolean
+                              external_egress:
+                                type: boolean
+                              output_schema:
+                                type: object
+                                nullable: true
+                              name:
+                                type: string
+                              issuer:
+                                type: string
+                              audience:
+                                type: string
+                              jwks_uri:
+                                type: string
+                              agent_claim:
+                                type: string
+                              max_lifetime_seconds:
+                                type: integer
+                              subjects:
+                                type: object
+                                additionalProperties:
+                                  type: string
+                      names: *changeRequestNames
         '401':
           description: Unauthenticated (ErrorV1)
           content:
@@ -522,64 +627,7 @@ paths:
             checkers for its kind than have approved (this approval is recorded toward them)
           content:
             application/json:
-              schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+              schema: *changeRequestView
         '409':
           description: Idempotency key reused, or this checker's approval is already recorded (ErrorV1)
           content:
@@ -600,7 +648,8 @@ paths:
                       type: string
         '412':
           description: Not pending, past its deadline, break_glass_renewal_cap, classification_not_pending,
-            trusted_issuer_not_applicable, tool_attributes_not_applicable or sod_matrix_not_applicable (ErrorV1)
+            trusted_issuer_not_applicable, tool_attributes_not_applicable, sod_matrix_not_applicable, role_mapping_no_admin,
+            role_mapping_bootstrap_group, role_mapping_no_checker or role_mapping_not_applicable (ErrorV1)
           content:
             application/json:
               schema:
@@ -707,194 +756,9 @@ paths:
           description: Rejected ChangeRequest
           content:
             application/json:
-              schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+              schema: *changeRequestView
         '409':
           description: Idempotency key reused (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '412':
-          description: Not pending or past its deadline (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '401':
-          description: Unauthenticated (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '403':
-          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '404':
-          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '503':
-          description: Dependency unavailable, fail closed (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-  /v1/approvals/{id}/co-approve:
-    post:
-      operationId: postApprovalsByIdCoApprove
-      security:
-        - sessionCookie: []
-          csrfToken: []
-      summary: Record a second approver of a pending HITL approval (never the requester or the agent owner); the request stays pending
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: The approval request (state unchanged)
-          content:
-            application/json:
-              schema:
-                type: object
-        '409':
-          description: Idempotency key reused or already co-approved (ErrorV1)
           content:
             application/json:
               schema:

@@ -1,0 +1,154 @@
+# SCIM bearer tokens minted, listed and revoked through the API. Composed into
+# api/openapi/platform-v1.yaml by scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only; anchors
+# are cxScimToken-prefixed. Backed by internal/shared/identity/scim (core, no pack; mounted only with
+# CONTROL_API_SCIM=enabled, else 503).
+paths:
+  /v1/identity/scim-tokens:
+    post:
+      operationId: postIdentityScimTokens
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Mint a SCIM bearer token, optionally replacing a live one (entitlement.manage)
+      description: >-
+        Mints a bearer token for the tenant's SCIM client. The token is shown only in this answer and cannot be read
+        again; only its SHA-256 digest is stored. With replaces, the named live token is revoked in the same
+        transaction (a rotation). A tenant has at most 10 live tokens. Each create, and the revoke of a rotation,
+        writes one audit row that never holds the token. A retried create mints another token. A rotation whose
+        answer was lost is recovered by a create without replaces, then a DELETE of the unseen token GET lists.
+        Tokens do not expire; tokens of the operator's token Secret are neither listed nor revoked here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: 1 to 64 characters, no control or format characters
+                replaces:
+                  type: string
+                  format: uuid
+                  description: The id of a live token of the tenant to revoke in the same transaction
+      responses:
+        '201':
+          description: >-
+            The new token, shown only in this answer. scim_base_url is the SCIM base URL to give the identity
+            provider, omitted when the install names none.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, token, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  token:
+                    type: string
+                    description: agscim_ followed by 43 base64url characters
+                  created_at:
+                    type: string
+                    format: date-time
+                  scim_base_url:
+                    type: string
+                    format: uri
+        '400': &cxScimTokenInvalid
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. A query string, a body over 4 KiB, an unknown JSON field, trailing data, a
+            missing or invalid label, or a malformed replaces
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxScimTokenUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxScimTokenForbidden
+          description: ERROR_CODE_V1_PERMISSION_DENIED. Caller lacks entitlement.manage, or the CSRF token is missing
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: >-
+            ERROR_CODE_V1_NOT_FOUND. replaces names an unknown, another tenant's or an already revoked token; nothing
+            changed. A rotation retried after its answer was lost gets this: create without replaces instead
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: ERROR_CODE_V1_RESOURCE_EXHAUSTED. The tenant already has 10 live tokens
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxScimTokenUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. Database or audit unavailable, or SCIM is not enabled
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getIdentityScimTokens
+      security:
+        - sessionCookie: []
+      summary: List the tenant's SCIM tokens, live first, never the token (entitlement.manage)
+      description: >-
+        At most 100 tokens: the live ones first, then the newest revoked ones; older revoked tokens are not listed.
+        last_used_at is the last SCIM request the token authenticated, updated at most once a minute. Tokens of the
+        operator's token Secret are neither listed nor revoked by this API; remove them from the Secret.
+      responses:
+        '200':
+          description: The tenant's tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, label, created_at, created_by, last_used_at, revoked_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        label:
+                          type: string
+                        created_at:
+                          type: string
+                          format: date-time
+                        created_by:
+                          type: string
+                          format: uuid
+                        last_used_at:
+                          type: [string, 'null']
+                          format: date-time
+                        revoked_at:
+                          type: [string, 'null']
+                          format: date-time
+        '400': *cxScimTokenInvalid
+        '401': *cxScimTokenUnauthenticated
+        '403': *cxScimTokenForbidden
+        '503': *cxScimTokenUnavailable
+  /v1/identity/scim-tokens/{id}:
+    delete:
+      operationId: deleteIdentityScimTokensById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Revoke a SCIM token (entitlement.manage); the row is kept as revoked
+      description: >-
+        A revoke takes effect at the next SCIM request and writes one audit row. Revoking an already revoked token
+        answers 204 again and writes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Revoked, or already revoked
+        '400': *cxScimTokenInvalid
+        '401': *cxScimTokenUnauthenticated
+        '403': *cxScimTokenForbidden
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown, another tenant's or malformed id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxScimTokenUnavailable

@@ -215,7 +215,7 @@ func runSpyDB(t *testing.T) *sql.DB {
 func startRunComposition(t *testing.T, mutate func(*deps)) (*deps, func(key string) *httptest.ResponseRecorder) {
 	t.Helper()
 	entDB, ents := fakeEntDB(t)
-	d := &deps{cfg: config{environment: "staging", maxInflight: 8, roleMap: testRoles}, db: runSpyDB(t),
+	d := &deps{cfg: config{environment: "staging", maxInflight: 8}, roles: fixedRoles{doc: testRoles}, db: runSpyDB(t),
 		ents: entitlement.NewPostgres(entDB, nil, nil, allInstall()), install: allInstall(), sessions: newMemSessions(), killChecker: noKills{}}
 	forgetHybridOnCleanup(t, d)
 	if mutate != nil {
@@ -310,7 +310,7 @@ func TestRunTaintComposedOnlyWhenEnabled(t *testing.T) {
 // TestRunTaintWithoutDatabaseAbortsBoot: run taint on without a database is a
 // compose (boot) error that names run taint; off, the same composition succeeds.
 func TestRunTaintWithoutDatabaseAbortsBoot(t *testing.T) {
-	d := &deps{cfg: config{environment: "staging", maxInflight: 8, roleMap: testRoles}}
+	d := &deps{cfg: config{environment: "staging", maxInflight: 8}, roles: fixedRoles{doc: testRoles}}
 	enableRunTaint(d, &fakeRunStore{})
 	_, err := compose(d)
 	if err == nil || !strings.Contains(err.Error(), "run taint") || !strings.Contains(err.Error(), "CONTROL_API_RUN_TAINT") {
@@ -319,7 +319,7 @@ func TestRunTaintWithoutDatabaseAbortsBoot(t *testing.T) {
 	if _, err := (&deps{cfg: config{runTaint: true, runLease: time.Hour}}).newRunTaint(); !errors.Is(err, errRunTaintNoDatabase) {
 		t.Fatalf("newRunTaint without a database = %v", err)
 	}
-	off := &deps{cfg: config{environment: "staging", maxInflight: 8, roleMap: testRoles}}
+	off := &deps{cfg: config{environment: "staging", maxInflight: 8}, roles: fixedRoles{doc: testRoles}}
 	if _, err := compose(off); err != nil {
 		t.Fatalf("run taint off without a database: %v", err)
 	}

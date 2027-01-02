@@ -43,7 +43,7 @@ Every feature not in this table is in the open-source edition.
 |---|---|---|---|---|
 | `inventory.cross_vendor` | AWS and Google agent registry connectors | `ee/` | the AWS and Google shadow connector kinds | `inventorykinds` seam  |
 | `identity.vendor_connectors` | vendor-specific SSO and SCIM connectors | none yet | none | none (no code) |
-| `oversight.maker_checker` | break-glass and tenant SoD matrices | `sod/tenant_matrix.go` | change-request kinds `break_glass`, `sod_matrix` | `sod.WithKindAllowed` |
+| `oversight.maker_checker` | break-glass (recorded only, no effect yet) and tenant SoD matrices | `sod/tenant_matrix.go` | change-request kinds `break_glass`, `sod_matrix` | `sod.WithKindAllowed` |
 | `tenancy.multi_tenant` | more than one tenant; organisation admin | none (gate only) | `POST /api/v1/tenants` | route |
 | `evidence.signed_packs` | signed compliance packs | `governance/compliance/` | `/v1/compliance/report`, `/verify` | route |
 | `siem.sinks` | Sentinel, SecOps, OCSF stream, SIEM exports | `adapters/siemsink/`, `archive/exports*.go`, `archive/ocsf.go`, `eventsub/sink.go`, `eventsub/stream*.go`, `siem_export.go` | `/v1/audit/exports*`; stream routes; formats `ocsf`, `sentinel`, `secops`; `CONTROL_API_SIEM_EXPORT` | routes, `eventsub.WithStreams`, boot |

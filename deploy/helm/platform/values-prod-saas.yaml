@@ -15,6 +15,7 @@ idp:
   clientID: agent-guard-prod-saas
   audience: agent-guard-prod-saas
   secretName: oidc-client-secret
+  bootstrapAdminGroup: agent-guard-admins
 secretProvider:
   backend: excluded
   note: production secret backend is excluded; not chart conformance
@@ -24,8 +25,6 @@ session:
     httpOnly: true
     secure: true
     sameSite: Lax
-  idleTTL: 15m
-  absoluteTTL: 8h
 valkey:
   sessionPrefix: session:t/
   # an external managed Valkey over TLS is required here (values.schema.json refuses the in-chart

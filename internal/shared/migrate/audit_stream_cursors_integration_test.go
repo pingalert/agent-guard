@@ -29,7 +29,9 @@ func TestAuditStreamCursorsMigration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	r := Runner{DB: db}
-	installFixture(t, r, func(m Migration) bool { return !(m.Module == "shared" && m.Version == 30) })
+	installFixture(t, r, func(m Migration) bool {
+		return !(m.Module == "shared" && m.Version >= 30) && !(m.Module == "governance" && m.Version >= 54)
+	})
 	if ledgerHas(ctx, t, db, "shared", 30) || !ledgerHas(ctx, t, db, "shared", 29) {
 		t.Fatal("fixture is not at shared 29")
 	}

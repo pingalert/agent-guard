@@ -379,6 +379,36 @@ func (s *Service) recordedApprovals(ctx context.Context, tx *sql.Tx, tenantID, c
 	return out, nil
 }
 
+// approversOf are the checkers the tenant recorded approvals for, per change request of ids, oldest first, in
+// one read for the whole page. A read error is logged and refuses (ErrUnavailable), unless the caller's context
+// ended first (a cancelled read is not a store outage).
+func (s *Service) approversOf(ctx context.Context, tx *sql.Tx, tenantID string, ids []string) (map[string][]string, error) {
+	out, err := func() (map[string][]string, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT change_request_id::text, checker_principal_id::text FROM sod_change_request_approvals
+			WHERE tenant_id = $1::uuid AND change_request_id = ANY($2::uuid[]) ORDER BY decided_at, checker_principal_id`, tenantID, pq.Array(ids))
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string][]string{}
+		for rows.Next() {
+			var changeID, checker string
+			if err = rows.Scan(&changeID, &checker); err != nil {
+				return nil, err
+			}
+			out[changeID] = append(out[changeID], checker)
+		}
+		return out, rows.Err()
+	}()
+	if err != nil && ctx.Err() != nil {
+		return nil, ErrUnavailable // the caller went away: not a store outage, not logged
+	}
+	if err != nil {
+		return nil, s.unreadable(ctx, approvalsTable)
+	}
+	return out, nil
+}
+
 // approvalByKey is the approval the tenant recorded under an idempotency key, if any. A read error is logged
 // and refuses (ErrUnavailable).
 func (s *Service) approvalByKey(ctx context.Context, tx *sql.Tx, tenantID, key string) (approval, bool, error) {
@@ -431,5 +461,5 @@ func (s *Service) recordApproval(ctx context.Context, tx *sql.Tx, scope tenancy.
 	if err := s.auditOnly(ctx, tx, scope, actor, now, ActionCoApprove, "success", out); err != nil {
 		return ChangeRequest{}, err
 	}
-	return r, commit(tx)
+	return s.viewAndCommit(ctx, tx, scope.TenantID, &m, r)
 }

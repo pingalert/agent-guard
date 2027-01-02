@@ -13,7 +13,8 @@ import rego.v1
 # tool_attributes is made by admin and operator and checked by change-approver only.
 # sod_matrix is made by admin only and checked by change-approver only. This table is the
 # platform floor: a tenant's own matrix (sod/tenant_matrix.go) may only narrow it, and this policy
-# still decides every request by the floor.
+# still decides every request by the floor. role_mapping is made by admin only and checked by
+# change-approver only.
 #
 # decision input: {kind, maker: {id, role}, checker: {id, role}, reject (bool),
 #   chain: {grants: [{start, end, reset}], now, requested_end}}   (chain: break_glass only)
@@ -36,6 +37,7 @@ matrix := {
 	"trusted_issuer": {"makers": {"admin"}, "checkers": {"change-approver"}, "beyond_cap_checkers": set()},
 	"tool_attributes": {"makers": {"admin", "operator"}, "checkers": {"change-approver"}, "beyond_cap_checkers": set()},
 	"sod_matrix": {"makers": {"admin"}, "checkers": {"change-approver"}, "beyond_cap_checkers": set()},
+	"role_mapping": {"makers": {"admin"}, "checkers": {"change-approver"}, "beyond_cap_checkers": set()},
 }
 
 day_ns := 86400000000000

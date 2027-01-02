@@ -59,9 +59,9 @@ The render fails:
 - with `valkey.tls.enabled` on the in-chart Valkey (`valkey.enabled: true`): it serves no TLS, so TLS needs an external
   Valkey (`valkey.externalHost`);
 - with `valkey.tls.enabled` and an empty `valkey.tls.caSecretName`. The control-api release image (root `Dockerfile`,
-  `FROM scratch`) carries no system CA bundle, so system roots would fail every control-api handshake while tool-gw and
-  the worker (distroless static, which has one) kept working. For a publicly trusted managed Valkey, put the
-  provider's root CA in that Secret. A CA bundle in the image is not available yet.
+  `FROM scratch`) trusts only the public CA roots, so a Valkey with a private CA needs its CA in that Secret; the
+  chart requires the Secret for every TLS Valkey. For a publicly trusted managed Valkey, put the provider's root CA in
+  that Secret.
 
 The platform chart's schema refuses an unknown `valkey.tls` key. The dataplane chart has no schema, so a mistyped key
 there is ignored.

@@ -1,0 +1,246 @@
+# Console P0-5 first-run setup state: the setup checklist's steps, whether setup is open, and the setup-only
+# role-mapping save of a bootstrap admin. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only; anchors are cxSetup-prefixed. Backed by
+# internal/shared/identity/setup (core, no pack; 503 without a database).
+paths:
+  /v1/setup:
+    get:
+      operationId: getSetup
+      security:
+        - sessionCookie: []
+      summary: Read the tenant's first-run setup state (entitlement.manage)
+      description: >-
+        Any admin may read it; only a bootstrap admin (a session whose groups hold the install's bootstrap admin
+        group) may write it. A tenant that never wrote setup is open with every step pending. While setup is open, a
+        pending licence step reads done when the install's licence is valid (GET /v1/edition shows the licence; it is
+        install configuration, never uploaded here). bootstrap_group_configured is false when the install names no
+        bootstrap admin group: then nobody can write setup and it stays open. scim_enabled is false when the install
+        has SCIM off: then the scim step does not apply and reads skipped. Once the tenant's role mapping has been
+        changed by an approved change request, a pending role_mapping step reads done and the setup save is closed.
+      responses:
+        '200':
+          description: The setup state
+          content:
+            application/json:
+              schema: &cxSetupView
+                type: object
+                required: [open, bootstrap_group_configured, scim_enabled, steps, finished_at, finished_by]
+                properties:
+                  open:
+                    type: boolean
+                  bootstrap_group_configured:
+                    type: boolean
+                  scim_enabled:
+                    type: boolean
+                    description: Whether the install has SCIM on; when false the scim step does not apply
+                  steps:
+                    type: object
+                    required: [identity, scim, role_mapping, licence, optional]
+                    properties:
+                      identity: &cxSetupStep
+                        type: object
+                        required: [status, at, by]
+                        properties:
+                          status:
+                            type: string
+                            enum: [pending, done, skipped]
+                          at:
+                            type: [string, 'null']
+                            format: date-time
+                          by:
+                            type: [string, 'null']
+                            format: uuid
+                      scim: *cxSetupStep
+                      role_mapping: *cxSetupStep
+                      licence: *cxSetupStep
+                      optional: *cxSetupStep
+                  finished_at:
+                    type: [string, 'null']
+                    format: date-time
+                  finished_by:
+                    type: [string, 'null']
+                    format: uuid
+        '400': &cxSetupInvalid
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. A query string; on a write, a missing or malformed Idempotency-Key, a body
+            over 64 KiB, an unknown JSON field, trailing data or a missing or invalid value; details[0]
+            role_mapping_too_large when the document's role_mapping change payload would exceed 16384 bytes
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxSetupUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxSetupForbidden
+          description: >-
+            ERROR_CODE_V1_PERMISSION_DENIED. The caller is not an admin, or (on a write) not a bootstrap admin, or the
+            CSRF token is missing
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSetupUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. Database or audit unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/setup/steps/{step}:
+    post:
+      operationId: postSetupStepsByStep
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Mark a setup step done or skipped (a bootstrap admin; Idempotency-Key)
+      description: >-
+        identity is never skipped; with SCIM on, scim is never skipped and is done only once SCIM has provisioned a
+        user, and with SCIM off it may be skipped; licence is done only with a valid licence and may be skipped (the
+        open-source edition); role_mapping is done only by PUT /v1/setup/role-mapping; optional may be done or
+        skipped. A write that changes a step writes one audit row; one that changes nothing writes nothing. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - &cxSetupKey
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:/-]{1,256}$'
+        - name: step
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [identity, scim, role_mapping, licence, optional]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [done, skipped]
+      responses:
+        '200':
+          description: The setup state after the write
+          content:
+            application/json:
+              schema: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown step
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': &cxSetupFinished
+          description: ERROR_CODE_V1_ALREADY_EXISTS. details[0] setup_finished; setup was finished and never reopens
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] setup_step_not_skippable (identity, or scim with SCIM on,
+            skipped),
+            setup_step_not_ready (scim before a SCIM user, licence done without a valid licence) or
+            setup_step_needs_save (role_mapping)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable
+  /v1/setup/role-mapping:
+    put:
+      operationId: putSetupRoleMapping
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Save the first group-to-role mapping alone while setup is open (a bootstrap admin; Idempotency-Key)
+      description: >-
+        Writes the document as revision base_revision + 1 (source setup) and marks role_mapping done, with one audit
+        row. Once setup is finished it answers 409 setup_finished, whatever the body. The document must not map the
+        bootstrap admin group, must map at least one group to admin and one to change-approver (so that a later
+        change request can be made and approved), and its role_mapping change payload must stay within 16384 bytes.
+        Once an approved change request has changed the tenant's mapping it answers 409 setup_superseded: the mapping
+        is then changed only by change requests. A retry after a lost answer gets 409 role_mapping_conflict. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - *cxSetupKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document, base_revision]
+              properties:
+                document:
+                  type: object
+                  required: [groups]
+                  properties:
+                    groups:
+                      type: object
+                      maxProperties: 200
+                      additionalProperties:
+                        type: string
+                        enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                    precedence:
+                      type: array
+                      items:
+                        type: string
+                        enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                base_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The latest revision the document replaces (0 when the tenant has none)
+      responses:
+        '200':
+          description: The revision written and the setup state after the save
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, digest, setup]
+                properties:
+                  revision:
+                    type: integer
+                    format: int64
+                  digest:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                  setup: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '409':
+          description: >-
+            ERROR_CODE_V1_ALREADY_EXISTS. details[0] setup_finished (setup was finished), setup_superseded (an
+            approved change request has changed the mapping) or role_mapping_conflict (base_revision is not the latest
+            revision)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] role_mapping_bootstrap_group (the bootstrap admin group is
+            mapped), role_mapping_no_admin (no group maps to admin) or role_mapping_no_checker (no group maps to
+            change-approver)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable
+  /v1/setup/finish:
+    post:
+      operationId: postSetupFinish
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Finish setup for good (a bootstrap admin; Idempotency-Key)
+      description: >-
+        Needs identity, scim (with SCIM on) and role_mapping done and licence and optional done or skipped. Unless an
+        approved change request has changed the mapping, the latest mapping must still pass the save's rules (no
+        bootstrap admin group, an admin group and a change-approver group), else step:role_mapping is missing. Records
+        the steps, the finisher and the time, with one audit row. From then on every role-mapping change needs two
+        people and every setup write answers 409 setup_finished. The body is empty or {}. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - *cxSetupKey
+      responses:
+        '200':
+          description: The finished setup state
+          content:
+            application/json:
+              schema: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '409': *cxSetupFinished
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] setup_incomplete, then step:<name> for each missing step in
+            checklist order (step:role_mapping also when the latest mapping no longer passes the save's rules)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable

@@ -3,6 +3,7 @@ package kill
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,8 +74,9 @@ func TestListRefusals(t *testing.T) {
 		// agent-owner does not hold kill.engage (rbac.matrix.v2): it may read no kill, one or many.
 		{"agent_owner", actorCtx(t, tenantA, "agent-owner"), 403, "ERROR_CODE_V1_PERMISSION_DENIED"},
 		{"unknown_role", actorCtx(t, tenantA, "unknown"), 403, "ERROR_CODE_V1_PERMISSION_DENIED"},
-		{"no_idempotency_key", noKey, 400, "ERROR_CODE_V1_INVALID_ARGUMENT"},
-		// Authorized and well formed, but no Postgres wired (db == nil).
+		// Authorized and well formed, but no Postgres wired (db == nil). A read needs no
+		// Idempotency-Key: without one it reaches storage like any other.
+		{"no_idempotency_key", noKey, 503, "ERROR_CODE_V1_UNAVAILABLE"},
 		{"operator", operator, 503, "ERROR_CODE_V1_UNAVAILABLE"},
 		{"admin", actorCtx(t, tenantA, "admin"), 503, "ERROR_CODE_V1_UNAVAILABLE"},
 	}
@@ -153,5 +155,50 @@ func TestListCursor(t *testing.T) {
 	}
 	if len(cursor) > 160 {
 		t.Fatalf("a cursor is %d characters, above what decodeListCursor accepts", len(cursor))
+	}
+}
+
+// TestListItemsCarryEngagedAtAndActor: every GET /v1/kill item says when its kill was engaged
+// and by whom, who acknowledged it (null until then) and who re-enabled it (absent until then),
+// exactly as the single read of the same kill does (enforced_at aside), newest first.
+func TestListItemsCarryEngagedAtAndActor(t *testing.T) {
+	engaged := viewFixture(ScopeTool, "dataset.write")
+	acked := acknowledgedBy(viewFixture(ScopePurpose, "support.triage"), ackerID)
+	acked.CreatedAt = viewEngagedAt.Add(-time.Minute)
+	reenabled := reenabledBy(acknowledgedBy(viewFixture(ScopeAgent, agentB), ackerID), reenablerID, viewEvidence)
+	reenabled.CreatedAt = viewEngagedAt.Add(-2 * time.Minute)
+	h, _ := newViewHandler(t, engaged, acked, reenabled)
+	operator := actorCtx(t, tenantA, "operator")
+
+	page := decodeObject(t, "list", serve(h, listRequest(operator, "")))
+	items, _ := page["items"].([]any)
+	if len(items) != 3 || page["next_cursor"] != nil {
+		t.Fatalf("list = %v, want the three kills on one page", page)
+	}
+	for i, c := range []struct {
+		record           KillRecord
+		acker, reenabler string
+	}{{engaged, "", ""}, {acked, ackerID, ""}, {reenabled, ackerID, reenablerID}} {
+		item, _ := items[i].(map[string]any)
+		if item["id"] != c.record.ID {
+			t.Fatalf("list item %d = %v, want %s (newest first)", i, item["id"], c.record.ID)
+		}
+		created, _ := item["created_at"].(string)
+		if at, err := time.Parse(time.RFC3339Nano, created); err != nil || !at.Equal(c.record.CreatedAt) {
+			t.Fatalf("list item %s: created_at = %v, want the engage time %s", c.record.ScopeID, item["created_at"], c.record.CreatedAt.Format(time.RFC3339Nano))
+		}
+		// The single read of the same kill: the same fields, its engage time shifted to the fixture's.
+		single := decodeObject(t, "single read of "+c.record.ScopeID, serve(h, viewRequest(operator, c.record.ID)))
+		delete(single, "enforced_at")
+		for key, want := range single {
+			if got, ok := item[key]; !ok || fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("list item %s: %s = %v (present %v), single read says %v", c.record.ScopeID, key, got, ok, want)
+			}
+		}
+		if len(item) != len(single) {
+			t.Fatalf("list item %s carries %d keys, the single read %d: %v", c.record.ScopeID, len(item), len(single), item)
+		}
+		item["created_at"] = viewEngagedAt.Format(time.RFC3339Nano)
+		assertWhoWhen(t, "list item "+c.record.ScopeID, item, c.acker, c.reenabler)
 	}
 }

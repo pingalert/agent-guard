@@ -9,8 +9,8 @@ This page says what the beta is, who it is for, how to run it, and, plainly, wha
 
 ## What the beta is
 
-- **A local evaluation build.** You run the whole control plane on one machine with Docker Compose, sign in to a demo
-  UI, and walk through a seeded demo tenant. The beta is tested on a staging environment.
+- **A local evaluation build.** You run the whole control plane on one machine with Docker Compose, sign in to the
+  web console or the demo UI, and walk through a seeded demo tenant. The beta is tested on a staging environment.
 - **Not a hosted service and not a production release.** There is no hosted service yet, and nothing here has run
   at production scale.
 - **Governance and control only.** Datasets, review and evaluation live in a separate data-plane project. This
@@ -47,9 +47,10 @@ feature's routes and settings, is on one page: [Editions](../product/editions.md
 
 ### How to tell which edition you run
 
-1. **The badge.** The demo UI shows `Edition` in the side rail: OSS, Enterprise, Enterprise (grace) or
-   Enterprise (development). It links to the Edition page (`/operator/edition`), which lists the licence state and
-   the enterprise features.
+1. **The badge.** The console shows the edition in the bar at the top: Open source, Enterprise, Evaluation or
+   Development. An admin finds the licence state and the enterprise features under **Set up > Edition and licence**
+   (`/setup/edition`). The demo UI shows `Edition` in the side rail: OSS, Enterprise, Enterprise (grace) or
+   Enterprise (development).
 2. **The API.** Any signed-in principal can read the edition. These are the local demo identity headers:
 
    ```bash
@@ -110,11 +111,15 @@ The archive lands in `deploy/local/generated/minio/oci-layout.tar`, which is git
 `python3 scripts/local_compose.py build-minio --plan` prints the build command without running it. The build needs
 the network, and the first run takes several minutes. Drop `--only go` to install every pinned tool. If
 `provision_toolchain.sh` says the directory exists, pick another one: it never reuses an extraction directory.
-These steps were last run end to end from a fresh clone on 2026-12-13.
+Step 1 and the single commands of step 2 were last run from a fresh clone on 2026-12-13, before the console was added. The
+one-command start in step 2 and the sign-in to the console were last run on 2027-01-02.
 
 ### Step 2: start the stack with the development licence (Enterprise edition, the default)
 
+Sign-in returns to one address only, so the first line names the console's. Keep to one terminal.
+
 ```bash
+export DEMO_PUBLIC_URL=http://localhost:3001   # without it, sign-in returns to the demo UI
 python3 scripts/local_compose.py init-env      # .env (generated credentials), the key files and the development licence
 python3 scripts/local_compose.py load-minio    # loads the MinIO image from the archive built in step 1
 COMPOSE_PROFILES=demo python3 scripts/local_compose.py up
@@ -132,12 +137,27 @@ deploy/local/demo/up.sh                # start; seeds the story the first time
 deploy/local/demo/up.sh --status       # URLs, users and login buttons
 ```
 
-Then open http://localhost:3000/login and sign in with one of the demo buttons (use an admin to manage connectors).
-The badge in the side rail should read **Enterprise (development)**. The local demo page,
-[Local demo](../operator/local-demo.md), lists every service and port.
+The "Direct links" it prints are pages of the demo UI and do not open with the setting above; use the console's menus
+instead. Its "Log in as" line names the demo UI's address, http://localhost:3000, too: sign in to the console as in step 3.
+
+[Local demo](../operator/local-demo.md) lists every service and port.
 
 Stop the stack with `COMPOSE_PROFILES=demo python3 scripts/local_compose.py down` (this keeps the database volume;
 `up.sh --down` does the same).
+
+### Step 3: sign in to the console
+
+1. Open http://localhost:3001. The console sends you to the sign-in page of the local identity provider, which has one
+   button per person.
+2. Choose **Avery Stone**, an admin. You land on Home, **Needs your attention**, which lists what waits for you. The badge
+   at the top should read **Development**.
+3. Use the menus **Operate**, **Govern**, **Audit** and **Set up**. Each person sees only what their role allows.
+4. Many changes need a second person. Sign in as **Morgan Ellis** (change approver) or **Priya Nair** (second admin) in a
+   private window.
+
+The demo UI at http://localhost:3000 is for the [demo flows](../../ui/demos/README.md). To use it, run
+`unset DEMO_PUBLIC_URL`, then `deploy/local/demo/up.sh` again: sign-in then returns to the demo UI, and its button that runs
+the demo agent works.
 
 ### Running the open-source edition instead
 
@@ -147,8 +167,8 @@ edition and no feature is enabled; set to a file it cannot verify, it runs the o
 `control-api` service, which is why the local stack is Enterprise (development) by default. To see the open-source
 edition, make that setting empty or remove it from `control-api`'s environment in `deploy/local/docker-compose.yml`
 and start the stack again. This is an edit to a checked-in file, not a supported switch, and it has not been run for
-this page. Check the result as in "How to tell which edition you run": the badge reads **OSS** and `GET /v1/edition`
-answers `"edition":"oss"`. If the Compose tests in `scripts/` pin that environment, expect them to notice the edit.
+this page. Check the result as in "How to tell which edition you run": the console's badge reads **Open source** and
+`GET /v1/edition` answers `"edition":"oss"`. If the Compose tests in `scripts/` pin that environment, expect them to notice the edit.
 
 ## Cross-vendor agent inventory
 
@@ -161,12 +181,13 @@ This is an enterprise feature (`inventory.cross_vendor`).
 
 ### Where to find it in the UI
 
-- **Connectors** (`/agents/connectors`): list, create, enable or disable, delete and "Sync now". Creating
-  and changing connectors needs the tenant `admin` role; `admin`, `operator` and `agent-owner` can read. A tenant
-  holds at most 50 live connectors.
-- **Inventory** (`/agents/inventory`): each agent shows where it came from. Use the Source filter
-  (All, AWS, Google, Other connectors, Registry) to narrow the list. The agent list API
-  (`GET /v1/agents`) also shows `connector_kind` and, for a vendor registry, the agent's `region` and `account`.
+In the console:
+
+- **Set up > Connectors** (`/setup/connectors`): list, add, turn on or off, delete and **Sync now**. Adding and changing
+  connectors needs the `admin` role; `admin`, `operator` and `agent-owner` can read and sync. A tenant holds at most 50
+  live connectors.
+- **Operate > Agents**, tab **Discovered** (`/operate/agents?view=discovered`): the agents that connectors found, each
+  with its connector, region and account. The agent list API (`GET /v1/agents`) shows the same.
 
 ### AWS Agent Registry, recorded mode (the demo)
 
@@ -177,11 +198,12 @@ registries and five agents, one of which is quarantined because its text looks l
 The local stack turns this on for you (`CONTROL_API_SHADOW_VENDOR_FEEDS=recorded`). control-api refuses it unless it
 is explicitly in a local environment.
 
-1. Sign in as a tenant admin and open the Connectors page.
-2. Create a connector: kind AWS Agent Registry, region `us-east-1`, a credential name of your choice (for example
-   `aws-demo`; it is a reference, and recorded mode does not read it), enabled.
-3. Choose **Sync now**. Expect four agents recorded and one quarantined.
-4. Follow the link to the inventory, filtered to AWS.
+1. Sign in to the console as an admin, open **Set up > Connectors** and choose **New connector**.
+2. Choose the kind **AWS agent registry**. Enter a name, the region `us-east-1` and a credential name of your choice (for
+   example `aws-demo`; it is a reference, and recorded mode does not read it). Tick **Turn on now** and choose
+   **Add connector**.
+3. Choose **Open the connector**, then **Sync now**. Expect four agents found and one entry set aside.
+4. Open **Operate > Agents** and the tab **Discovered**.
 
 The same through the API (writes need an `Idempotency-Key`):
 
@@ -248,7 +270,8 @@ project. Like AWS, it has never been run against a real account.
 Stated plainly. If something here matters to you, assume it is worse than it sounds.
 
 1. **Tested on staging, not hosted.** The beta is tested on a staging environment. Nothing has run in a hosted
-   service or at production scale. Restore drills, alert paging and image admission are not proven yet.
+   service or at production scale. What is new since 0.1.0-beta.10, the console included, has been tried on the local
+   stack only, not on a deployed installation. Restore drills, alert paging and image admission are not proven yet.
 2. **No production licence has been issued.** The enterprise edition is local-only, on a development licence. Every
    non-local install runs the open-source edition. The enterprise licence text (`ee/LICENSE`) is a draft and has not
    had legal review; do not rely on it. The open-source tree does not yet build on its own: some enterprise code still
@@ -257,25 +280,45 @@ Stated plainly. If something here matters to you, assume it is worse than it sou
    that AWS accepts its requests, and that its request-signing name is right, are not proven. It is tested only against
    local fakes and the recorded pages, and the Google connector the same way. A wrong signing name would show as a 403
    on every request even with a valid key; if you see that, tell us.
-4. **Scheduled discovery needs an image you supply.** The scheduled sync job exists, but the chart's CronJob runs an
-   image you provide (see [Shadow inventory](../operator/shadow-inventory.md)). On-demand "Sync now" works.
-5. **Hybrid data planes execute nothing.** You can register and inspect data planes, but the control plane's hybrid
-   worker runs no work yet, and a data plane would deny every call about 35 seconds after losing the control plane.
+4. **No container images are published.** For a Helm installation you
+   [build the images](../operator/identity-provider.md#build-the-images) and push them to your own registry. For scheduled
+   discovery, scheduled archiving and event delivery you also write the Dockerfile; `deploy/local/Dockerfile.audit-archive`
+   is a start, but it holds no CA certificates, which the archive jobs need. **Sync now** needs none.
+5. **Hybrid data planes execute nothing.** You can register and inspect data planes, but the hybrid worker in the data
+   plane runs no work yet, and the Tool Gateway there denies every call about 35 seconds after losing the control plane.
 6. **Setting up the local stack is not turnkey.** You build MinIO yourself (step 1), which needs the network and
    several minutes. A later release replaces MinIO with a permissively licensed object store, so this step is
    expected to go away.
 7. **The model gateway in the demo is a mock.** The demo does not call a real model.
 8. **Partial or missing in the product.** This list can lag the code, so an item may already be built. Among the open
-   items: break-glass grants have no effect once
-   approved; there is no usage, quota or spend page; no GDPR export or erasure; one spend limit applies install-wide; no
-   SLA document; rotation and revocation of customer-managed (bring-your-own) keys is not built; the audit archive keeps
-   no external anchor of its chain head and its segment manifests are unsigned.
+   items: break-glass grants have no effect once approved, although the console lets you request and approve them; there
+   is no usage, quota or spend page; no GDPR export or erasure; one model spend limit applies to every tenant, and the
+   spend never resets; no SLA document; rotation and revocation of customer-managed (bring-your-own) keys is not built;
+   the audit archive keeps no external anchor of its chain head and its segment manifests are unsigned.
 9. **Off-by-default switches.** Checking tool results against their approved output schema, signed event delivery,
    the identity-signal receiver, the scheduled archive and backup jobs, replay protection on the gateway
-   (`TOOLGW_REPLAY_GUARD`) and fleet-wide status are all off until you set them. A pinned MCP tool definition is held for
-   a person's approval before anyone can use it. SIEM sinks are tested only against local fakes.
-10. **Tests.** The UI suites are type-check and unit tests; browser end-to-end specs are not part of the release set,
-    and some are expected to fail.
+   (`TOOLGW_REPLAY_GUARD`) and fleet-wide status are all off until you set them. The Helm chart has no setting yet for
+   the output check, the identity-signal receiver, replay protection or fleet-wide status. A pinned MCP tool definition is
+   held for a person's approval before anyone can use it. SIEM sinks, token exchange and Vault leases are tested only
+   against local fakes.
+10. **Held calls cannot be completed on a Helm installation.** A call that waits for approval runs after approval on the
+    local stack only. The chart refuses the workflow that does it, because the worker has no identity yet that the Tool
+    Gateway accepts ([details](../operator/worker-governance-workflows.md)).
+11. **Temporal is off in the Helm chart.** Until you
+    [turn on its worker](../operator/worker-governance-workflows.md#turn-the-temporal-worker-on), there are no change
+    requests, so nobody can approve a policy, a tool's class, a pinned MCP definition or, once setup is finished, a role
+    change. A tool that pins such a definition is refused until somebody can approve it. Deactivating a person ends their
+    sessions, but what they granted, requested or sponsor stays until you turn on the two
+    [deprovision workflows](../operator/worker-governance-workflows.md#deprovision-cascade) or
+    [end it by hand](../runbooks/scim-provisioning.md#8-find-what-people-who-left-still-hold).
+12. **Tests.** The release checks run type-check and unit tests of the console and the demo UI, not their browser tests.
+    The console's browser tests run on the seeded local stack; some of the demo UI's are expected to fail.
+13. **Agent governance is off in the Helm chart.** With the chart's default values the governance module, the Tool
+    Gateway, the kill switch's publisher and every feature pack are off. You turn them on in the chart, and then each pack
+    for your tenant in the database ([how](../operator/tool-gateway.md#turn-agent-governance-on)). Until then the console
+    does not show **Govern**, **Audit**, the entries Approvals, Agents, Runs and Peer calls under **Operate**, or the
+    entries Tools, Connectors, Trusted issuers, Event subscriptions and Data planes under **Set up**. **Kill switch** is in
+    the menu, but it cannot be used.
 
 ## Reporting issues
 

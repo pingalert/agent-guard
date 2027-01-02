@@ -101,6 +101,10 @@ var callSites = []callSite{
 	{"I78", "internal/modules/governance/agent", "mayResumeTaint", []string{KillEngage}},
 	{"I79", "internal/shared/rbac/binding", "permitted", []string{AuditRead, EntitlementManage}},
 	{"I80", "internal/modules/governance/shadow", "registryPermitted", []string{AgentManage, EntitlementManage}}, //
+	{"I81", "internal/shared/identity", "service.manager", []string{SessionManage}},                              // console P0-3
+	{"I82", "internal/shared/identity/scim", "tokenPermitted", []string{EntitlementManage}},
+	{"I83", "internal/shared/rbac/rolemap", "readPermitted", []string{DirectoryRead, EntitlementManage}},
+	{"I84", "internal/shared/identity/setup", "permitted", []string{EntitlementManage}}, // console P0-5
 }
 
 // retiredLiterals are the data-plane actions rbac.matrix.v2 retires.

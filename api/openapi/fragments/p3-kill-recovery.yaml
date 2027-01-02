@@ -13,10 +13,14 @@ paths:
       description: >
         Requires an authenticated operator or admin (RBAC kill.engage), same as the
         engage route. Returns KillRecoveryViewV1 for the kill named by id, scoped to the
-        authenticated tenant; a foreign tenant's kill or an unknown id are a
+        authenticated tenant: its state, when and by whom it was engaged, acknowledged and
+        re-enabled, never the tenant, the idempotency key, a request digest or the re-enable
+        evidence; a foreign tenant's kill or an unknown id are a
         byte-identical 404. Never mutates a kill; each successful read appends one audit.read
         row (resource kill) with a digest of the id, never the record. The response
         also carries `enforced_at`, the tenant's enforcement coverage per point, a hint.
+        A read needs no Idempotency-Key; one sent, well formed or not, is ignored and
+        never stored, logged or echoed.
       parameters:
         - name: id
           in: path
@@ -31,7 +35,7 @@ paths:
                 allOf:
                   - &killRecoveryView
                     type: object
-                    required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status]
+                    required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status, created_at, actor_principal_id, ack_principal_id]
                     properties:
                       id:
                         type: string
@@ -68,6 +72,26 @@ paths:
                           passed is expired, even if it was already acknowledged (expiry can
                           follow acknowledge); expired is terminal -- neither acknowledge nor
                           re-enable succeeds once expired.
+                      created_at:
+                        type: string
+                        format: date-time
+                        description: When the kill was engaged
+                      actor_principal_id:
+                        type: string
+                        format: uuid
+                        description: The principal who engaged the kill
+                      agent_id:
+                        type: string
+                        format: uuid
+                        description: For an agent_version kill, the agent its version belongs to; absent for every other scope and for a version kill stored without one
+                      ack_principal_id:
+                        type: [string, 'null']
+                        format: uuid
+                        description: The principal who acknowledged the kill; null until acknowledged; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173
+                      reenable_principal_id:
+                        type: string
+                        format: uuid
+                        description: The principal who re-enabled the kill; present only once re-enabled; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173
                   - type: object
                     required: [enforced_at]
                     properties:
@@ -141,7 +165,7 @@ paths:
             application/json:
               schema: *killRecoveryView
         '400':
-          description: Non-empty or malformed body, unknown field, or null
+          description: Non-empty or malformed body, unknown field, null, or a missing or unusable Idempotency-Key
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator
@@ -225,8 +249,9 @@ paths:
         '400':
           description: >
             Missing/null/malformed field, unknown field, unknown scope, scope/scope_id
-            that does not match the kill's own scope (fails closed), or re-enable before
-            acknowledge on a kill that has not expired
+            that does not match the kill's own scope (fails closed), re-enable before
+            acknowledge on a kill that has not expired, or a missing or unusable
+            Idempotency-Key
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator

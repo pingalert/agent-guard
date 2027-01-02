@@ -85,7 +85,11 @@ spec:
     matchLabels:
       app: ui
   policyTypes: [Ingress, Egress]
-  {{- $controller := include "platform.ingressControllerPeer" (dict "port" 3000 "Values" .Values) }}
+  {{- /* The ingress controller reaches the demo UI only when it serves the root, with the console disabled. */}}
+  {{- $controller := "" }}
+  {{- if not .Values.console.enabled }}
+  {{- $controller = include "platform.ingressControllerPeer" (dict "port" 3000 "Values" .Values) }}
+  {{- end }}
   {{- if $controller }}
   ingress:
     {{- $controller | nindent 4 }}

@@ -1,0 +1,50 @@
+{{- $idp := .Values.idp | default dict }}
+{{- $oidcOn := and (eq (toString $idp.protocol) "oidc") (ne (toString ($idp.issuer | default "")) "") }}
+{{- $installTenant := eq (include "platform.installTenant.renders" .) "true" }}
+{{- $tenantSet := ne (toString ((.Values.tenant | default dict).id | default "")) "" }}
+{{- $origin := "https://<your public host>" }}
+{{- if .Values.ingress.enabled }}{{ $origin = printf "https://%s" .Values.ingress.host }}{{ end }}
+PingAlert Agent Guard {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }} (topology {{ .Values.topology }}).
+{{- if $oidcOn }}
+{{- /* Helm prints NOTES after the upgrade is applied: this is the recovery aid. The guide's upgrade checklist and the
+release note are the prevention (set tenant.id before upgrading). */ -}}
+{{- if and .Release.IsUpgrade $installTenant (not $tenantSet) }}
+
+WARNING: this upgrade sets no tenant.id.
+If this install had a tenant before this upgrade, the new control-api pods stop with "... already holds
+data of another tenant ..." while the old ones keep serving, and the database migrations have already run.
+Check: kubectl -n {{ .Release.Namespace }} logs deploy/control-api
+Then set tenant.id to that tenant's id (tenant_id in GET /auth/session from a session signed in before the
+upgrade, or SELECT id, slug FROM tenants as the database owner; an install that signed in by the tenant_id
+claim uses that claim's value) and run helm upgrade again.
+{{- end }}
+
+Identity provider (guide: docs/operator/identity-provider.md). Register the application with:
+  Redirect URI:  {{ $origin }}/auth/callback
+  Scope:         openid profile email{{ with $idp.extraScopes }} {{ join " " . }}{{ end }} (the ID token itself must carry the claims below)
+  ID token:      groups (matched exactly against idp.bootstrapAdminGroup and the role mapping), and name,
+                 preferred_username or email
+  Sign-out URL:  {{ $origin }}/
+{{- if not .Values.ingress.enabled }}
+  (ingress.enabled is false: use the https origin people open the console at.)
+{{- end }}
+{{- if and $installTenant .Release.IsUpgrade (not $tenantSet) }}
+  Tenant:        {{ include "platform.installTenantID" . }} (derived because tenant.id is not set: this is the
+                 install's tenant only if control-api starts with it; if it does not, see the warning above.)
+{{- else if $installTenant }}
+  Tenant:        {{ include "platform.installTenantID" . }} (this install's one tenant: every sign-in from the
+                 issuer belongs to it. Send no tenant_id claim; one that arrives must be exactly this id.
+                 Pin it: copy this id into tenant.id, or changing the release, namespace, idp.issuer or
+                 idp.clientID stops control-api until it is set.)
+                 Register agents and SCIM tokens under this tenant id.
+{{- else }}
+  Tenant:        taken from each ID token's tenant_id claim (topology {{ .Values.topology }} without tenant.id)
+{{- end }}
+
+First sign-in: open {{ $origin }}/ and sign in as a member of {{ if $idp.bootstrapAdminGroup }}"{{ $idp.bootstrapAdminGroup }}"{{ else }}the bootstrap admin group (idp.bootstrapAdminGroup is not set){{ end }}.
+If sign-in does not work, {{ $origin }}/auth/setup-status names the failing check and what to do.
+{{- else }}
+
+No OIDC identity provider is configured (idp.protocol oidc, idp.issuer, idp.clientID, idp.secretName and
+idp.bootstrapAdminGroup); see docs/operator/identity-provider.md.
+{{- end }}

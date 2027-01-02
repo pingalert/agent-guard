@@ -140,7 +140,7 @@ The decision log records the mode on every allowed live call, so the share of ca
 
 ## Rollout
 
-1. Migrate first: control-api applies shared migration 0029 (`/migrate version` reports `module=shared version=29`). A gateway on this build against a database without it fails every decision write (503).
+1. Migrate first: control-api applies shared migration 0029 (`/migrate version` reports `module=shared version=29` or higher). A gateway on this build against a database without it fails every decision write (503).
 2. Roll the gateways. With no configuration every tool is `static`, so callers see no change; the decision rows start recording `static` and `standing` `true`.
 3. Per tool: give the token service the client and the subject assertion key, put both secrets in the SecretProvider, add the entry, and restart the gateway. Then confirm the entry took effect: the start-up log shows no `webhook executor not installed`, and the tool's next live call has `credential_mode = 'token_exchange'` on its `allowed` row (or `toolgw_webhook_credentials_total{mode="token_exchange",outcome="minted"}` rises). An entry whose tenant or capability does not match a call leaves the tool `static` without any other notice. Then watch `toolgw_webhook_credentials_total{mode="token_exchange",outcome="failed"}`.
 

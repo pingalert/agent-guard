@@ -410,6 +410,126 @@ class EnsureImagesTests(unittest.TestCase):
         self.assertLess(up_sh.index('"${compose[@]}" ensure-images'), up_sh.index('with_timeout "$UP_TIMEOUT" "${compose[@]}" up'))
 
 
+def dockerfile_stages(text):
+    """The stages of a Dockerfile: [(the FROM line's words, [(instruction, arguments)])], continuation lines joined
+    and comment lines dropped."""
+    stages = []
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        word, _, rest = line.partition(" ")
+        if word.upper() == "FROM":
+            stages.append((rest.split(), []))
+        elif stages:
+            stages[-1][1].append((word.upper(), rest.strip()))
+    return stages
+
+
+class ConsoleImageTests(unittest.TestCase):
+    """The console image, read as text: console/Dockerfile and console/.dockerignore."""
+
+    # Tracked top-level entries of console/ that the image does not copy: tests and the files around the build.
+    NON_RUNTIME = {".dockerignore", ".gitignore", "Dockerfile", "e2e", "playwright.config.ts", "tests", "vitest.config.ts"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (ROOT / "console/Dockerfile").read_text(encoding="utf-8")
+        cls.stages = dockerfile_stages(cls.text)
+        cls.named = {words[2]: steps for words, steps in cls.stages if len(words) == 3 and words[1].upper() == "AS"}
+
+    def env(self, stage):
+        values = {}
+        for word, args in self.named[stage]:
+            if word == "ENV":
+                values.update(pair.split("=", 1) for pair in args.split())
+        return values
+
+    def builder_sources(self):
+        """The build-context sources of the builder stage's COPY lines, in order."""
+        sources = []
+        for word, args in self.named["builder"]:
+            if word == "COPY" and not args.startswith("--from"):
+                sources += args.split()[:-1]
+        return sources
+
+    def test_console_base_images_are_the_locked_node_pin(self):
+        locked = [line.split()[-1] for line in (ROOT / "deploy/images.lock").read_text(encoding="utf-8").splitlines()
+                  if line.startswith("Node.js ")]
+        self.assertEqual(len(locked), 1)
+        self.assertEqual([words[0] for words, _ in self.stages], [locked[0], locked[0], "scratch"])
+        self.assertEqual(list(self.named), ["builder", "rootfs", "runtime"])
+
+    def test_console_build_installs_from_the_frozen_lockfile(self):
+        steps = [step for step in self.named["builder"] if step[0] in ("COPY", "RUN")]
+        self.assertEqual(steps[:2], [("COPY", "package.json pnpm-lock.yaml ./"),
+                                     ("RUN", "corepack pnpm install --frozen-lockfile --ignore-scripts")])
+        self.assertEqual(steps[-1], ("RUN", "corepack pnpm build"))
+        self.assertEqual([s for s in steps if s[0] == "RUN"], [steps[1], ("RUN", "rm -rf app/design"), steps[-1]])
+
+    def test_console_build_runs_with_telemetry_off(self):
+        self.assertEqual(self.env("builder").get("NEXT_TELEMETRY_DISABLED"), "1")
+        steps = self.named["builder"]
+        first_env = next(i for i, (word, args) in enumerate(steps) if word == "ENV" and "NEXT_TELEMETRY_DISABLED=1" in args)
+        self.assertLess(first_env, steps.index(("RUN", "corepack pnpm build")))
+
+    def test_console_image_sets_hostname_port_and_telemetry_off(self):
+        self.assertEqual(self.env("runtime"), {"NODE_ENV": "production", "PORT": "3000", "HOSTNAME": "0.0.0.0",
+                                               "NEXT_TELEMETRY_DISABLED": "1"})
+        runtime = dict(self.named["runtime"])
+        self.assertEqual((runtime["EXPOSE"], runtime["ENTRYPOINT"], runtime["CMD"]),
+                         ("3000", '["/usr/local/bin/node"]', '["server.js"]'))
+
+    def test_console_image_runs_as_10001_from_scratch(self):
+        runtime = self.named["runtime"]
+        self.assertEqual(self.stages[-1][0], ["scratch", "AS", "runtime"])
+        self.assertEqual([args for word, args in runtime if word == "USER"], ["10001:10001"])
+        last_copy = max(i for i, (word, _) in enumerate(runtime) if word == "COPY")
+        self.assertGreater(runtime.index(("USER", "10001:10001")), last_copy)
+        copies = [args for word, args in runtime if word == "COPY" and args.startswith("--from=builder")]
+        self.assertEqual(copies, ["--from=builder --chown=10001:10001 /app/.next/standalone ./",
+                                  "--from=builder --chown=10001:10001 /app/.next/static ./.next/static",
+                                  "--from=builder --chown=10001:10001 /app/public ./public"])
+        self.assertIn("printf 'app:x:10001:10001::/app:/nonexistent\\n' > /rootfs/etc/passwd", self.text)
+
+    def test_console_build_removes_the_design_route_before_next_build(self):
+        steps = self.named["builder"]
+        removal = steps.index(("RUN", "rm -rf app/design"))
+        self.assertGreater(removal, steps.index(("COPY", "app ./app")))
+        self.assertEqual(removal, steps.index(("RUN", "corepack pnpm build")) - 1)
+
+    def test_console_runtime_serves_public_files(self):
+        self.assertIn(("COPY", "--from=builder --chown=10001:10001 /app/public ./public"), self.named["runtime"])
+
+    def test_console_dockerignore_keeps_browser_tests_out(self):
+        lines = set((ROOT / "console/.dockerignore").read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual({"/e2e", "/playwright.config.ts", "/test-results", "/playwright-report"}, lines)
+
+    def test_console_image_names_no_runtime_or_design_setting(self):
+        for name in ("CONSOLE_CONTROL_API_ORIGIN", "CONSOLE_DESIGN_PAGE"):
+            self.assertNotIn(name, self.text)
+        self.assertEqual([w for _, steps in self.stages for w, _ in steps if w == "ARG"], [])
+
+    def test_console_dockerignore_keeps_secrets_and_builds_out(self):
+        lines = set((ROOT / "console/.dockerignore").read_text(encoding="utf-8").splitlines())
+        self.assertLessEqual({"**/.env", "**/.env.*", "**/node_modules", "**/.next", "**/secrets", "**/.npmrc", "**/*.pem",
+                              "**/*.key"}, lines)
+
+    def test_console_build_inputs_match_the_dockerfile(self):
+        copied = {"console/" + source.rstrip("/") for source in self.builder_sources()}
+        self.assertEqual(set(local_compose.COPY_FILES["console"]) | set(local_compose.COPY_DIRS["console"]), copied)
+        self.assertEqual(local_compose.POLICY_FILES["console"], ("console/Dockerfile", "console/.dockerignore"))
+        self.assertEqual(local_compose.LABELS["console"], "io.pingalert.agentguard.local.console-source-sha256")
+
+    def test_every_console_top_level_entry_is_copied_or_non_runtime(self):
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "console"], capture_output=True,
+                                 check=True).stdout.decode("utf-8").split("\0")
+        entries = {name.split("/")[1] for name in tracked if name.startswith("console/")}
+        copied = {source.rstrip("/") for source in self.builder_sources()}
+        self.assertEqual(sorted(entries - copied - self.NON_RUNTIME), [])
+        self.assertEqual(sorted(copied - entries), [])
+
+
 class LocalComposeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -460,7 +580,7 @@ if action=='build':
 elif action=='up':
     import hashlib
     h=lambda k:hashlib.sha256(os.environ[k].encode()).hexdigest() if k in os.environ else None
-    d['projects'][p]={'go':os.environ['LOCAL_GO_SOURCE_SHA256'],'ui':os.environ['LOCAL_UI_SOURCE_SHA256'],'migrate':os.environ['LOCAL_MIGRATE_SOURCE_SHA256'],'worker':os.environ['LOCAL_WORKER_SOURCE_SHA256'],'pg':os.environ['LOCAL_POSTGRES_PASSWORD'],'ch':os.environ.get('LOCAL_CLICKHOUSE_PASSWORD'),'kf':os.environ.get('LOCAL_KAFKA_PASSWORD'),
+    d['projects'][p]={'go':os.environ['LOCAL_GO_SOURCE_SHA256'],'ui':os.environ['LOCAL_UI_SOURCE_SHA256'],'console':os.environ['LOCAL_CONSOLE_SOURCE_SHA256'],'migrate':os.environ['LOCAL_MIGRATE_SOURCE_SHA256'],'worker':os.environ['LOCAL_WORKER_SOURCE_SHA256'],'pg':os.environ['LOCAL_POSTGRES_PASSWORD'],'ch':os.environ.get('LOCAL_CLICKHOUSE_PASSWORD'),'kf':os.environ.get('LOCAL_KAFKA_PASSWORD'),
         'toolgw':os.environ.get('LOCAL_TOOLGW_SOURCE_SHA256'),'demotools':os.environ.get('LOCAL_DEMOTOOLS_SOURCE_SHA256'),'localsvid':d.get('built',{}).get(p,{}).get('localsvid'),'auditarchive':d.get('built',{}).get(p,{}).get('auditarchive'),'tenant':os.environ.get('LOCAL_DEMO_TENANT_ID'),
         'demoagent':os.environ.get('LOCAL_DEMOAGENT_SOURCE_SHA256'),
         'profiles':os.environ.get('COMPOSE_PROFILES',''),'api_dsn':h('LOCAL_CONTROL_API_DATABASE_URL'),'migrate_dsn':h('LOCAL_MIGRATE_DATABASE_URL'),'minio_access':os.environ.get('LOCAL_MINIO_ACCESS_KEY'),'kms':h('LOCAL_MINIO_KMS_SECRET_KEY'),'public_base':os.environ.get('LOCAL_PUBLIC_BASE_URL'),'oidc_issuer':os.environ.get('LOCAL_OIDC_ISSUER'),
@@ -490,7 +610,7 @@ a=sys.argv[1:]
 f=Path(os.environ['FAKE_DOCKER_STATE'])
 d=json.loads(f.read_text())
 if a[0]!='inspect':sys.exit(2)
-kinds={'worker-temporal':'worker','temporal-bootstrap':'worker','control-api':'go','migrate':'migrate','ui':'ui','tool-gw':'toolgw','demo-tools':'demotools','local-svid':'localsvid',
+kinds={'worker-temporal':'worker','temporal-bootstrap':'worker','control-api':'go','migrate':'migrate','ui':'ui','console':'console','tool-gw':'toolgw','demo-tools':'demotools','local-svid':'localsvid',
        'demo-agent-identity':'localsvid','demo-agent-control-identity':'localsvid','demo-agent':'demoagent','audit-archive':'auditarchive'}
 service=next(s for s in kinds if a[-1].endswith('-'+s))
 p=a[-1][:-(len(service)+1)]
@@ -542,6 +662,10 @@ sys.exit(97)
         self.roots = [self.fixture("left"), self.fixture("right")]
 
     GO_KINDS = ("go", "migrate", "worker", "toolgw", "demotools", "localsvid", "auditarchive")
+    # The console image's build inputs: the five files and one file in each of its five directories.
+    CONSOLE_FILES = ("console/package.json", "console/pnpm-lock.yaml", "console/tsconfig.json", "console/next.config.ts",
+                     "console/proxy.ts", "console/app/page.tsx", "console/lib/runtime.ts", "console/areas/home/attention.ts",
+                     "console/design/tokens.css", "console/public/theme-init.js")
     NAMED_GO_FILES = {"cmd/control-api": "main.go", "internal/shared/kernel": "kernel.go", "cmd/migrate": "main.go", "cmd/worker-temporal": "main.go",
                       "cmd/tool-gw": "main.go", "cmd/demo-tools": "main.go", "cmd/local-svid": "main.go", "cmd/audit-archive": "main.go"}
     # the one field of the demo story file scripts/local_compose.py reads (the demo tenant's id).
@@ -552,13 +676,13 @@ sys.exit(97)
     def fixture(self, name):
         root = self.base / name
         go_folders = sorted({folder for kind in self.GO_KINDS for folder in local_compose.COPY_DIRS[kind]})
-        for folder in ("scripts", "deploy/local", *go_folders, "ui/app", "ui/components", "ui/lib"):
+        for folder in ("scripts", "deploy/local", *go_folders, "ui/app", "ui/components", "ui/lib", "console/app", "console/lib", "console/areas", "console/areas/home", "console/design", "console/public"):
             (root / folder).mkdir(parents=True)
         go_packages = [folder + "/" + self.NAMED_GO_FILES.get(folder, "fixture.go") for folder in go_folders]
         policies = sorted({name for kind in (*self.GO_KINDS, "demoagent") for name in local_compose.POLICY_FILES[kind] if name != ".dockerignore"})
         agent_files = [*local_compose.COPY_FILES["demoagent"], *self.AGENT_FILES]
         (root / "scripts/local_compose.py").write_bytes((ROOT / "scripts/local_compose.py").read_bytes())
-        for file in ("go.mod", "go.sum", *policies, "deploy/local/docker-compose.yml", *go_packages, *agent_files, "ui/Dockerfile", "ui/package.json", "ui/pnpm-lock.yaml", "ui/tsconfig.json", "ui/next.config.ts", "ui/proxy.ts", "ui/app/page.tsx", "ui/components/nav.tsx", "ui/lib/packs.ts"):
+        for file in ("go.mod", "go.sum", *policies, "deploy/local/docker-compose.yml", *go_packages, *agent_files, "ui/Dockerfile", "ui/package.json", "ui/pnpm-lock.yaml", "ui/tsconfig.json", "ui/next.config.ts", "ui/proxy.ts", "ui/app/page.tsx", "ui/components/nav.tsx", "ui/lib/packs.ts", "console/Dockerfile", *self.CONSOLE_FILES):
             (root / file).parent.mkdir(parents=True, exist_ok=True)  # the demo policy has a directory of its own
             (root / file).write_text("fixture " + file + "\n")
         story = root / local_compose.DEMO_STORY_FILE
@@ -567,8 +691,8 @@ sys.exit(97)
         # init-env seeds the generated login page with the static one.
         (root / local_compose.LOGIN_PAGE_STATIC).parent.mkdir(parents=True)
         (root / local_compose.LOGIN_PAGE_STATIC).write_bytes((ROOT / local_compose.LOGIN_PAGE_STATIC).read_bytes())
-        (root / ".fake-tracked.json").write_text(json.dumps(["go.mod", "go.sum", *go_packages, *agent_files, "ui/package.json", "ui/pnpm-lock.yaml", "ui/tsconfig.json", "ui/next.config.ts", "ui/proxy.ts", "ui/app/page.tsx", "ui/components/nav.tsx", "ui/lib/packs.ts"]))
-        for name in (".dockerignore", "ui/.dockerignore"):
+        (root / ".fake-tracked.json").write_text(json.dumps(["go.mod", "go.sum", *go_packages, *agent_files, "ui/package.json", "ui/pnpm-lock.yaml", "ui/tsconfig.json", "ui/next.config.ts", "ui/proxy.ts", "ui/app/page.tsx", "ui/components/nav.tsx", "ui/lib/packs.ts", *self.CONSOLE_FILES]))
+        for name in (".dockerignore", "ui/.dockerignore", "console/.dockerignore"):
             if (ROOT / name).is_file():
                 (root / name).write_bytes((ROOT / name).read_bytes())
         return root
@@ -1064,7 +1188,7 @@ sys.exit(97)
         # demo profile (an edit only it builds is caught only when it runs).
         # with the demo profile also tool-gw (and the demo policy it mounts), demo-tools and
         # the built local-svid image.: and the built audit-archive image.
-        for name, profiles in (("cmd/control-api/main.go", ""), ("ui/app/page.tsx", ""), ("cmd/migrate/main.go", ""),
+        for name, profiles in (("cmd/control-api/main.go", ""), ("ui/app/page.tsx", ""), ("console/app/page.tsx", ""), ("cmd/migrate/main.go", ""),
                                ("internal/shared/migrate/fixture.go", ""), ("cmd/worker-temporal/main.go", ""),
                                ("cmd/worker-temporal/main.go", "demo"), ("cmd/tool-gw/main.go", "demo"),
                                (local_compose.DEMO_POLICY_FILE, "demo"), ("cmd/demo-tools/main.go", "demo"), ("cmd/local-svid/main.go", "demo"),
@@ -2937,6 +3061,8 @@ sys.exit(97)
         # the UI gets the demo agent's origin (or why the page's control is off) and,
         # the tenant the agent acts in, and nothing else.
         "ui": {"LOCAL_UI_SOURCE_SHA256", "LOCAL_UI_DEMO_AGENT_ORIGIN", "LOCAL_UI_DEMO_AGENT_OFF", "LOCAL_DEMO_TENANT_ID"}, "worker-temporal": {"LOCAL_WORKER_SOURCE_SHA256"},
+        # The console gets its image's source label and nothing else.
+        "console": {"LOCAL_CONSOLE_SOURCE_SHA256"},
         # each new image's source label, and the demo tenant's id in tool-gw's secret tree.
         # S3 model path: and the opt-in injection classifier switch (empty: heuristic only), on both sides.
         "tool-gw": {"LOCAL_TOOLGW_SOURCE_SHA256", "LOCAL_DEMO_TENANT_ID", "LOCAL_INJECTION_MODEL"}, "demo-tools": {"LOCAL_DEMOTOOLS_SOURCE_SHA256"},
@@ -2962,6 +3088,7 @@ sys.exit(97)
         "      DEMO_AGENT_ORIGIN: ${LOCAL_UI_DEMO_AGENT_ORIGIN:-}",
         "      DEMO_AGENT_OFF: ${LOCAL_UI_DEMO_AGENT_OFF:-}",
         "      DEMO_AGENT_TENANT_ID: ${LOCAL_DEMO_TENANT_ID:?use scripts/local_compose.py}",
+        "        io.pingalert.agentguard.local.console-source-sha256: ${LOCAL_CONSOLE_SOURCE_SHA256:?use scripts/local_compose.py}",
         "        io.pingalert.agentguard.local.worker-source-sha256: ${LOCAL_WORKER_SOURCE_SHA256:-}",
         "        io.pingalert.agentguard.local.toolgw-source-sha256: ${LOCAL_TOOLGW_SOURCE_SHA256:-}",
         "      TOOLGW_INJECTION_MODEL: ${LOCAL_INJECTION_MODEL:+http://control-api:8080}",
@@ -3058,7 +3185,10 @@ sys.exit(97)
         "CONTROL_API_VALKEY_ADDR": "valkey:6379", "CONTROL_API_VALKEY_PASSWORD_FILE": "/run/secrets/valkey-password",
         "CONTROL_API_OIDC_ISSUER": "${LOCAL_OIDC_ISSUER:-http://oidc.localhost:18090/local}", "CONTROL_API_OIDC_CLIENT_ID": "agent-guard",
         "CONTROL_API_OIDC_CLIENT_SECRET_FILE": "/run/secrets/oidc-client-secret",
-        "CONTROL_API_ROLE_MAP_FILE": "/etc/control-api/role-map.json", "CONTROL_API_PUBLIC_BASE_URL": "${LOCAL_PUBLIC_BASE_URL:-http://localhost:3000}",
+        "CONTROL_API_ROLE_MAP_FILE": "/etc/control-api/role-map.json",
+        # The demo personas' admin group is the bootstrap admin group.
+        "CONTROL_API_BOOTSTRAP_ADMIN_GROUP": "admin",
+        "CONTROL_API_PUBLIC_BASE_URL": "${LOCAL_PUBLIC_BASE_URL:-http://localhost:3000}",
         "CONTROL_API_POLICY_DIR": "/etc/control-api/policies", "CONTROL_API_MAKER_CHECKER_FILE": "/etc/control-api/maker-checker.yaml",
         "OBJECT_STORE_ENDPOINT": "http://minio:9000", "OBJECT_STORE_BUCKET": "agent-guard-local",
         "OBJECT_STORE_ACCESS_KEY_FILE": "/run/secrets/minio-access-key", "OBJECT_STORE_SECRET_KEY_FILE": "/run/secrets/minio-root-password",
@@ -3088,6 +3218,8 @@ sys.exit(97)
         "CONTROL_API_SCIM": "enabled", "CONTROL_API_SCIM_TOKENS_DIR": "/etc/control-api/scim-tokens",
         "CONTROL_API_SHADOW_VENDOR_FEEDS": "recorded",
         "CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS": "agent-registry-control.us-east-1.api.aws:443,agentregistry.googleapis.com:443,oauth2.googleapis.com:443",
+        # The one endpoint the demo's event subscription names. No publisher runs locally, so nothing is ever sent to it.
+        "CONTROL_API_EVENT_SUBSCRIPTION_ALLOWED_HOSTS": "hooks.example.com:443",
         # the development licence init-env mints, and its public key (honoured: CONTROL_API_ENVIRONMENT is local).
         "PLATFORM_LICENCE_FILE": "/run/secrets/licence", "PLATFORM_LICENCE_DEV_PUBLIC_KEY_FILE": "/run/secrets/licence-public-key",
     }
@@ -3500,6 +3632,41 @@ sys.exit(97)
         self.assertEqual(bootstrap["volumes"], binds[:1])
         self.assertEqual(self.service("migrate")["environment"], {"MIGRATION_DATABASE_URL_FILE": "/run/secrets/migrate-database-url"})
 
+    def test_compose_console_on_3001(self):
+        console = self.service("console")
+        self.assertEqual(console["build"], {"context": "../../console", "dockerfile": "Dockerfile", "labels": {
+            "io.pingalert.agentguard.local.console-source-sha256": "${LOCAL_CONSOLE_SOURCE_SHA256:?use scripts/local_compose.py}"}})
+        self.assertEqual(console["environment"], {"CONSOLE_CONTROL_API_ORIGIN": "http://control-api:8080", "HOSTNAME": "0.0.0.0"})
+        self.assertEqual((console.get("read_only"), console.get("cap_drop"), console.get("security_opt")),
+                         (True, ["ALL"], ["no-new-privileges:true"]))
+        self.assertEqual(console["ports"], ["127.0.0.1:3001:3000"])
+        self.assertEqual(console["depends_on"], {"control-api": {"condition": "service_started"}})
+        self.assertEqual(console["networks"], ["local", "edge"])
+        self.assertNotIn("profiles", console)
+        others = [name for name, svc in self.compose_doc()["services"].items()
+                  if name != "console" and any(str(port).split(":")[-2:-1] == ["3001"] for port in svc.get("ports") or [])]
+        self.assertEqual(others, [])
+
+    def test_rebuild_accepts_the_console(self):
+        root = self.roots[0]
+        self.call(root, "init-env")
+        self.call(root, "up")
+        before = len(json.loads(self.state.read_text())["calls"])
+        self.call(root, "rebuild", "console")
+        [call] = json.loads(self.state.read_text())["calls"][before:]
+        self.assertEqual(call["argv"], ["up", "-d", "--build", "--no-deps", "--wait", "console"])
+        self.assertNotEqual(call["labels"]["LOCAL_CONSOLE_SOURCE_SHA256"], "0" * 64)
+
+    def test_up_checks_the_console_image_label(self):
+        root = self.roots[0]
+        self.call(root, "init-env")
+        self.call(root, "up")
+        self.call(root, "verify-images")
+        daemon = json.loads(self.state.read_text())
+        daemon["projects"][local_compose.project_name(root)]["console"] = "0" * 64
+        self.state.write_text(json.dumps(daemon))
+        self.call(root, "verify-images", ok=False)
+
     def test_ui_environment_is_session_mode_on_localhost_3000(self):
         # F6: the demo UI is session mode on http://localhost:3000, the control-api's public origin,
         # and forwards to the in-network control-api; no preview or local identity variable.
@@ -3602,7 +3769,8 @@ sys.exit(97)
         # Every image kind has a label, copy lists and policy files, and its label reaches Compose
         # under one name; no local image is listed in deploy/images.lock (only pinned externals are).
         kinds = set(local_compose.LABELS)
-        self.assertEqual(kinds, {"go", "ui", "migrate", "worker", "toolgw", "demotools", "localsvid", "demoagent", "auditarchive"})
+        self.assertEqual(kinds, {"go", "ui", "console", "migrate", "worker", "toolgw", "demotools", "localsvid", "demoagent",
+                                 "auditarchive"})
         for table in (local_compose.COPY_FILES, local_compose.COPY_DIRS, local_compose.POLICY_FILES):
             self.assertEqual(set(table), kinds)
         self.assertEqual(len(set(local_compose.LABELS.values())), len(kinds))
@@ -3610,11 +3778,11 @@ sys.exit(97)
         for kind, label in local_compose.LABELS.items():
             self.assertIn("        " + label + ": ${LOCAL_" + kind.upper() + "_SOURCE_SHA256:", compose)
         dockerfiles = sorted(path.name for path in (ROOT / "deploy/local").glob("Dockerfile.*"))
-        self.assertEqual(dockerfiles, sorted(Path(local_compose.POLICY_FILES[kind][0]).name for kind in kinds - {"ui"}))
+        self.assertEqual(dockerfiles, sorted(Path(local_compose.POLICY_FILES[kind][0]).name for kind in kinds - {"ui", "console"}))
         self.assertNotIn("deploy/local", (ROOT / "deploy/images.lock").read_text())
         # Every Go image is checked against its command's import closure; the one Python image
         # has no Go command and its own test below.
-        self.assertEqual(kinds - {"ui", "demoagent"}, set(self.GO_KINDS))
+        self.assertEqual(kinds - {"ui", "console", "demoagent"}, set(self.GO_KINDS))
 
     AUDIT_ARCHIVE_ENV = {
         "AUDIT_ARCHIVE_DATABASE_URL_FILE": "/run/secrets/control-api-database-url",
@@ -3712,6 +3880,7 @@ sys.exit(97)
             "temporal-bootstrap": {"temporal": healthy},
             "control-api": {"db-app-login": done, "temporal-bootstrap": done, "valkey": healthy, "oidc-mock": started},
             "ui": {"control-api": started},
+            "console": {"control-api": started},
             "minio": {"minio-credential-guard": done},
             "worker-temporal": {"temporal-bootstrap": done, "db-app-login": done, "valkey": healthy, "minio": started},
             # tool-gw needs the tenancy_app login and Valkey; demo-tools and local-svid nothing.
@@ -4159,6 +4328,22 @@ sys.exit(97)
         # Compose unescapes $$; the secret directory moves to a temporary one.
         return entrypoint[2].replace("$$", "$").replace("/run/secrets/", str(secrets_dir) + "/")
 
+    def seed_plan(self):
+        """The demo tenant's SQL as scripts/seed_dev.sh --plan prints it."""
+        result = subprocess.run(["bash", str(ROOT / "scripts/seed_dev.sh"), "--plan"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_demo_tenant_exists_before_control_api_boots(self):
+        # Control-api seeds role-map.json only into the tenants that exist at boot, so the
+        # one-shot db-app-login, which control-api waits for, writes the demo tenant with seed_dev.sh's own SQL.
+        plan = self.seed_plan()
+        self.assertIn("INSERT INTO tenants", plan)
+        heredoc = self.service("db-app-login")["entrypoint"][2].split("<<'SQL'\n", 1)[1].split("\nSQL", 1)[0]
+        self.assertTrue(heredoc.endswith(plan.rstrip("\n")), "db-app-login ends with the SQL of seed_dev.sh --plan")
+        self.assertEqual(self.service("control-api")["depends_on"]["db-app-login"], {"condition": "service_completed_successfully"})
+        self.assertEqual(self.service("db-app-login")["depends_on"], {"migrate": {"condition": "service_completed_successfully"}})
+
     def test_one_shot_guards_refuse_empty_secrets(self):
         # F9: db-app-login and the MinIO guard exit 64 naming the file when a secret is missing or
         # empty (the guard also when it is not the 48 generated bytes); with both secrets,
@@ -4197,7 +4382,8 @@ json.dump({"argv":sys.argv[1:],"stdin":sys.stdin.read(),"pgpassword":os.environ.
         call = json.loads(record.read_text())
         self.assertEqual(call["argv"], ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "postgres", "-d", "local_preview"])
         self.assertEqual(call["pgpassword"], postgres)
-        self.assertEqual(call["stdin"], "\\set pw `cat " + str(secrets_dir) + "/tenancy-app-password`\nALTER ROLE tenancy_app WITH LOGIN PASSWORD :'pw';\n")
+        self.assertEqual(call["stdin"], "\\set pw `cat " + str(secrets_dir) + "/tenancy-app-password`\nALTER ROLE tenancy_app WITH LOGIN PASSWORD :'pw';\n"
+                         + self.seed_plan())
         self.assertNotIn(tenancy, json.dumps(call))
         guard = self.guard_script("minio-credential-guard", secrets_dir)
         self.assertEqual(self.service("minio-credential-guard")["network_mode"], "none")
@@ -4353,7 +4539,11 @@ json.dump({"argv":sys.argv[1:],"stdin":sys.stdin.read(),"pgpassword":os.environ.
         self.assertEqual(set(config), {"interactiveLogin", "loginPagePath"})
         role_map = json.loads((ROOT / "deploy/local/role-map.json").read_text())
         roles = ["admin", "security-lead", "change-approver", "operator", "adjudicator", "agent-owner", "reviewer", "auditor"]
-        self.assertEqual(role_map, {"groups": {role: role for role in roles}, "precedence": roles})
+        # Group admin is the bootstrap admin group, always admin and never in the map (a map
+        # that names it is a boot error); every other role's group maps to itself.
+        bootstrap = self.service("control-api")["environment"]["CONTROL_API_BOOTSTRAP_ADMIN_GROUP"]
+        self.assertEqual(bootstrap, "admin")
+        self.assertEqual(role_map, {"groups": {role: role for role in roles if role != bootstrap}, "precedence": roles})
         forms = login_page_forms((ROOT / "deploy/local/oidc-mock/login.html").read_text())
         self.assertEqual(len(forms), 7)
         self.assertIn(self.DEMO_PRINCIPAL, [form["username"] for form in forms])
@@ -4364,8 +4554,11 @@ json.dump({"argv":sys.argv[1:],"stdin":sys.stdin.read(),"pgpassword":os.environ.
             self.assertEqual(claims["tenant_id"], self.DEMO_TENANT)
             self.assertEqual(len(claims["groups"]), 1)
             for group in claims["groups"]:
+                if group == bootstrap:
+                    continue
                 self.assertIn(group, role_map["groups"])
                 self.assertIn(role_map["groups"][group], role_map["precedence"])
+        self.assertIn(bootstrap, [g for form in forms for g in json.loads(form["claims"])["groups"]], "an admin persona")
         self.assertIn("./role-map.json:/etc/control-api/role-map.json:ro", self.service("control-api")["volumes"])
 
 

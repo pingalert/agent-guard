@@ -78,17 +78,29 @@ func RegisterRecoveryRoutes(svc *Service) error {
 // row; it is empty while the kill is merely engaged. Status is
 // one of "engaged", "acknowledged", "reenabled", "expired" (spec "engaged -> acknowledged
 // -> reenabled|expired"), computed by recoveryStatus below -- never re-derived by a caller.
+//
+// Who and when, additive, each read from the stored record: CreatedAt is when the kill was
+// engaged and ActorPrincipalID who engaged it; AgentID is the agent of an agent_version
+// kill's version, absent for every other scope and for a version kill stored without one;
+// AckPrincipalID is who acknowledged it, null until then; ReenablePrincipalID is who
+// re-enabled it, present only once re-enabled. The view never carries the tenant, the
+// idempotency key, a request digest or the re-enable evidence.
 type KillRecoveryViewV1 struct {
-	ID           string     `json:"id"`
-	Scope        Scope      `json:"scope"`
-	ScopeID      string     `json:"scope_id"`
-	Reason       string     `json:"reason"`
-	ExpiresAt    *time.Time `json:"expires_at"`
-	AckAt        *time.Time `json:"ack_at"`
-	ReenabledAt  *time.Time `json:"reenabled_at,omitempty"`
-	MTTKMs       *int64     `json:"mttk_ms"`
-	AuditEventID string     `json:"audit_event_id,omitempty"`
-	Status       string     `json:"status"`
+	ID                  string     `json:"id"`
+	Scope               Scope      `json:"scope"`
+	ScopeID             string     `json:"scope_id"`
+	Reason              string     `json:"reason"`
+	ExpiresAt           *time.Time `json:"expires_at"`
+	AckAt               *time.Time `json:"ack_at"`
+	ReenabledAt         *time.Time `json:"reenabled_at,omitempty"`
+	MTTKMs              *int64     `json:"mttk_ms"`
+	AuditEventID        string     `json:"audit_event_id,omitempty"`
+	Status              string     `json:"status"`
+	CreatedAt           time.Time  `json:"created_at"`
+	ActorPrincipalID    string     `json:"actor_principal_id"`
+	AgentID             string     `json:"agent_id,omitempty"`
+	AckPrincipalID      *string    `json:"ack_principal_id"`
+	ReenablePrincipalID *string    `json:"reenable_principal_id,omitempty"`
 }
 
 // recoveryStatus classifies a kill's lifecycle status against now (spec "engaged ->
@@ -122,7 +134,12 @@ func recoveryAuditEventID(r KillRecord) string {
 func viewOf(r KillRecord, now time.Time) KillRecoveryViewV1 {
 	v := KillRecoveryViewV1{ID: r.ID, Scope: r.Scope, ScopeID: r.ScopeID, Reason: r.Reason,
 		ExpiresAt: r.ExpiresAt, AckAt: r.AckAt, ReenabledAt: r.ReenabledAt,
-		AuditEventID: recoveryAuditEventID(r), Status: recoveryStatus(r, now)}
+		AuditEventID: recoveryAuditEventID(r), Status: recoveryStatus(r, now),
+		CreatedAt: r.CreatedAt, ActorPrincipalID: r.ActorPrincipalID,
+		AckPrincipalID: r.AckPrincipalID, ReenablePrincipalID: r.ReenablePrincipalID}
+	if r.Scope == ScopeAgentVersion {
+		v.AgentID = r.AgentID
+	}
 	if r.AckAt != nil {
 		ms := r.AckAt.Sub(r.CreatedAt).Milliseconds()
 		v.MTTKMs = &ms
@@ -275,9 +292,10 @@ func (s *Service) findByID(ctx context.Context, tenantID, id string) (KillRecord
 	return record, nil
 }
 
-// View returns the current recovery state of one kill (401/403/404/503; never mutates).
+// View returns the current recovery state of one kill (401/403/404/503; never mutates; no
+// Idempotency-Key needed).
 func (s *Service) View(ctx context.Context, id string) (KillRecoveryViewV1, error) {
-	scope, actor, err := s.authorize(ctx)
+	scope, actor, err := s.authorizeRead(ctx)
 	if err != nil {
 		return KillRecoveryViewV1{}, err
 	}

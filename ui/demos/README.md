@@ -1,8 +1,8 @@
 # Demo flows, one per persona
 
 > **The web UI is a demo UI.** It shows what PingAlert Agent Guard governs, and who may do what, on a local
-> demo stack. It is not a supported production interface. The product surface is the control API and the
-> SDKs; the UI calls the same API with the signed-in person's session.
+> demo stack. It is not for production: the product's web interface is the [console](../../console/). The UI calls
+> the same API with the signed-in person's session.
 
 Each flow below is a short walk through the demo UI as one seeded person. It says who the person is, what
 they do, what they see, and what the product refuses them. The refusals are part of the story: every role

@@ -732,3 +732,113 @@ func randomHex(n int) (string, error) {
 	}
 	return hex.EncodeToString(buf), nil
 }
+
+// loggedDeliveries stores n deliveries of an active subscription of tenant, oldest first, and settles every third one
+// dead and the one before it delivered. It returns the subscription and the log, lowest id first.
+func loggedDeliveries(t *testing.T, tenant string, n int) (string, []deliveryRow) {
+	t.Helper()
+	sub := subscribe(t, tenant, time.Now().Add(-time.Hour), typeKill)
+	admin := mustFixture(t).admin
+	if _, err := admin.Exec(`INSERT INTO event_deliveries (id, tenant_id, subscription_id, outbox_id, event_type)
+		SELECT uuidv7(), $1, $2, gen_random_uuid(), $3 FROM generate_series(1, $4)`, tenant, sub, typeKill, n); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range deliveryRows(t, tenant) {
+		state, reason := DeliveryDead, ReasonReceiverRejected
+		switch i % 3 {
+		case 0:
+			continue // stays pending
+		case 1:
+			state, reason = DeliveryDelivered, ""
+		}
+		if _, err := admin.Exec(`UPDATE event_deliveries SET state = $2, reason = $3, settled_at = now() WHERE id = $1`, r.id, state, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sub, deliveryRows(t, tenant)
+}
+
+func (e *env) deliveryIDs(t *testing.T, tenant, sub, query string) []string {
+	t.Helper()
+	rec := e.do(actorCtx(t, tenant, auditorID, "auditor", ""), http.MethodGet, pathSubs+"/"+sub+"/deliveries"+query, "")
+	var list deliveryList
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &list) != nil {
+		t.Fatalf("deliveries%s: %d %s", query, rec.Code, rec.Body.String())
+	}
+	out := []string{}
+	for _, d := range list.Items {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
+// TestDeliveriesNewestFirstPages: order=desc walks the whole log from the highest id to the lowest, 100 at a time,
+// each delivery once; a delivery added during the walk is not repeated into it; another tenant's subscription is 404.
+func TestDeliveriesNewestFirstPages(t *testing.T) {
+	tenants := freshTenants(t, 2)
+	a, b := tenants[0], tenants[1]
+	seedTenant(t, a)
+	seedTenant(t, b)
+	e := newEnv(t, mustFixture(t).app)
+	sub, log := loggedDeliveries(t, a, 205)
+	want := []string{}
+	for _, r := range log {
+		want = append(want, r.id)
+	}
+	if got := e.deliveryIDs(t, a, sub, ""); !slices.Equal(got, want[:100]) {
+		t.Fatalf("the default order is not lowest id first: %v", got)
+	}
+	slices.Reverse(want)
+	var got []string
+	query := "?order=desc"
+	for _, size := range []int{100, 100, 5} {
+		page := e.deliveryIDs(t, a, sub, query)
+		if len(page) != size {
+			t.Fatalf("newest first %s: want %d, got %d", query, size, len(page))
+		}
+		if len(got) == 0 {
+			if _, err := mustFixture(t).admin.Exec(`INSERT INTO event_deliveries (id, tenant_id, subscription_id, outbox_id, event_type)
+				VALUES (uuidv7(), $1, $2, gen_random_uuid(), $3)`, a, sub, typeKill); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got = append(got, page...)
+		query = "?order=desc&after=" + page[len(page)-1]
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("newest first pages: not every delivery once in descending order")
+	}
+	rec := e.do(actorCtx(t, b, auditorID, "auditor", ""), http.MethodGet, pathSubs+"/"+sub+"/deliveries?order=desc&state=dead", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("another tenant's log: want 404, got %d", rec.Code)
+	}
+}
+
+// TestDeliveriesStateFilter: state narrows the log to that state in both orders, and after continues inside it.
+func TestDeliveriesStateFilter(t *testing.T) {
+	a := freshTenants(t, 1)[0]
+	seedTenant(t, a)
+	e := newEnv(t, mustFixture(t).app)
+	sub, log := loggedDeliveries(t, a, 12)
+	for _, state := range []string{DeliveryPending, DeliveryDelivered, DeliveryDead} {
+		want := []string{}
+		for _, r := range log {
+			if r.state == state {
+				want = append(want, r.id)
+			}
+		}
+		if len(want) != 4 {
+			t.Fatalf("seeded %d %s", len(want), state)
+		}
+		if got := e.deliveryIDs(t, a, sub, "?state="+state); !slices.Equal(got, want) {
+			t.Fatalf("state=%s: got %v, want %v", state, got, want)
+		}
+		if got := e.deliveryIDs(t, a, sub, "?state="+state+"&after="+want[1]); !slices.Equal(got, want[2:]) {
+			t.Fatalf("state=%s after the second: got %v, want %v", state, got, want[2:])
+		}
+		slices.Reverse(want)
+		if got := e.deliveryIDs(t, a, sub, "?order=desc&state="+state+"&after="+want[0]); !slices.Equal(got, want[1:]) {
+			t.Fatalf("order=desc state=%s after the newest: got %v, want %v", state, got, want[1:])
+		}
+	}
+}

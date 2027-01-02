@@ -129,6 +129,32 @@ describe('next.config headers', () => {
     const rules = await nextConfig.headers!();
     expect(rules).toEqual([{ source: '/:path*', headers: STATIC_SECURITY_HEADERS }]);
   });
+
+  it('turns the image service off', () => {
+    expect(nextConfig.images).toEqual({ unoptimized: true });
+  });
+
+  // The image service is off; a `next/image` component would need it again.
+  it('no source file imports next/image', () => {
+    const root = path.resolve(__dirname, '../..');
+    const imports = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"]next\/(?:legacy\/)?image(?:\.js)?['"]/;
+    const hits: string[] = [];
+    let seen = 0;
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === '.next') continue;
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name)) {
+          seen++;
+          if (imports.test(readFileSync(file, 'utf8'))) hits.push(path.relative(root, file));
+        }
+      }
+    };
+    walk(root);
+    expect(seen).toBeGreaterThan(10);
+    expect(hits).toEqual([]);
+  });
 });
 
 describe('no server-rendered inline style attributes', () => {

@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,11 +24,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pingalert/agent-guard/internal/adapters/idp/oidc"
 	"github.com/pingalert/agent-guard/internal/modules/governance/invoke"
 	"github.com/pingalert/agent-guard/internal/shared/audit/decisionlog"
 	"github.com/pingalert/agent-guard/internal/shared/contracts/policyversion"
 	"github.com/pingalert/agent-guard/internal/shared/netutil"
 	"github.com/pingalert/agent-guard/internal/shared/rbac"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 	"github.com/pingalert/agent-guard/internal/shared/runtoken"
 	"github.com/pingalert/agent-guard/internal/shared/svidauth"
 	"github.com/pingalert/agent-guard/internal/shared/valkey"
@@ -72,7 +75,21 @@ type config struct {
 	addr        string
 	environment string
 
-	roleMap roleMap
+	// roleMapSeed is CONTROL_API_ROLE_MAP_FILE: only the seed of tenants without a role mapping (P0-4, main.go
+	// seedRoleMappings); the request path never reads it. bootstrapAdminGroup is CONTROL_API_BOOTSTRAP_ADMIN_GROUP:
+	// its members are always admin (P0-8) and no mapping may name it. roleMapSeedNoAdmin: the seed maps no group to
+	// admin and no bootstrap group is set; it is still seeded and the boot warns role_mapping.seed_no_admin.
+	// roleMapSeedNoChecker: the seed maps no group to change-approver, so nobody can approve the first mapping change;
+	// it is still seeded and the boot warns role_mapping.seed_no_checker.
+	roleMapSeed          *rolemap.Document
+	roleMapSeedNoAdmin   bool
+	roleMapSeedNoChecker bool
+	bootstrapAdminGroup  string
+	// installTenantID is CONTROL_API_INSTALL_TENANT_ID, the self-hosted install's one tenant (install_tenant.go):
+	// created at boot and the tenant of every sign-in from the OIDC issuer; "" keeps the token's tenant_id claim.
+	// installOrganization is its organization's name, used only when the boot creates the tenant.
+	installTenantID     string
+	installOrganization string
 
 	services      *serviceAllowlist // exact SPIFFE IDs, their roles and route groups
 	spiffeSocket  string
@@ -98,6 +115,8 @@ type config struct {
 	objectEndpoint, objectBucket, objectAccess, objectSecret string
 
 	oidcIssuer, oidcClientID, oidcSecretFile, publicBase string
+	// oidcExtraScopes is CONTROL_API_OIDC_EXTRA_SCOPES (loadOIDCScopes): requested after openid profile email.
+	oidcExtraScopes []string
 
 	policyDir string
 	// makerCheckerFile is CONTROL_API_MAKER_CHECKER_FILE, the values-fragments/maker-checker.yaml
@@ -121,6 +140,12 @@ type config struct {
 	scimEnabled    bool
 	scimIssuerName string
 	scimTokensDir  string
+	// the SCIM base URL of a created token's answer (CONTROL_API_SCIM_BASE_URL); "" falls back (scimBaseURL).
+	scimBaseURL string
+
+	// sessionIdleTTL and sessionAbsoluteTTL are CONTROL_API_SESSION_IDLE_TTL and CONTROL_API_SESSION_ABSOLUTE_TTL
+	// (console P0-1, loadSessionConfig): 1m <= idle <= absolute <= 24h, defaults 30m and 12h.
+	sessionIdleTTL, sessionAbsoluteTTL time.Duration
 
 	// Run taint: CONTROL_API_RUN_TAINT=enabled starts each created run's
 	// taint in Valkey and binds every runtime-driven run to it (attestation_wiring.go).
@@ -191,12 +216,6 @@ type dataplaneConfig struct {
 	revocationAge  time.Duration
 }
 
-// roleMap is CONTROL_API_ROLE_MAP_FILE: {"groups": {"<idp group>": "<role>"}, "precedence": [..]}.
-type roleMap struct {
-	groups     map[string]string
-	precedence []string
-}
-
 // loadConfig reads and validates the boot configuration.
 func loadConfig(getenv func(string) string) (config, error) {
 	c := config{
@@ -251,10 +270,24 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, errors.New("CONTROL_API_MOCK_AUTH is allowed only with CONTROL_API_MODE=local")
 	}
 	var err error
+	if err = loadSessionConfig(&c, getenv); err != nil {
+		return c, err
+	}
+	c.bootstrapAdminGroup = getenv("CONTROL_API_BOOTSTRAP_ADMIN_GROUP")
+	if c.bootstrapAdminGroup != "" && (!rolemap.ValidGroupName(c.bootstrapAdminGroup) || strings.TrimSpace(c.bootstrapAdminGroup) != c.bootstrapAdminGroup) {
+		return c, errors.New("CONTROL_API_BOOTSTRAP_ADMIN_GROUP: invalid group name")
+	}
+	if err := loadInstallTenant(&c, getenv); err != nil {
+		return c, err
+	}
 	if path := getenv("CONTROL_API_ROLE_MAP_FILE"); path != "" {
-		if c.roleMap, err = loadRoleMap(path); err != nil {
+		seed, err := loadRoleMap(path, c.bootstrapAdminGroup)
+		if err != nil {
 			return c, fmt.Errorf("CONTROL_API_ROLE_MAP_FILE: %w", err)
 		}
+		c.roleMapSeed = &seed
+		c.roleMapSeedNoAdmin = errors.Is(seed.Validate(c.bootstrapAdminGroup), rolemap.ErrNoAdmin)
+		c.roleMapSeedNoChecker = !mapsRole(seed, checkerRole)
 	}
 	if path := getenv("CONTROL_API_SERVICE_ALLOWLIST_FILE"); path != "" {
 		if c.services, err = loadServiceAllowlist(path, c.environment); err != nil {
@@ -291,6 +324,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 	}
 	if c.valkeyAddr == "" && !c.valkeyOptions.IsZero() {
 		return c, errors.New("CONTROL_API_VALKEY_USERNAME, _TLS, _TLS_CA_FILE, _TLS_SERVER_NAME and _POOL_SIZE need CONTROL_API_VALKEY_ADDR")
+	}
+	if err = loadOIDCScopes(&c, getenv); err != nil {
+		return c, err
 	}
 	if err = loadSCIMConfig(&c, getenv); err != nil {
 		return c, err
@@ -438,14 +474,37 @@ func loadDataplaneConfig(getenv func(string) string) (dataplaneConfig, error) {
 // scimIssuerGrammar is CONTROL_API_SCIM_ISSUER_NAME's grammar (the chart schema's pattern).
 var scimIssuerGrammar = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
 
+// loadOIDCScopes reads CONTROL_API_OIDC_EXTRA_SCOPES, the comma-separated scopes the sign-in requests
+// after openid profile email (oidc.ParseExtraScopes), for example "groups" for an IdP that sends the
+// groups claim only for that scope. Unset or empty requests the three. It needs CONTROL_API_OIDC_ISSUER;
+// every refusal names the variable.
+func loadOIDCScopes(c *config, getenv func(string) string) error {
+	raw := getenv("CONTROL_API_OIDC_EXTRA_SCOPES")
+	if raw == "" {
+		return nil
+	}
+	if c.oidcIssuer == "" {
+		return errors.New("CONTROL_API_OIDC_EXTRA_SCOPES needs CONTROL_API_OIDC_ISSUER")
+	}
+	scopes, err := oidc.ParseExtraScopes(raw)
+	if err != nil {
+		return fmt.Errorf("CONTROL_API_OIDC_EXTRA_SCOPES: %w", err)
+	}
+	c.oidcExtraScopes = scopes
+	return nil
+}
+
 const defaultSCIMIssuer = "agent-guard"
 
-// loadSCIMConfig reads CONTROL_API_SCIM and its two companions. Unset leaves SCIM off (every
+// loadSCIMConfig reads CONTROL_API_SCIM and its three companions. Unset leaves SCIM off (every
 // SCIM route stays 503) and refuses a stray companion; enabled requires the database, Valkey
-// address and a non-empty Valkey password (the principal store and the session revoker), and
-// an existing absolute token directory. Every refusal names its variable.
+// address and a non-empty Valkey password (the principal store and the session revoker). The
+// token directory is optional (tokens minted through the API live in scim_tokens); when
+// set it must be an existing absolute directory. CONTROL_API_SCIM_BASE_URL, when set, must be
+// an https base URL (scimBaseURLValid). Every refusal names its variable.
 func loadSCIMConfig(c *config, getenv func(string) string) error {
 	mode, dir, issuer := getenv("CONTROL_API_SCIM"), getenv("CONTROL_API_SCIM_TOKENS_DIR"), getenv("CONTROL_API_SCIM_ISSUER_NAME")
+	base := getenv("CONTROL_API_SCIM_BASE_URL")
 	switch mode {
 	case "":
 		if dir != "" {
@@ -453,6 +512,9 @@ func loadSCIMConfig(c *config, getenv func(string) string) error {
 		}
 		if issuer != "" {
 			return errors.New("CONTROL_API_SCIM_ISSUER_NAME is set but CONTROL_API_SCIM is not enabled")
+		}
+		if base != "" {
+			return errors.New("CONTROL_API_SCIM_BASE_URL is set but CONTROL_API_SCIM is not enabled")
 		}
 		return nil
 	case "enabled":
@@ -468,19 +530,30 @@ func loadSCIMConfig(c *config, getenv func(string) string) error {
 	if c.valkeyPassword == "" {
 		return errors.New("CONTROL_API_SCIM=enabled requires a non-empty CONTROL_API_VALKEY_PASSWORD_FILE")
 	}
-	if dir == "" || !filepath.IsAbs(dir) {
+	if dir != "" && !filepath.IsAbs(dir) {
 		return errors.New("CONTROL_API_SCIM_TOKENS_DIR must be an absolute directory")
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	if info, err := os.Stat(dir); dir != "" && (err != nil || !info.IsDir()) {
 		return errors.New("CONTROL_API_SCIM_TOKENS_DIR must be an existing directory")
+	}
+	if base != "" && !scimBaseURLValid(base) {
+		return errors.New("CONTROL_API_SCIM_BASE_URL must be an https URL with a host and no query, fragment or trailing slash")
 	}
 	if issuer == "" {
 		issuer = defaultSCIMIssuer
 	} else if !scimIssuerGrammar.MatchString(issuer) {
 		return errors.New("CONTROL_API_SCIM_ISSUER_NAME must match ^[a-z0-9][a-z0-9.-]{0,62}$")
 	}
-	c.scimEnabled, c.scimTokensDir, c.scimIssuerName = true, dir, issuer
+	c.scimEnabled, c.scimTokensDir, c.scimIssuerName, c.scimBaseURL = true, dir, issuer, base
 	return nil
+}
+
+// scimBaseURLValid: an https URL with a host and no user info, query or fragment, not ending in "/" (the chart
+// renders https://<scim.ingress.host>/scim/v2).
+func scimBaseURLValid(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery &&
+		u.Fragment == "" && !strings.HasSuffix(raw, "/")
 }
 
 // dataPlaneSettings are the data plane's control-api settings: each refuses
@@ -514,6 +587,37 @@ func refuseSettings(getenv func(string) string, names []string) error {
 		if getenv(name) != "" {
 			return fmt.Errorf("%s is set, but the data plane is not in this build: unset it", name)
 		}
+	}
+	return nil
+}
+
+const (
+	defaultSessionAbsoluteTTL = 12 * time.Hour
+	minSessionTTL             = time.Minute
+	maxSessionTTL             = 24 * time.Hour
+)
+
+// loadSessionConfig reads CONTROL_API_SESSION_IDLE_TTL and CONTROL_API_SESSION_ABSOLUTE_TTL (console P0-1). Unset or
+// empty keeps the default (30m idle, 12h absolute); a set value is a Go duration, and 1m <= idle <= absolute <= 24h
+// must hold. Every refusal names its variable.
+func loadSessionConfig(c *config, getenv func(string) string) error {
+	c.sessionIdleTTL, c.sessionAbsoluteTTL = defaultIdleTTL, defaultSessionAbsoluteTTL
+	for _, v := range []struct {
+		name string
+		dst  *time.Duration
+	}{{"CONTROL_API_SESSION_IDLE_TTL", &c.sessionIdleTTL}, {"CONTROL_API_SESSION_ABSOLUTE_TTL", &c.sessionAbsoluteTTL}} {
+		raw := getenv(v.name)
+		if raw == "" {
+			continue
+		}
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < minSessionTTL || d > maxSessionTTL {
+			return fmt.Errorf("%s must be a duration in [1m, 24h]", v.name)
+		}
+		*v.dst = d
+	}
+	if c.sessionIdleTTL > c.sessionAbsoluteTTL {
+		return errors.New("CONTROL_API_SESSION_IDLE_TTL must not exceed CONTROL_API_SESSION_ABSOLUTE_TTL")
 	}
 	return nil
 }
@@ -647,91 +751,60 @@ func strictStringMap(raw json.RawMessage) (map[string]string, error) {
 	return out, nil
 }
 
-// loadRoleMap reads and validates the closed group -> role map.
-func loadRoleMap(path string) (roleMap, error) {
+// loadRoleMap reads the CONTROL_API_ROLE_MAP_FILE seed.
+func loadRoleMap(path, bootstrapGroup string) (rolemap.Document, error) {
 	raw, err := readBounded(path)
 	if err != nil {
-		return roleMap{}, errors.New("unreadable")
+		return rolemap.Document{}, errors.New("unreadable")
 	}
-	return parseRoleMap(raw)
+	return parseRoleMap(raw, bootstrapGroup)
 }
 
-func parseRoleMap(raw []byte) (roleMap, error) {
+// checkerRole is the only role that approves a role-mapping change; the bootstrap admin group never grants it.
+const checkerRole = "change-approver"
+
+// mapsRole reports whether some group of doc maps to role.
+func mapsRole(doc rolemap.Document, role string) bool {
+	for _, mapped := range doc.Groups {
+		if mapped == role {
+			return true
+		}
+	}
+	return false
+}
+
+// parseRoleMap reads the CONTROL_API_ROLE_MAP_FILE seed strictly and applies the lockout guard with the install's
+// bootstrap admin group: the boot refuses a seed that maps that group or is invalid. A seed that leaves no admin is
+// accepted (an upgrade must not stop an install that boots today); the boot warns about it.
+func parseRoleMap(raw []byte, bootstrapGroup string) (rolemap.Document, error) {
 	obj, err := strictObject(raw, map[string]bool{"groups": true, "precedence": true})
 	if err != nil {
-		return roleMap{}, err
+		return rolemap.Document{}, err
 	}
 	groupsRaw, ok := obj["groups"]
 	if !ok {
-		return roleMap{}, errors.New("groups required")
+		return rolemap.Document{}, errors.New("groups required")
 	}
 	groups, err := strictStringMap(groupsRaw)
 	if err != nil {
-		return roleMap{}, err
+		return rolemap.Document{}, err
 	}
 	if len(groups) == 0 {
-		return roleMap{}, errors.New("groups must not be empty")
+		return rolemap.Document{}, errors.New("groups must not be empty")
 	}
-	for group, role := range groups {
-		if strings.TrimSpace(group) == "" || len(group) > 256 {
-			return roleMap{}, errors.New("invalid group name")
-		}
-		if !rbacRoles[role] {
-			return roleMap{}, fmt.Errorf("role %q is not a P0 role", role)
-		}
-	}
-	m := roleMap{groups: groups}
+	doc := rolemap.Document{Groups: groups}
 	if p, ok := obj["precedence"]; ok {
 		var list []string
 		dec := json.NewDecoder(bytes.NewReader(p))
 		if err := dec.Decode(&list); err != nil || list == nil {
-			return roleMap{}, errors.New("precedence must be a list of roles")
+			return rolemap.Document{}, errors.New("precedence must be a list of roles")
 		}
-		seen := map[string]bool{}
-		for _, role := range list {
-			if !rbacRoles[role] || seen[role] {
-				return roleMap{}, fmt.Errorf("precedence entry %q is not a distinct P0 role", role)
-			}
-			seen[role] = true
-		}
-		m.precedence = list
+		doc.Precedence = list
 	}
-	return m, nil
-}
-
-// resolve maps a session's groups to exactly one role. Zero roles, or several distinct roles
-// the precedence list does not order, is no role (401): there is never an implicit "highest".
-func (m roleMap) resolve(groups []string) (string, bool) {
-	found := map[string]bool{}
-	for _, g := range groups {
-		if role, ok := m.groups[g]; ok {
-			found[role] = true
-		}
+	if err := doc.Validate(bootstrapGroup); err != nil && !errors.Is(err, rolemap.ErrNoAdmin) {
+		return rolemap.Document{}, err
 	}
-	switch len(found) {
-	case 0:
-		return "", false
-	case 1:
-		for role := range found {
-			return role, true
-		}
-	}
-	// Several roles: the first precedence entry present wins only if precedence names
-	// every role found.
-	ordered := 0
-	winner := ""
-	for _, role := range m.precedence {
-		if found[role] {
-			ordered++
-			if winner == "" {
-				winner = role
-			}
-		}
-	}
-	if ordered != len(found) {
-		return "", false
-	}
-	return winner, true
+	return doc, nil
 }
 
 // serviceAllowlistSchema is the v2 allowlist (CONTROL_API_SERVICE_ALLOWLIST_FILE, spec §3).

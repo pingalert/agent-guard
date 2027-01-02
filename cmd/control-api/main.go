@@ -15,7 +15,13 @@
 //	                                      (docs/operator/valkey-tls.md): ACL user, TLS enabled|disabled,
 //	                                      absolute CA bundle, verified name, pool size 1..256 (default 16); each
 //	                                      needs CONTROL_API_VALKEY_ADDR
-//	CONTROL_API_ROLE_MAP_FILE             IdP group -> RBAC role map (+ precedence)
+//	CONTROL_API_ROLE_MAP_FILE             seed of the tenant role mappings (P0-4): at boot each tenant without a
+//	                                      mapping gets this IdP group -> RBAC role map (+ precedence); never read again
+//	CONTROL_API_BOOTSTRAP_ADMIN_GROUP     IdP group whose members are always admin (P0-8); no mapping may name it
+//	CONTROL_API_INSTALL_TENANT_ID         the install's one tenant (lowercase UUIDv7): created at boot when the
+//	                                      database holds no tenant; every sign-in from the OIDC issuer belongs to
+//	                                      it and a token's tenant_id claim must name it. Unset: the claim decides
+//	CONTROL_API_INSTALL_ORGANIZATION_NAME its organization's name when the boot creates it (default "Default organization")
 //	CONTROL_API_SERVICE_ALLOWLIST_FILE    control-api-service-allowlist.v2: trust domain, route groups,
 //	                                      exact SPIFFE ID -> {role, groups} (a v1 flat map is refused)
 //	CONTROL_API_SERVICE_ADDR              in-cluster X.509-SVID mutual-TLS service listener (chart 0.0.0.0:8444);
@@ -103,9 +109,11 @@ import (
 	"github.com/pingalert/agent-guard/internal/shared/entitlement"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
+	"github.com/pingalert/agent-guard/internal/shared/kill"
 	"github.com/pingalert/agent-guard/internal/shared/storage/object"
 	"github.com/pingalert/agent-guard/internal/shared/svidauth"
 	"github.com/pingalert/agent-guard/internal/shared/telemetry"
+	"github.com/pingalert/agent-guard/internal/shared/types"
 
 	_ "github.com/lib/pq"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
@@ -115,6 +123,10 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if code, ok := runOneShot(ctx, os.Args[1:], os.Getenv, os.Stdout); ok {
+		stop()
+		os.Exit(code)
+	}
 	if processMode(os.Args[1:]) == modeHybridWorker {
 		if err := runHybridWorker(ctx, os.Getenv); err != nil {
 			log.Fatal(err)
@@ -387,6 +399,16 @@ func newBoot(ctx context.Context, getenv func(string) string) (*boot, error) {
 		d.readiness = append(d.readiness, telemetry.Dependency{Name: "postgres", Required: true, Check: db.PingContext})
 	}
 	d.ents = entitlement.NewPostgres(d.db, nil, nil, install)
+	// The install tenant first, so a new one is in the tenant list the role-mapping seed reads.
+	if err := d.ensureInstallTenant(ctx, slog.Default()); err != nil {
+		b.close()
+		return nil, err
+	}
+	// P0-4: tenants without a role mapping get the CONTROL_API_ROLE_MAP_FILE document once; a failure stops the boot.
+	if err := d.seedRoleMappings(ctx, slog.Default()); err != nil {
+		b.close()
+		return nil, err
+	}
 	if cfg.objectEndpoint != "" && cfg.objectBucket != "" && cfg.objectAccess != "" && cfg.objectSecret != "" {
 		store, err := object.NewWithConfig(object.Config{Endpoint: cfg.objectEndpoint, Bucket: cfg.objectBucket, AccessKey: cfg.objectAccess,
 			SecretKey: cfg.objectSecret, PlainHTTPHosts: cfg.completion.objectPlainHTTPHosts})
@@ -407,13 +429,18 @@ func newBoot(ctx context.Context, getenv func(string) string) (*boot, error) {
 		d.sessions = store
 	}
 	if cfg.oidcIssuer != "" && cfg.oidcClientID != "" && cfg.oidcSecretFile != "" {
-		adapter, err := oidc.New(oidc.Config{Issuer: cfg.oidcIssuer, ClientID: cfg.oidcClientID, SecretName: "oidc-client-secret"}, // #nosec G101 -- SecretProvider key name, not a credential
+		adapter, err := oidc.New(oidc.Config{Issuer: cfg.oidcIssuer, ClientID: cfg.oidcClientID, SecretName: "oidc-client-secret", ExtraScopes: cfg.oidcExtraScopes}, // #nosec G101 -- SecretProvider key name, not a credential
 			fileSecrets{"oidc-client-secret": cfg.oidcSecretFile})
 		if err != nil {
 			return nil, errors.New("OIDC configuration invalid")
 		}
 		d.login.OIDC = adapter
 	}
+	// Console P0-5: the setup-open hook of identity health. It must precede the identity readiness line, whose first
+	// call builds the health status and fixes there whether the bootstrap fact is tracked.
+	d.composeSetupOpen()
+	// P0-7: identity health is reported, never required (a broken IdP must still serve the setup-incomplete page).
+	d.readiness = append(d.readiness, d.identityReadiness())
 	if cfg.services != nil && cfg.plaintextBearer {
 		// Development only: the JWT-SVID bearer path of the human listener.
 		bundles := &lazyBundles{}
@@ -535,6 +562,55 @@ func newBoot(ctx context.Context, getenv func(string) string) (*boot, error) {
 	cfg.pingValkeyAtBoot(ctx, slog.Default())
 	b.deps, b.comp = d, comp
 	return b, nil
+}
+
+// seedRoleMappings is P0-4: with CONTROL_API_ROLE_MAP_FILE set, every tenant without a role mapping gets the file's
+// document as revision 1 (source seed, audited in the same transaction); a tenant with a row is never touched. The
+// request path never reads the file. A tenant id that is not a UUIDv7 is skipped and counted; any other failure stops
+// the boot (fail closed: the pod restarts, and the rerun seeds only the tenants still without a row). A seed that
+// leaves no admin while no bootstrap group is set, or maps no group to change-approver, is still written and warned
+// about once.
+func (d *deps) seedRoleMappings(ctx context.Context, logger *slog.Logger) error {
+	if d.cfg.roleMapSeed == nil {
+		return nil
+	}
+	if d.db == nil && d.tenantIDs == nil {
+		logger.Warn("role_mapping.seed_skipped", "variable", "CONTROL_API_ROLE_MAP_FILE", "reason", "no database")
+		return nil
+	}
+	list := d.tenantIDs
+	if list == nil {
+		list = kill.PostgresRecords{DB: d.db}.TenantIDs
+	}
+	tenants, err := list(ctx)
+	if err != nil {
+		return errors.New("CONTROL_API_ROLE_MAP_FILE: seeding failed: tenants unavailable")
+	}
+	if d.cfg.roleMapSeedNoAdmin {
+		logger.Warn("role_mapping.seed_no_admin", "variable", "CONTROL_API_ROLE_MAP_FILE")
+	}
+	if d.cfg.roleMapSeedNoChecker {
+		logger.Warn("role_mapping.seed_no_checker", "variable", "CONTROL_API_ROLE_MAP_FILE")
+	}
+	seeded, skipped := 0, 0
+	for _, tenant := range tenants {
+		if !types.Valid(types.TenantID(tenant)) {
+			skipped++ // it resolves only the bootstrap admin group
+			continue
+		}
+		ok, err := d.roleMappings().SeedIfEmpty(ctx, tenant, *d.cfg.roleMapSeed)
+		if err != nil {
+			return fmt.Errorf("CONTROL_API_ROLE_MAP_FILE: seeding failed: %w", err)
+		}
+		if ok {
+			seeded++
+		}
+	}
+	if skipped > 0 {
+		logger.Warn("role_mapping.seed_skipped", "variable", "CONTROL_API_ROLE_MAP_FILE", "reason", "tenant id not UUIDv7", "tenants", skipped)
+	}
+	logger.Info(fmt.Sprintf("CONTROL_API_ROLE_MAP_FILE seeded %d tenants; the file is no longer read", seeded))
+	return nil
 }
 
 // run boots and serves every configured listener until ctx ends or one fails.

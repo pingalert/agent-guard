@@ -84,7 +84,7 @@ func TestSCIMDeleteRevokesSessionAndAudits(t *testing.T) {
 		Secrets: secrets.NewLocalStub(map[string][]byte{scim.BearerSecretName(tokenA): []byte(tenantA)}),
 		Store:   store, Sessions: revoker, Audit: audit,
 	})
-	h := &harness{handler: handler, store: store, audit: audit, revoker: &fakeRevoker{live: map[string]int{}}, logs: &spyLog{}, metrics: &spyMetrics{}}
+	h := &harness{handler: handler, store: store, audit: audit, revoker: &fakeRevoker{}, logs: &spyLog{}, metrics: &spyMetrics{}}
 	id := createUser(t, h, tokenA, user.ExternalID, true)
 	now := time.Now().UTC()
 	for _, sessionID := range []string{"sess-recorded-1", "sess-recorded-2"} {

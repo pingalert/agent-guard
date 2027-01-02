@@ -151,7 +151,11 @@ paths:
         '403': *shdForbidden
         '404': *shdNotFound
         '412':
-          description: FAILED_PRECONDITION - connector authentication required (no credential, rejected credential or unverifiable certificate), inventory feed rejected (quarantined), or connector is observe-only
+          description: >-
+            FAILED_PRECONDITION; details holds exactly one of connector_authentication_required (no credential, a
+            rejected credential or an unverifiable certificate), connector_feed_invalid (the feed answered with an
+            unexpected status, content type or size, or its body was refused; only a refused body is
+            quarantined) or connector_observe_only
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}
@@ -244,7 +248,7 @@ paths:
       description: >-
         Kind http_inventory (the SaaS inventory adapter, whose every dial passes the egress guard):
         the endpoint must pass the operator's egress allow-list (CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: https, a
-        public host:port on the list, no user, query, fragment or credential-shaped text) and carry no capability token
+        public host:port on the list, no user, query, fragment, % or credential-shaped text) and carry no capability token
         in its path (a run of 16 or more letters and digits mixing both, as event subscription endpoints), since every
         agent.manage reader sees it. A vendor registry kind (aws_agent_registry, google_agent_registry) is available
         only when the installation provides it (otherwise 400); its endpoint is derived from its other settings and
@@ -346,7 +350,15 @@ paths:
                     format: date-time
                     description: Set once when the connector is deleted; a deleted connector is disabled and never resolves
         '400': &shdCfgInvalid
-          description: INVALID_ARGUMENT - a query string, a body that is not one object of the documented fields, a kind other than http_inventory or a vendor registry kind the installation provides, settings that are not exactly the kind's, an endpoint the allow-list does not admit or with a capability token in its path, a bad name or auth_ref, or a missing or unsafe Idempotency-Key
+          description: >-
+            INVALID_ARGUMENT - a query string, a body that is not one object of the documented fields, a kind other
+            than http_inventory or a vendor registry kind the installation provides, settings that are not exactly
+            the kind's, an endpoint the allow-list does not admit, with a % or with a capability token in its path, a
+            bad name or auth_ref, or a missing or unsafe Idempotency-Key. On a create or an update, details names each
+            refused field as field:{path} (field:kind, field:name, field:auth_ref, field:config or, inside it,
+            field:config.endpoint, field:config.region, field:config.project and field:config.location), after
+            endpoint_not_allowed when the allow-list is what refuses the endpoint; it is empty when no one field is
+            at fault. It never holds a value of the request
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}

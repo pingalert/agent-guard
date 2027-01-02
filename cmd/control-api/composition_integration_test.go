@@ -32,6 +32,7 @@ import (
 	"github.com/pingalert/agent-guard/internal/shared/identity"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
 	"github.com/pingalert/agent-guard/internal/shared/migrate"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 	"github.com/pingalert/agent-guard/internal/shared/statuspage"
 	"github.com/pingalert/agent-guard/internal/shared/storage/object"
 	"github.com/pingalert/agent-guard/internal/shared/telemetry"
@@ -247,9 +248,9 @@ func newCompFx(t *testing.T, withTemporal bool, configure ...func(*deps)) *compF
 		t.Fatal(err)
 	}
 	objects := &itObjects{m: map[string][]byte{}}
-	d := &deps{cfg: config{environment: "ci", maxInflight: 64, statusPage: true,
-		roleMap: roleMap{groups: map[string]string{"admins": "admin", "readers": "reviewer"}}},
-		db: app, objects: objects, ents: entitlement.NewPostgres(app, nil, nil, install), install: install, resolved: resolved,
+	d := &deps{cfg: config{environment: "ci", maxInflight: 64, statusPage: true},
+		roles: fixedRoles{doc: rolemap.Document{Groups: map[string]string{"admins": "admin", "readers": "reviewer"}}},
+		db:    app, objects: objects, ents: entitlement.NewPostgres(app, nil, nil, install), install: install, resolved: resolved,
 		sessions: sessions, policies: policies, risk: policies.riskMap, tele: tele}
 	fx := &compFx{admin: admin, app: app, d: d, objects: objects}
 	if withTemporal {

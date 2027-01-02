@@ -26,8 +26,8 @@ var Routes = []string{
 // every path, known or not, is an indistinguishable 404. No handler waits on a human.
 //
 //	POST /v1/change-requests                 maker proposes (starts the wait)
-//	GET  /v1/change-requests[?state=&kind=]  auditor-visible list
-//	GET  /v1/change-requests/{id}            get (cross-tenant is the same 404 as missing)
+//	GET  /v1/change-requests[?state=&kind=]  auditor-visible list, with names
+//	GET  /v1/change-requests/{id}            get with review and names (cross-tenant is the same 404 as missing)
 //	POST /v1/change-requests/{id}/approve    independent checker approves; evidence written
 //	POST /v1/change-requests/{id}/reject     independent checker rejects; evidence written
 func NewHandler(svc *Service) http.Handler {
@@ -49,11 +49,11 @@ func NewHandler(svc *Service) http.Handler {
 				return
 			}
 		}
-		items, err := svc.List(r.Context(), query.Get("state"), Kind(query.Get("kind")))
-		respond(w, r, http.StatusOK, map[string]any{"items": items}, err)
+		page, err := svc.List(r.Context(), query.Get("state"), Kind(query.Get("kind")))
+		respond(w, r, http.StatusOK, page, err)
 	})
 	mux.HandleFunc("GET /v1/change-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		view, err := svc.Get(r.Context(), pathID(r))
+		view, err := svc.Detail(r.Context(), pathID(r))
 		respond(w, r, http.StatusOK, view, err)
 	})
 	mux.HandleFunc("POST /v1/change-requests/{id}/approve", func(w http.ResponseWriter, r *http.Request) {

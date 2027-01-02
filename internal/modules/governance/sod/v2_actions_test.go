@@ -70,7 +70,7 @@ func TestSoDV2MakerActions(t *testing.T) {
 	}
 	for kind, want := range map[Kind]string{KindPolicyChange: rbac.PolicyPropose, KindEntitlementProd: rbac.EntitlementManage,
 		KindKillRecovery: rbac.KillRecoverMake, KindToolClassification: rbac.ToolClassify, KindTrustedIssuer: rbac.EntitlementManage,
-		KindToolAttributes: rbac.ToolClassify, KindSoDMatrix: rbac.EntitlementManage} {
+		KindToolAttributes: rbac.ToolClassify, KindSoDMatrix: rbac.EntitlementManage, KindRoleMapping: rbac.EntitlementManage} {
 		if makerActions[kind] != want {
 			t.Errorf("makerActions[%s] = %q, want %q", kind, makerActions[kind], want)
 		}

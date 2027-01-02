@@ -31,6 +31,7 @@ import (
 	"github.com/pingalert/agent-guard/internal/exec/runtime"
 	"github.com/pingalert/agent-guard/internal/modules/governance/marketplace"
 	"github.com/pingalert/agent-guard/internal/shared/entitlement"
+	"github.com/pingalert/agent-guard/internal/shared/identity"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -222,6 +223,7 @@ type completionMetrics struct {
 	runtimeReclaims *prometheus.CounterVec
 	runtimeTaint    *prometheus.CounterVec
 	identityAudit   *prometheus.CounterVec
+	loginRecords    *prometheus.CounterVec
 	packsDefault    prometheus.Gauge
 }
 
@@ -250,6 +252,8 @@ func (d *deps) registerCompletionMetrics() error {
 			Help: "Supervised agent runs marked taint_lost here, failed marks, runs revived after a resume and failed revives, by result."}, []string{"result"}),
 		identityAudit: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_identity_audit_total",
 			Help: "Login, logout and session-expiry audit appends, by result."}, []string{"result"}),
+		loginRecords: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_login_records_total",
+			Help: "Sign-ins whose principal was recorded (ok), was recorded under another id than the session store held (differs), or that were refused without a record (failed)."}, []string{"result"}),
 		packsDefault: prometheus.NewGauge(prometheus.GaugeOpts{Name: "control_api_packs_default_enabled",
 			Help: "1 when CONTROL_API_PACKS_DEFAULT=enabled reads a missing tenant entitlements row as the install state."}),
 	}
@@ -292,6 +296,10 @@ func (d *deps) registerCompletionMetrics() error {
 		return err
 	}
 	m.identityAudit = c.(*prometheus.CounterVec)
+	if c, err = register(m.loginRecords); err != nil {
+		return err
+	}
+	m.loginRecords = c.(*prometheus.CounterVec)
 	if c, err = register(m.packsDefault); err != nil {
 		return err
 	}
@@ -326,6 +334,9 @@ func (d *deps) registerCompletionMetrics() error {
 	}
 	for _, r := range []string{"ok", "failed"} {
 		m.identityAudit.WithLabelValues(r)
+	}
+	for _, r := range identity.LoginRecordResults {
+		m.loginRecords.WithLabelValues(r)
 	}
 	d.completionMetrics = m
 	return nil

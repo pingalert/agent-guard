@@ -8,7 +8,6 @@ unspecified control-api GET /auth/callback # session route served without a pack
 unspecified control-api POST /auth/callback # session route served without a pack or a spec entry
 unspecified control-api GET /auth/login # session route served without a pack or a spec entry
 unspecified control-api POST /auth/logout # session route served without a pack or a spec entry
-unspecified control-api GET /auth/session # session route served without a pack or a spec entry
 unspecified control-api GET /healthz # operational probe route
 unspecified control-api GET /metrics # operational probe route
 unspecified control-api GET /readyz # operational probe route

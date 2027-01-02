@@ -5,45 +5,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pingalert/agent-guard/internal/exec/modelgw"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 )
 
-// TestRoleMap: closed group->role map; every value is a P0 role; zero roles or several
-// distinct roles without an ordering precedence resolve to no role (401); an invalid map is
-// refused at parse (boot).
+// testBootstrapGroup is the bootstrap admin group of the config tests (a placeholder group name).
+const testBootstrapGroup = "platform-bootstrap"
+
+// TestRoleMap: the CONTROL_API_ROLE_MAP_FILE seed is a closed group->role map; every value is a role; an invalid
+// map is refused at parse (boot). Resolution is rolemap's (TestResolvePrecedence).
 func TestRoleMap(t *testing.T) {
-	m, err := parseRoleMap([]byte(`{"groups":{"ops":"operator","admins":"admin","rev":"reviewer"},"precedence":["admin","operator"]}`))
+	m, err := parseRoleMap([]byte(`{"groups":{"ops":"operator","admins":"admin","rev":"reviewer"},"precedence":["admin","operator"]}`), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		groups []string
-		want   string
-		ok     bool
-	}{
-		{[]string{"ops"}, "operator", true},
-		{[]string{"ops", "unknown"}, "operator", true},
-		{[]string{"ops", "admins"}, "admin", true}, // ordered by precedence
-		{[]string{"ops", "rev"}, "", false},        // reviewer not in precedence: refused
-		{[]string{"unknown"}, "", false},           // no mapped role
-		{nil, "", false},                           // no groups
-		{[]string{"admins", "admins", "ops"}, "admin", true},
-	} {
-		got, ok := m.resolve(tc.groups)
-		if got != tc.want || ok != tc.ok {
-			t.Fatalf("resolve(%v) = %q,%v want %q,%v", tc.groups, got, ok, tc.want, tc.ok)
-		}
+	if want := (rolemap.Document{Groups: map[string]string{"ops": "operator", "admins": "admin", "rev": "reviewer"},
+		Precedence: []string{"admin", "operator"}}); !reflect.DeepEqual(m, want) {
+		t.Fatalf("parsed %+v, want %+v", m, want)
 	}
-	noPrecedence, err := parseRoleMap([]byte(`{"groups":{"a":"operator","b":"auditor"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := noPrecedence.resolve([]string{"a", "b"}); ok {
-		t.Fatal("conflicting roles without precedence must be refused (no implicit highest role)")
+	if _, err := parseRoleMap([]byte(`{"groups":{"a":"operator","b":"auditor"}}`), testBootstrapGroup); err != nil {
+		t.Fatalf("a seed without admin is valid beside a bootstrap admin group: %v", err)
 	}
 	for _, bad := range []string{
 		``, `[]`, `{}`, `{"groups":{}}`,
@@ -55,7 +41,7 @@ func TestRoleMap(t *testing.T) {
 		`{"groups":{"a":"operator"},"precedence":["root"]}`,
 		`{"groups":{"a":"operator"}} {}`, // trailing data
 	} {
-		if _, err := parseRoleMap([]byte(bad)); err == nil {
+		if _, err := parseRoleMap([]byte(bad), testBootstrapGroup); err == nil {
 			t.Fatalf("role map %q accepted", bad)
 		}
 	}
@@ -77,6 +63,12 @@ func TestBootConfigRefused(t *testing.T) {
 	cases := map[string]map[string]string{
 		"role map":        {"CONTROL_API_ROLE_MAP_FILE": writeFile(t, dir, "roles.json", `{"groups":{"a":"root"}}`)},
 		"role map absent": {"CONTROL_API_ROLE_MAP_FILE": filepath.Join(dir, "missing.json")},
+		// P0-8: the seed never maps the install's bootstrap group (a seed without admin is accepted with a warning:
+		// TestLoadConfigSeedWithoutAdmin).
+		"role map maps the bootstrap group": {"CONTROL_API_ROLE_MAP_FILE": writeFile(t, dir, "boot.json", `{"groups":{"platform-bootstrap":"admin"}}`),
+			"CONTROL_API_BOOTSTRAP_ADMIN_GROUP": testBootstrapGroup},
+		"bootstrap group padded":   {"CONTROL_API_BOOTSTRAP_ADMIN_GROUP": " platform-bootstrap"},
+		"bootstrap group too long": {"CONTROL_API_BOOTSTRAP_ADMIN_GROUP": strings.Repeat("g", 257)},
 		"allowlist": {"CONTROL_API_SERVICE_ALLOWLIST_FILE": writeFile(t, dir, "allow.json", `{"spiffe://td/ns/x/sa/worker-temporal/":"review-workflow-reader"}`),
 			"CONTROL_API_SPIFFE_SOCKET": "/tmp/s", "CONTROL_API_SPIFFE_JWT_ISSUER": "https://issuer"},
 		"allowlist unknown role": {"CONTROL_API_SERVICE_ALLOWLIST_FILE": writeFile(t, dir, "allow2.json", `{"spiffe://td/ns/x/sa/worker-temporal":"admin"}`),
@@ -97,6 +89,13 @@ func TestBootConfigRefused(t *testing.T) {
 			if err == nil {
 				b.close()
 				t.Fatalf("%s accepted", name)
+			}
+			for variable := range env {
+				if strings.HasPrefix(name, "role map") || strings.HasPrefix(name, "bootstrap group") {
+					if !strings.Contains(err.Error(), "CONTROL_API_") || (len(env) == 1 && !strings.Contains(err.Error(), variable)) {
+						t.Fatalf("%s refused without naming %s: %v", name, variable, err)
+					}
+				}
 			}
 		})
 	}
@@ -209,18 +208,52 @@ func TestServiceAllowlistV2Validation(t *testing.T) {
 	}
 }
 
+// TestLoadConfigSeedWithoutAdmin: a seed that maps no group to admin, or none to change-approver, boots. Without a
+// bootstrap group a seed with no admin is marked for the role_mapping.seed_no_admin warning, with one (or with an
+// admin mapping) it is not; a seed with no change-approver is marked for role_mapping.seed_no_checker whatever the
+// bootstrap group (it never grants change-approver).
+func TestLoadConfigSeedWithoutAdmin(t *testing.T) {
+	dir := t.TempDir()
+	noAdmin := writeFile(t, dir, "no-admin.json", `{"groups":{"ops":"operator"}}`)
+	withAdmin := writeFile(t, dir, "admin.json", `{"groups":{"ops":"operator","admins":"admin"}}`)
+	both := writeFile(t, dir, "both.json", `{"groups":{"admins":"admin","approvers":"change-approver"}}`)
+	for _, tc := range []struct {
+		file, group      string
+		noAdmin, noCheck bool
+	}{
+		{noAdmin, "", true, true}, {noAdmin, testBootstrapGroup, false, true}, {withAdmin, "", false, true},
+		{both, "", false, false}, {both, testBootstrapGroup, false, false},
+	} {
+		c, err := loadConfig(envMap(map[string]string{"CONTROL_API_ROLE_MAP_FILE": tc.file, "CONTROL_API_BOOTSTRAP_ADMIN_GROUP": tc.group}))
+		if err != nil || c.roleMapSeed == nil || c.roleMapSeedNoAdmin != tc.noAdmin || c.roleMapSeedNoChecker != tc.noCheck {
+			t.Fatalf("%s with group %q: seed %v no-admin %v no-checker %v (%v), want %v %v", filepath.Base(tc.file), tc.group,
+				c.roleMapSeed != nil, c.roleMapSeedNoAdmin, c.roleMapSeedNoChecker, err, tc.noAdmin, tc.noCheck)
+		}
+	}
+}
+
+// TestLoadConfigBootstrapAdminGroup (P0-8): CONTROL_API_BOOTSTRAP_ADMIN_GROUP is read as given; unset is "".
+func TestLoadConfigBootstrapAdminGroup(t *testing.T) {
+	for _, group := range []string{"", testBootstrapGroup, "Platform Admins (prod)"} {
+		c, err := loadConfig(envMap(map[string]string{"CONTROL_API_BOOTSTRAP_ADMIN_GROUP": group}))
+		if err != nil || c.bootstrapAdminGroup != group {
+			t.Fatalf("bootstrap group %q: %q %v", group, c.bootstrapAdminGroup, err)
+		}
+	}
+}
+
 // TestRoleMapAdmitsSecurityLead: an IdP group maps to security-lead
 // through the closed role map; near-miss spellings stay refused at boot.
 func TestRoleMapAdmitsSecurityLead(t *testing.T) {
-	m, err := parseRoleMap([]byte(`{"groups":{"sec-leads":"security-lead"}}`))
+	m, err := parseRoleMap([]byte(`{"groups":{"sec-leads":"security-lead"}}`), testBootstrapGroup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if role, ok := m.resolve([]string{"sec-leads"}); !ok || role != "security-lead" {
+	if role, ok := m.Resolve([]string{"sec-leads"}, testBootstrapGroup); !ok || role != "security-lead" {
 		t.Fatalf("resolve = %q %v", role, ok)
 	}
 	for _, bad := range []string{"security_lead", "Security-Lead", "securitylead", "security-lead "} {
-		if _, err := parseRoleMap([]byte(`{"groups":{"g":"` + bad + `"}}`)); err == nil {
+		if _, err := parseRoleMap([]byte(`{"groups":{"g":"`+bad+`"}}`), testBootstrapGroup); err == nil {
 			t.Errorf("role %q accepted", bad)
 		}
 	}
@@ -230,15 +263,15 @@ func TestRoleMapAdmitsSecurityLead(t *testing.T) {
 // the checker of every maker-checker kind, through the closed role map; near-miss spellings
 // stay refused at boot.
 func TestRoleMapAdmitsChangeApprover(t *testing.T) {
-	m, err := parseRoleMap([]byte(`{"groups":{"change-approvers":"change-approver"}}`))
+	m, err := parseRoleMap([]byte(`{"groups":{"change-approvers":"change-approver"}}`), testBootstrapGroup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if role, ok := m.resolve([]string{"change-approvers"}); !ok || role != "change-approver" {
+	if role, ok := m.Resolve([]string{"change-approvers"}, testBootstrapGroup); !ok || role != "change-approver" {
 		t.Fatalf("resolve = %q %v", role, ok)
 	}
 	for _, bad := range []string{"change_approver", "Change-Approver", "changeapprover", "change-approver "} {
-		if _, err := parseRoleMap([]byte(`{"groups":{"g":"` + bad + `"}}`)); err == nil {
+		if _, err := parseRoleMap([]byte(`{"groups":{"g":"`+bad+`"}}`), testBootstrapGroup); err == nil {
 			t.Errorf("role %q accepted", bad)
 		}
 	}

@@ -3,7 +3,7 @@
 Trivy, and gitleaks.
 
 Toolchain pin policy (deploy/toolchain.toml): Trivy `0.74.0`, pnpm
-`12.4.2`, and (user-approved 2026-10-01) gosec `2.29.0`, govulncheck
+`12.29.0`, and (user-approved 2026-10-01) gosec `2.29.0`, govulncheck
 `1.8.0` and gitleaks `8.30.1`. This script never invents a pin and never
 falls back to "latest":
 
@@ -68,7 +68,7 @@ PINNED_TOOLS: dict[str, dict[str, object]] = {
         "version_pattern": re.compile(r"Version:\s*([0-9][0-9.]*)"),
     },
     "pnpm": {
-        "pin": "12.4.2",
+        "pin": "12.29.0",
         "version_cmd": ["pnpm", "--version"],
         "version_pattern": re.compile(r"([0-9][0-9.]*)"),
     },
@@ -186,19 +186,28 @@ def run_trivy_scan(target: str = ".") -> dict[str, object]:
     }
 
 
+# The pnpm audits, run from the repository root: the root lockfile, then the console's own lockfile.
+PNPM_AUDITS: tuple[tuple[str, ...], ...] = (
+    ("pnpm", "audit", "--audit-level", "critical"),
+    ("pnpm", "audit", "--audit-level", "critical", "--dir", "console"),
+)
+
+
 def run_pnpm_audit() -> dict[str, object]:
-    """Run pnpm audit at critical severity. Caller must have already
-    confirmed check_tool("pnpm")["status"] == "ready"."""
-    cmd = ["pnpm", "audit", "--audit-level", "critical"]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    """Run pnpm audit at critical severity on every lockfile in PNPM_AUDITS; any
+    non-zero exit fails. Caller must have already confirmed
+    check_tool("pnpm")["status"] == "ready"."""
+    results = [subprocess.run(list(cmd), capture_output=True, text=True, timeout=300) for cmd in PNPM_AUDITS]
+    failed = [" ".join(cmd) for cmd, result in zip(PNPM_AUDITS, results) if result.returncode != 0]
+    exit_status = next((result.returncode for result in results if result.returncode != 0), 0)
     return {
         "tool": "pnpm-audit",
-        "command": " ".join(cmd),
-        "exit_status": result.returncode,
-        "status": "fail" if result.returncode != 0 else "pass",
-        "result": f"critical finding(s) or scanner error (exit {result.returncode})" if result.returncode != 0 else "no findings",
-        "stdout_tail": result.stdout[-4000:],
-        "stderr_tail": result.stderr[-4000:],
+        "command": "; ".join(" ".join(cmd) for cmd in PNPM_AUDITS),
+        "exit_status": exit_status,
+        "status": "fail" if failed else "pass",
+        "result": f"critical finding(s) or scanner error ({', '.join(failed)})" if failed else "no findings",
+        "stdout_tail": "".join(result.stdout for result in results)[-4000:],
+        "stderr_tail": "".join(result.stderr for result in results)[-4000:],
     }
 
 

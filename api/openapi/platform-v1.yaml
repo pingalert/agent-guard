@@ -10,8 +10,15 @@ paths:
         - sessionCookie: []
       summary: Tenant-scoped auditor audit event page (route requires verified authn and RBAC before mounting)
       parameters:
-        - {name: cursor, in: query, schema: {type: string, format: uuid}}
+        - {name: cursor, in: query, description: 'The id of the last event of the previous page; the next page holds the matching events before it in the chain', schema: {type: string, format: uuid}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+        - {name: from, in: query, description: 'Start of the time window (inclusive, RFC 3339). With to absent, to is 24 hours later. With both absent, no time bound. At most 31 days before to.', schema: {type: string, format: date-time}}
+        - {name: to, in: query, description: 'End of the time window (inclusive, RFC 3339), never later than now. With from absent, from is 24 hours earlier.', schema: {type: string, format: date-time}}
+        - {name: action, in: query, description: 'Exact action, or every action starting with it when it ends with a dot', schema: {type: string, pattern: '^[a-z][a-z0-9_.:-]{0,127}$'}}
+        - {name: outcome, in: query, schema: {type: string, pattern: '^[a-z][a-z0-9_]{0,63}$'}}
+        - {name: resource, in: query, schema: {type: string, pattern: '^[a-z][a-z0-9_.:/-]{0,127}$'}}
+        - {name: actor_principal_id, in: query, description: 'A person of the caller''s tenant; matches every pseudonymous actor form their rows carry, only among the caller''s tenant''s rows. Never echoed or recorded by the API.', schema: {type: string, format: uuid}}
+        - {name: request_id, in: query, description: 'Exact request id: 1 to 256 printable characters; a credential-shaped value is refused', schema: {type: string, minLength: 1, maxLength: 256}}
       responses:
         '200':
           description: Redacted event metadata; raw payload is never returned
@@ -25,8 +32,9 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, occurred_at, actor, action, resource, outcome, request_id, trace_id, policy_bundle, previous_hash, event_hash]
+                      required: [sequence, id, occurred_at, actor, action, resource, outcome, request_id, trace_id, policy_bundle, previous_hash, event_hash]
                       properties:
+                        sequence: {type: integer, format: int64, minimum: 1, description: 'The event''s position in the audit chain; the page is in descending sequence'}
                         id: {type: string, format: uuid}
                         occurred_at: {type: string, format: date-time}
                         actor: {type: string}
@@ -39,6 +47,7 @@ paths:
                         previous_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
                         event_hash: {type: string, pattern: '^[0-9a-f]{64}$'}
                   next_cursor: {type: string, format: uuid}
+        '400': {description: 'A malformed limit; a query string that does not parse (details field:query); or a repeated or malformed filter (details field:<name>; a reversed, empty or over-31-day window names from)', content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
         '401': {description: Missing verified identity, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
         '403': {description: Verified non-auditor, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
         '404': {description: Cursor absent in this tenant, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}}
@@ -3967,7 +3976,7 @@ paths:
       operationId: getEventSubscriptionsByIdDeliveries
       security:
         - sessionCookie: []
-      summary: Read a subscription's delivery log, lowest delivery id first, 100 at a time (entitlement.manage or audit.read)
+      summary: Read a subscription's delivery log by delivery id, oldest or newest first, 100 at a time (entitlement.manage or audit.read)
       description: >-
         One row per delivery of an event to the subscription's endpoint, for an active or deleted subscription
         of the caller's tenant. A delivery is pending (next_attempt_at set), delivered, or dead (the dead
@@ -3975,7 +3984,11 @@ paths:
         receiver_unavailable, receiver_rejected, redirect_refused, address_refused, endpoint_refused,
         secret_unavailable, subscription_deleted, outbox_row_missing or invalid_event; last_status is the
         receiver's last HTTP status (0 when none). No row holds the endpoint, the secret or the receiver's
-        answer. after is the id of the last delivery already read; the only query parameter allowed.
+        answer. after is the id of the last delivery already read: the page holds the ones that follow it in
+        order, so with desc it continues to lower ids. state narrows the log to one state: a delivery that
+        settles while you page may be missed, so read again from the start; and a read by state that takes
+        longer than ten seconds is 503, so read without state. No other query parameter is allowed, and each
+        at most once (400).
       parameters:
         - *cxEventSubID
         - name: after
@@ -3984,9 +3997,23 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: order
+          in: query
+          required: false
+          description: By delivery id. asc is lowest (oldest) first, desc is highest (newest) first
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, delivered, dead]
       responses:
         '200':
-          description: Up to 100 deliveries after the cursor
+          description: Up to 100 deliveries after the cursor, in the order asked for
           content:
             application/json:
               schema:
@@ -4211,6 +4238,228 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': *cxEventSubUnavailable
   # <<< cx-fragment api/openapi/fragments/cx-event-subscriptions.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-identity-reads.yaml
+  /auth/session:
+    get:
+      operationId: getAuthSession
+      security:
+        - sessionCookie: []
+      summary: The signed-in person's own session - identity, role, capabilities, expiries and claims
+      description: >-
+        The session the cookie names, checked as every signed-in request is (both expiries, the SCIM login gate);
+        the read slides the idle expiry unless it carries X-AG-Passive 1. role is the role the session's requests
+        are authorized as (resolved from the session's groups claim by the tenant's role mapping, "" when none
+        resolves) and capabilities what that role may do, sorted; the console only gates on them, the API still
+        authorizes every request. user_name and groups are this session's own claims as the identity provider sent
+        them at sign-in (groups sorted, [] when the claim was absent), never another person's. tenant_name is
+        omitted when the tenant's organisation has no name. Cache-Control is no-store.
+      parameters:
+        - name: X-AG-Passive
+          in: header
+          required: false
+          description: 1 marks a background read, which neither extends the idle timeout nor updates last_seen_at
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200':
+          description: The caller's session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_id, principal_id, role, display_name, capabilities, bootstrap_admin, idle_expires_at, absolute_expires_at, groups]
+                properties:
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  tenant_name:
+                    type: string
+                    description: The tenant's organisation name; omitted when it has none
+                  principal_id:
+                    type: string
+                    description: The login principal the sign-in minted
+                  role:
+                    type: string
+                    description: The resolved role, "" when the role mapping resolves none
+                  display_name:
+                    type: string
+                    description: The identity provider's display name, "" when it sent none
+                  user_name:
+                    type: string
+                    description: The identity provider's sign-in name (lower-cased preferred_username, else email); omitted when it sent none
+                  groups:
+                    type: array
+                    description: This session's groups claim, sorted; [] when the claim was absent
+                    items:
+                      type: string
+                  capabilities:
+                    type: array
+                    description: What role may do, sorted; [] when no role resolves
+                    items:
+                      type: string
+                  bootstrap_admin:
+                    type: boolean
+                    description: True when groups hold the install's bootstrap admin group
+                  idle_expires_at:
+                    type: string
+                    format: date-time
+                    description: When the session ends if idle (UTC, whole seconds)
+                  absolute_expires_at:
+                    type: string
+                    format: date-time
+                    description: When the session ends at the latest (UTC, whole seconds)
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. No session, or an expired, unknown or deprovisioned one; a refusal by the SCIM login gate also clears both session cookies
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate or the role mapping cannot answer; the session is kept
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/identity/provider:
+    get:
+      operationId: getIdentityProvider
+      security:
+        - sessionCookie: []
+      summary: The install's identity provider, its last sign-in and SCIM request, and its setup checks (entitlement.manage)
+      description: >-
+        What the install is configured with and how it is doing, for the console's Identity provider screen.
+        protocol is oidc when an OpenID Connect issuer, client ID and client secret are configured, else null (no
+        sign-in is possible). issuer, client_id and bootstrap_admin_group are the install values, null when unset
+        (issuer is also null when the configured value carries user info, which is never returned);
+        scim_base_url is the base URL an identity provider's SCIM client uses, null while SCIM is off.
+        last_login_at and last_scim_at are the last completed sign-in and the last successful SCIM request, null
+        when none is recorded. checks are the statuses of GET /auth/setup-status, in its order. The facts are
+        install-wide (one organisation per install). It never returns the client secret, the name of the Secret or
+        file that holds it, or any text from the identity provider. Identity and capability are checked before
+        anything is read. Nothing is written. Cache-Control is no-store.
+      responses:
+        '200':
+          description: The identity provider view
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [protocol, issuer, client_id, bootstrap_admin_group, scim_enabled, scim_base_url, last_login_at, last_scim_at, checks]
+                properties:
+                  protocol:
+                    type: [string, 'null']
+                    enum: [oidc, saml, null]
+                  issuer:
+                    type: [string, 'null']
+                  client_id:
+                    type: [string, 'null']
+                  bootstrap_admin_group:
+                    type: [string, 'null']
+                  scim_enabled:
+                    type: boolean
+                  scim_base_url:
+                    type: [string, 'null']
+                  last_login_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: UTC, whole seconds
+                  last_scim_at:
+                    type: [string, 'null']
+                    format: date-time
+                    description: UTC, whole seconds
+                  checks:
+                    type: array
+                    description: issuer_discovery, groups_claim, bootstrap_group and scim_sync, as GET /auth/setup-status orders them
+                    items:
+                      type: object
+                      required: [check, status]
+                      properties:
+                        check:
+                          type: string
+                          enum: [issuer_discovery, groups_claim, bootstrap_group, scim_sync]
+                        status:
+                          type: string
+                          enum: [ok, failing, unknown]
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller lacks entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store cannot answer or the setup status cannot be computed
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/identity/people/{id}:
+    get:
+      operationId: getIdentityPeopleById
+      security:
+        - sessionCookie: []
+      summary: One person, their groups and mapped role (entitlement.manage)
+      description: >-
+        id is an active SCIM user of the caller's tenant, as GET /v1/principals lists it. groups are the tenant's
+        active SCIM groups whose members hold the person, ordered by display name, each with its id and display
+        name only. mapped_role is the tenant's role mapping, as the session path sees it (the role-mapping cache, at
+        most 5 s behind a change made on another replica), applied to those groups' display names: admin with basis
+        bootstrap_group when one of them is the install's bootstrap admin group, else the mapped role with basis
+        mapping, else null with basis none. The platform stores no person's role: a session's role comes
+        from the groups claim of its sign-in, which can differ when the identity provider sends group IDs in the
+        claim and names over SCIM. A group id, an inactive user, another tenant's id or a malformed id is 404. The
+        tenant comes only from the verified identity and every read is bound to it (forced row-level security and
+        an explicit tenant predicate). Identity and capability are checked before the id is read. Nothing is
+        written. Cache-Control is no-store.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: Lower case; any other form is 404
+      responses:
+        '200':
+          description: The person
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [principal_id, display_name, user_name, groups, mapped_role, mapped_role_basis]
+                properties:
+                  principal_id:
+                    type: string
+                    format: uuid
+                  display_name:
+                    type: string
+                    description: May be empty when the identity provider supplied none
+                  user_name:
+                    type: string
+                    description: The SCIM userName (the sign-in key)
+                  groups:
+                    type: array
+                    maxItems: 1000
+                    items:
+                      type: object
+                      required: [principal_id, display_name]
+                      properties:
+                        principal_id:
+                          type: string
+                          format: uuid
+                        display_name:
+                          type: string
+                  mapped_role:
+                    type: [string, 'null']
+                    description: The role the current mapping gives these groups; null when it gives none
+                  mapped_role_basis:
+                    type: string
+                    enum: [bootstrap_group, mapping, none]
+        '401':
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller lacks entitlement.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Not an active user of the caller's tenant, or a malformed id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503':
+          description: ERROR_CODE_V1_UNAVAILABLE. The directory or the role mapping cannot answer, or the person is in more than 1000 active groups
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  # <<< cx-fragment api/openapi/fragments/cx-identity-reads.yaml
   # >>> cx-fragment api/openapi/fragments/cx-principals.yaml
   /v1/principals:
     get:
@@ -4656,6 +4905,830 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': *cxRoleBindingUnavailable
   # <<< cx-fragment api/openapi/fragments/cx-role-bindings.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-role-mapping.yaml
+  /v1/identity/role-mapping:
+    get:
+      operationId: getIdentityRoleMapping
+      security:
+        - sessionCookie: []
+      summary: The tenant's current role mapping and the install's bootstrap admin group (directory.read or entitlement.manage)
+      description: >-
+        The latest revision of the tenant's role mapping (which IdP group grants which role, and the order that
+        settles a user in several mapped groups), and the install's bootstrap admin group, which is never part of the
+        mapping. A tenant with no stored mapping answers revision 0 with null document, digest, source, change_id,
+        created_by and created_at. bootstrap_admin_group is null when the install sets none. The tenant comes only from
+        the verified identity. Identity and capability are checked before the query; any query parameter is 400.
+        Nothing is written. Cache-Control is no-store.
+      responses:
+        '200':
+          description: The latest revision
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, document, digest, source, change_id, created_by, created_at, bootstrap_admin_group]
+                properties:
+                  revision:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                  document:
+                    type: [object, 'null']
+                    required: [groups, precedence]
+                    properties:
+                      groups:
+                        type: object
+                        description: IdP group name to role
+                        additionalProperties:
+                          type: string
+                          enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                      precedence:
+                        type: array
+                        description: The roles in the order that settles a user in several mapped groups (empty when unset)
+                        items:
+                          type: string
+                  digest:
+                    type: [string, 'null']
+                    description: sha256 of the canonical document
+                  source:
+                    type: [string, 'null']
+                    enum: [seed, setup, change_request, null]
+                  change_id:
+                    type: [string, 'null']
+                    description: The change request that wrote the revision (source change_request only)
+                  created_by:
+                    type: [string, 'null']
+                    description: The principal that wrote the revision (the checker for a change request; null for the seed)
+                  created_at:
+                    type: [string, 'null']
+                    format: date-time
+                  bootstrap_admin_group:
+                    type: [string, 'null']
+        '400':
+          description: A query parameter was given
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller holds neither directory.read nor entitlement.manage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Role-mapping store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+  /v1/identity/role-mapping/history:
+    get:
+      operationId: getIdentityRoleMappingHistory
+      security:
+        - sessionCookie: []
+      summary: The tenant's role-mapping revisions, newest first, 50 per page (directory.read or entitlement.manage)
+      description: >-
+        The tenant's role-mapping revisions, newest first, 50 per page. cursor is a revision: the page holds the
+        revisions below it. next_cursor is the last revision of a full page as a decimal string, null on the last page.
+        A tenant with no stored mapping answers an empty list. The tenant comes only from the verified identity.
+        Identity and capability are checked before the query. An empty cursor is treated as absent; a cursor that is
+        not a positive decimal revision without a leading zero, a repeated cursor or any other parameter is 400.
+        Nothing is written. Cache-Control is no-store.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]{0,18}$'
+      responses:
+        '200':
+          description: One page of revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [revision, document, digest, source, change_id, created_by, created_at]
+                      properties:
+                        revision:
+                          type: integer
+                          format: int64
+                          minimum: 1
+                        document:
+                          type: object
+                          required: [groups, precedence]
+                          properties:
+                            groups:
+                              type: object
+                              additionalProperties:
+                                type: string
+                            precedence:
+                              type: array
+                              items:
+                                type: string
+                        digest:
+                          type: string
+                        source:
+                          type: string
+                          enum: [seed, setup, change_request]
+                        change_id:
+                          type: [string, 'null']
+                        created_by:
+                          type: [string, 'null']
+                        created_at:
+                          type: string
+                          format: date-time
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          description: Unknown or repeated query parameter, or a bad cursor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '403':
+          description: Caller holds neither directory.read nor entitlement.manage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+        '503':
+          description: Role-mapping store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorV1'
+  # <<< cx-fragment api/openapi/fragments/cx-role-mapping.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-scim-tokens.yaml
+  /v1/identity/scim-tokens:
+    post:
+      operationId: postIdentityScimTokens
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Mint a SCIM bearer token, optionally replacing a live one (entitlement.manage)
+      description: >-
+        Mints a bearer token for the tenant's SCIM client. The token is shown only in this answer and cannot be read
+        again; only its SHA-256 digest is stored. With replaces, the named live token is revoked in the same
+        transaction (a rotation). A tenant has at most 10 live tokens. Each create, and the revoke of a rotation,
+        writes one audit row that never holds the token. A retried create mints another token. A rotation whose
+        answer was lost is recovered by a create without replaces, then a DELETE of the unseen token GET lists.
+        Tokens do not expire; tokens of the operator's token Secret are neither listed nor revoked here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label]
+              properties:
+                label:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: 1 to 64 characters, no control or format characters
+                replaces:
+                  type: string
+                  format: uuid
+                  description: The id of a live token of the tenant to revoke in the same transaction
+      responses:
+        '201':
+          description: >-
+            The new token, shown only in this answer. scim_base_url is the SCIM base URL to give the identity
+            provider, omitted when the install names none.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, token, created_at]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  token:
+                    type: string
+                    description: agscim_ followed by 43 base64url characters
+                  created_at:
+                    type: string
+                    format: date-time
+                  scim_base_url:
+                    type: string
+                    format: uri
+        '400': &cxScimTokenInvalid
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. A query string, a body over 4 KiB, an unknown JSON field, trailing data, a
+            missing or invalid label, or a malformed replaces
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxScimTokenUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxScimTokenForbidden
+          description: ERROR_CODE_V1_PERMISSION_DENIED. Caller lacks entitlement.manage, or the CSRF token is missing
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404':
+          description: >-
+            ERROR_CODE_V1_NOT_FOUND. replaces names an unknown, another tenant's or an already revoked token; nothing
+            changed. A rotation retried after its answer was lost gets this: create without replaces instead
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '429':
+          description: ERROR_CODE_V1_RESOURCE_EXHAUSTED. The tenant already has 10 live tokens
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxScimTokenUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. Database or audit unavailable, or SCIM is not enabled
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getIdentityScimTokens
+      security:
+        - sessionCookie: []
+      summary: List the tenant's SCIM tokens, live first, never the token (entitlement.manage)
+      description: >-
+        At most 100 tokens: the live ones first, then the newest revoked ones; older revoked tokens are not listed.
+        last_used_at is the last SCIM request the token authenticated, updated at most once a minute. Tokens of the
+        operator's token Secret are neither listed nor revoked by this API; remove them from the Secret.
+      responses:
+        '200':
+          description: The tenant's tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      required: [id, label, created_at, created_by, last_used_at, revoked_at]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        label:
+                          type: string
+                        created_at:
+                          type: string
+                          format: date-time
+                        created_by:
+                          type: string
+                          format: uuid
+                        last_used_at:
+                          type: [string, 'null']
+                          format: date-time
+                        revoked_at:
+                          type: [string, 'null']
+                          format: date-time
+        '400': *cxScimTokenInvalid
+        '401': *cxScimTokenUnauthenticated
+        '403': *cxScimTokenForbidden
+        '503': *cxScimTokenUnavailable
+  /v1/identity/scim-tokens/{id}:
+    delete:
+      operationId: deleteIdentityScimTokensById
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Revoke a SCIM token (entitlement.manage); the row is kept as revoked
+      description: >-
+        A revoke takes effect at the next SCIM request and writes one audit row. Revoking an already revoked token
+        answers 204 again and writes nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Revoked, or already revoked
+        '400': *cxScimTokenInvalid
+        '401': *cxScimTokenUnauthenticated
+        '403': *cxScimTokenForbidden
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown, another tenant's or malformed id
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxScimTokenUnavailable
+  # <<< cx-fragment api/openapi/fragments/cx-scim-tokens.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-sessions.yaml
+  /auth/sessions:
+    get:
+      operationId: getAuthSessions
+      security:
+        - sessionCookie: []
+      summary: List the caller's live sessions, newest first
+      description: >-
+        Every live session of the signed-in person in this tenant, the current one marked. A session is named only
+        by its ref (the first 32 hex characters of the SHA-256 of its id); the id, the cookie's secret, is never
+        returned. The session is checked as GET /auth/session checks it (both expiries, the SCIM login gate); the
+        read slides the idle expiry unless it carries X-AG-Passive 1. Cache-Control is no-store.
+      parameters:
+        - &cxSessionPassive
+          name: X-AG-Passive
+          in: header
+          required: false
+          description: 1 marks a background read, which neither extends the idle timeout nor updates last_seen_at
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200': &cxSessionList
+          description: The live sessions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [ref, created_at, last_seen_at, idle_expires_at, absolute_expires_at, browser, current]
+                      properties:
+                        ref:
+                          type: string
+                          pattern: '^[0-9a-f]{32}$'
+                          description: First 32 hex characters of SHA-256(session id); the id itself is never returned
+                        created_at:
+                          type: string
+                          format: date-time
+                          description: Sign-in time (UTC, whole seconds)
+                        last_seen_at:
+                          type: string
+                          format: date-time
+                          description: Last request that counted as activity (a passive read never counts); created_at for a session older than this field
+                        idle_expires_at:
+                          type: string
+                          format: date-time
+                        absolute_expires_at:
+                          type: string
+                          format: date-time
+                        browser:
+                          type: string
+                          enum: [chrome, edge, firefox, safari, other]
+                          description: Browser family of the sign-in request; the User-Agent itself is not kept
+                        current:
+                          type: boolean
+                          description: True for the session making this request (always false on the admin routes)
+        '401': &cxSessionUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. No session, or an expired, unknown or deprovisioned one
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSessionUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate or the directory cannot answer, or the person holds more than 500 sessions (too many to list; the revokes still end them); nothing was ended
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /auth/sessions/revoke-all:
+    post:
+      operationId: postAuthSessionsRevokeAll
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End every session of the caller, the current one last, and clear the session cookies
+      description: >-
+        Each ended session is audited (identity.session_revoke, capability session.revoke, its ref) before it is
+        deleted. The current session is ended last, so after a 503 it still works and a retry with the same key ends
+        the rest. A retry after success is 401: the session that would authenticate it is gone.
+      parameters:
+        - &cxSessionIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          description: 1 to 200 characters from the pattern below. A retried revoke ends what is live then (no stored replay)
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:/-]{1,200}$'
+      responses:
+        '204':
+          description: Ended; both session cookies are cleared
+        '400': &cxSessionInvalid
+          description: ERROR_CODE_V1_INVALID_ARGUMENT. A missing or malformed Idempotency-Key (or, on the admin revoke, body)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *cxSessionUnauthenticated
+        '403': &cxSessionCsrf
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The X-CSRF-Token header is missing or is not the session's
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSessionRevokeUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate, the directory or the audit sink cannot answer. Some sessions may already be ended, each with its audit row; list again or retry with the same key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /auth/sessions/{ref}:
+    delete:
+      operationId: deleteAuthSessionsByRef
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End one of the caller's live sessions by its ref
+      description: >-
+        A ref that is not one of the caller's live sessions (another person's, an ended one, or malformed) is 404
+        and ends nothing; so is a retry after success. Ending the current session clears the session cookies. The
+        ended session is audited (identity.session_revoke, capability session.revoke) before it is deleted.
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+        - *cxSessionIdempotency
+      responses:
+        '204':
+          description: Ended
+        '400': *cxSessionInvalid
+        '401': *cxSessionUnauthenticated
+        '403': *cxSessionCsrf
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Not one of the caller's live sessions
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSessionRevokeUnavailable
+  /v1/principals/{id}/sessions:
+    get:
+      operationId: getPrincipalsByIdSessions
+      security:
+        - sessionCookie: []
+      summary: List a person's live sessions (session.manage)
+      description: >-
+        id is the SCIM user id GET /v1/principals lists. Its sessions are those of the login principal the
+        sign-in minted for its external id (as the SCIM deprovision resolves it), in the caller's tenant only. The
+        caller needs session.manage (admin, security-lead), checked before the id is read. current is always false.
+        A person who never signed in lists none. A person whose SCIM externalId is not their login subject lists
+        none; the SCIM login gate still refuses their sessions within 60 s. Cache-Control is no-store.
+      parameters:
+        - &cxSessionPrincipal
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200': *cxSessionList
+        '401': *cxSessionUnauthenticated
+        '403': &cxSessionForbidden
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller's role does not hold session.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &cxSessionPrincipalNotFound
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown, malformed or another tenant's principal, or a group
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412': &cxSessionUnresolvable
+          description: ERROR_CODE_V1_FAILED_PRECONDITION. The person's sessions cannot be resolved (no OIDC issuer is configured, or the SCIM user has no externalId); nothing is listed or ended
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSessionUnavailable
+  /v1/principals/{id}/sessions/revoke:
+    post:
+      operationId: postPrincipalsByIdSessionsRevoke
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End every session of a person (session.manage)
+      description: >-
+        Ends every stored session of the person in the caller's tenant (expired ones included, and more than the 500
+        the list shows) and answers how many. Each is audited before it is deleted (identity.session_revoke,
+        capability session.manage, the caller as actor, the person as a digest, the session's ref, the reason). A
+        retry with the same key ends what remains. A person whose SCIM externalId is not their login subject lists
+        none; the SCIM login gate still refuses their sessions within 60 s.
+      parameters:
+        - *cxSessionPrincipal
+        - *cxSessionIdempotency
+      requestBody:
+        required: true
+        description: Strict JSON object, at most 4096 bytes
+        content:
+          application/json:
+            schema:
+              type: object
+              unevaluatedProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: Why the sessions are ended; not only white space, no control, format (bidi, zero-width) or line-separator character. Kept verbatim in the append-only audit chain, with the same retention as every audit row; it must not carry personal or contact data
+      responses:
+        '200':
+          description: Ended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked:
+                    type: integer
+                    minimum: 0
+        '400': *cxSessionInvalid
+        '401': *cxSessionUnauthenticated
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller's role does not hold session.manage, or the CSRF token is missing or wrong
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *cxSessionPrincipalNotFound
+        '412': *cxSessionUnresolvable
+        '503': *cxSessionRevokeUnavailable
+  # <<< cx-fragment api/openapi/fragments/cx-sessions.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-setup-status.yaml
+  /auth/setup-status:
+    get:
+      operationId: getAuthSetupStatus
+      security: []
+      summary: Public identity setup status -- which identity check fails and what to do
+      description: >-
+        No authentication, no tenant and no request input: the console calls it on an unauthenticated visit and
+        after a failed sign-in, and shows its setup-incomplete page when state is incomplete. Always exactly four
+        checks, in this order: issuer_discovery (the identity provider's OpenID Connect discovery document is
+        reachable and well formed, fetched at most once a minute per server), groups_claim (a sign-in has carried
+        a groups claim; failing only while sign-ins are recorded and none did), bootstrap_group (a bootstrap admin
+        has signed in while setup was open; failing only while someone else did and no bootstrap admin has) and
+        scim_sync (a SCIM request has succeeded). A later sign-in never turns an ok groups_claim or bootstrap_group
+        failing. unknown means nothing is recorded yet or the session store cannot answer. state is incomplete when any check is failing. remedy is a fixed sentence per check.
+        The answer is computed at most once every 10 seconds per server. It never contains the issuer URL, the
+        client ID, a group name, a tenant, a user or an error text from the identity provider.
+      responses:
+        '200':
+          description: The current identity setup status (always exactly four checks)
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, checks]
+                properties:
+                  state: {type: string, enum: [ok, incomplete], description: 'incomplete when any check is failing'}
+                  checks:
+                    type: array
+                    minItems: 4
+                    maxItems: 4
+                    description: The four checks, in the fixed order issuer_discovery, groups_claim, bootstrap_group, scim_sync
+                    items:
+                      type: object
+                      required: [check, status, remedy]
+                      properties:
+                        check: {type: string, enum: [issuer_discovery, groups_claim, bootstrap_group, scim_sync]}
+                        status: {type: string, enum: [ok, failing, unknown]}
+                        remedy: {type: string, description: 'A fixed English sentence per check, the same for every status; never a configuration value'}
+  # <<< cx-fragment api/openapi/fragments/cx-setup-status.yaml
+  # >>> cx-fragment api/openapi/fragments/cx-setup.yaml
+  /v1/setup:
+    get:
+      operationId: getSetup
+      security:
+        - sessionCookie: []
+      summary: Read the tenant's first-run setup state (entitlement.manage)
+      description: >-
+        Any admin may read it; only a bootstrap admin (a session whose groups hold the install's bootstrap admin
+        group) may write it. A tenant that never wrote setup is open with every step pending. While setup is open, a
+        pending licence step reads done when the install's licence is valid (GET /v1/edition shows the licence; it is
+        install configuration, never uploaded here). bootstrap_group_configured is false when the install names no
+        bootstrap admin group: then nobody can write setup and it stays open. scim_enabled is false when the install
+        has SCIM off: then the scim step does not apply and reads skipped. Once the tenant's role mapping has been
+        changed by an approved change request, a pending role_mapping step reads done and the setup save is closed.
+      responses:
+        '200':
+          description: The setup state
+          content:
+            application/json:
+              schema: &cxSetupView
+                type: object
+                required: [open, bootstrap_group_configured, scim_enabled, steps, finished_at, finished_by]
+                properties:
+                  open:
+                    type: boolean
+                  bootstrap_group_configured:
+                    type: boolean
+                  scim_enabled:
+                    type: boolean
+                    description: Whether the install has SCIM on; when false the scim step does not apply
+                  steps:
+                    type: object
+                    required: [identity, scim, role_mapping, licence, optional]
+                    properties:
+                      identity: &cxSetupStep
+                        type: object
+                        required: [status, at, by]
+                        properties:
+                          status:
+                            type: string
+                            enum: [pending, done, skipped]
+                          at:
+                            type: [string, 'null']
+                            format: date-time
+                          by:
+                            type: [string, 'null']
+                            format: uuid
+                      scim: *cxSetupStep
+                      role_mapping: *cxSetupStep
+                      licence: *cxSetupStep
+                      optional: *cxSetupStep
+                  finished_at:
+                    type: [string, 'null']
+                    format: date-time
+                  finished_by:
+                    type: [string, 'null']
+                    format: uuid
+        '400': &cxSetupInvalid
+          description: >-
+            ERROR_CODE_V1_INVALID_ARGUMENT. A query string; on a write, a missing or malformed Idempotency-Key, a body
+            over 64 KiB, an unknown JSON field, trailing data or a missing or invalid value; details[0]
+            role_mapping_too_large when the document's role_mapping change payload would exceed 16384 bytes
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': &cxSetupUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. Missing or invalid credentials
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '403': &cxSetupForbidden
+          description: >-
+            ERROR_CODE_V1_PERMISSION_DENIED. The caller is not an admin, or (on a write) not a bootstrap admin, or the
+            CSRF token is missing
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSetupUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. Database or audit unavailable
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /v1/setup/steps/{step}:
+    post:
+      operationId: postSetupStepsByStep
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Mark a setup step done or skipped (a bootstrap admin; Idempotency-Key)
+      description: >-
+        identity is never skipped; with SCIM on, scim is never skipped and is done only once SCIM has provisioned a
+        user, and with SCIM off it may be skipped; licence is done only with a valid licence and may be skipped (the
+        open-source edition); role_mapping is done only by PUT /v1/setup/role-mapping; optional may be done or
+        skipped. A write that changes a step writes one audit row; one that changes nothing writes nothing. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - &cxSetupKey
+          name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:/-]{1,256}$'
+        - name: step
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [identity, scim, role_mapping, licence, optional]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [done, skipped]
+      responses:
+        '200':
+          description: The setup state after the write
+          content:
+            application/json:
+              schema: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown step
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '409': &cxSetupFinished
+          description: ERROR_CODE_V1_ALREADY_EXISTS. details[0] setup_finished; setup was finished and never reopens
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] setup_step_not_skippable (identity, or scim with SCIM on,
+            skipped),
+            setup_step_not_ready (scim before a SCIM user, licence done without a valid licence) or
+            setup_step_needs_save (role_mapping)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable
+  /v1/setup/role-mapping:
+    put:
+      operationId: putSetupRoleMapping
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Save the first group-to-role mapping alone while setup is open (a bootstrap admin; Idempotency-Key)
+      description: >-
+        Writes the document as revision base_revision + 1 (source setup) and marks role_mapping done, with one audit
+        row. Once setup is finished it answers 409 setup_finished, whatever the body. The document must not map the
+        bootstrap admin group, must map at least one group to admin and one to change-approver (so that a later
+        change request can be made and approved), and its role_mapping change payload must stay within 16384 bytes.
+        Once an approved change request has changed the tenant's mapping it answers 409 setup_superseded: the mapping
+        is then changed only by change requests. A retry after a lost answer gets 409 role_mapping_conflict. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - *cxSetupKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document, base_revision]
+              properties:
+                document:
+                  type: object
+                  required: [groups]
+                  properties:
+                    groups:
+                      type: object
+                      maxProperties: 200
+                      additionalProperties:
+                        type: string
+                        enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                    precedence:
+                      type: array
+                      items:
+                        type: string
+                        enum: [admin, operator, reviewer, adjudicator, agent-owner, auditor, security-lead, change-approver]
+                base_revision:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  description: The latest revision the document replaces (0 when the tenant has none)
+      responses:
+        '200':
+          description: The revision written and the setup state after the save
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, digest, setup]
+                properties:
+                  revision:
+                    type: integer
+                    format: int64
+                  digest:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                  setup: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '409':
+          description: >-
+            ERROR_CODE_V1_ALREADY_EXISTS. details[0] setup_finished (setup was finished), setup_superseded (an
+            approved change request has changed the mapping) or role_mapping_conflict (base_revision is not the latest
+            revision)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] role_mapping_bootstrap_group (the bootstrap admin group is
+            mapped), role_mapping_no_admin (no group maps to admin) or role_mapping_no_checker (no group maps to
+            change-approver)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable
+  /v1/setup/finish:
+    post:
+      operationId: postSetupFinish
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Finish setup for good (a bootstrap admin; Idempotency-Key)
+      description: >-
+        Needs identity, scim (with SCIM on) and role_mapping done and licence and optional done or skipped. Unless an
+        approved change request has changed the mapping, the latest mapping must still pass the save's rules (no
+        bootstrap admin group, an admin group and a change-approver group), else step:role_mapping is missing. Records
+        the steps, the finisher and the time, with one audit row. From then on every role-mapping change needs two
+        people and every setup write answers 409 setup_finished. The body is empty or {}. After a 409 or 503 on a write, read GET /v1/setup (and the role mapping) before retrying.
+      parameters:
+        - *cxSetupKey
+      responses:
+        '200':
+          description: The finished setup state
+          content:
+            application/json:
+              schema: *cxSetupView
+        '400': *cxSetupInvalid
+        '401': *cxSetupUnauthenticated
+        '403': *cxSetupForbidden
+        '409': *cxSetupFinished
+        '412':
+          description: >-
+            ERROR_CODE_V1_FAILED_PRECONDITION. details[0] setup_incomplete, then step:<name> for each missing step in
+            checklist order (step:role_mapping also when the latest mapping no longer passes the save's rules)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSetupUnavailable
+  # <<< cx-fragment api/openapi/fragments/cx-setup.yaml
   # >>> cx-fragment api/openapi/fragments/cx-ssf-receiver.yaml
   /v1/ssf/events:
     post:
@@ -5794,7 +6867,7 @@ paths:
           csrfToken: []
       summary: Engage a kill on an agent version, agent, tool, purpose or the whole tenant
       description: >
-        Requires an authenticated operator or admin (RBAC agent.manage). The tenant comes
+        Requires an authenticated operator or admin (RBAC kill.engage). The tenant comes
         only from verified identity. The kill record (Postgres kill_records, the source of
         truth), one redacted audit row (kill.engage) and the platform.kill.engaged
         PlatformCloudEventV1 commit in one transaction; the kill id is derived from the
@@ -5807,8 +6880,8 @@ paths:
         fabric and the gateway, not AGP workers. Any matching kill denies; the most
         specific scope (agent_version > agent > tool > purpose > tenant) is reported.
         The idempotency key comes from the Idempotency-Key header (bound by the
-        control-API mount); replaying it with the same body returns the recorded kill
-        (200), with another body 409.
+        control-API mount) and is required; replaying it with the same body returns the
+        recorded kill (200), with another body 409.
       requestBody:
         required: true
         content:
@@ -5887,7 +6960,7 @@ paths:
             application/json:
               schema: *killRecord
         '400':
-          description: Missing, null or malformed field, unknown field, unknown scope, malformed scope_id, past or non-UTC expires_at, or unusable idempotency key
+          description: Missing, null or malformed field, unknown field, unknown scope, malformed scope_id, past or non-UTC expires_at, or a missing or unusable Idempotency-Key
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}
@@ -5913,13 +6986,17 @@ paths:
         - sessionCookie: []
       summary: List the tenant's kills with their recovery state, newest first
       description: >
-        Requires an authenticated operator or admin (RBAC agent.manage), exactly as
+        Requires an authenticated operator or admin (RBAC kill.engage), exactly as
         GET /v1/kill/{id}; the tenant comes only from verified identity. Each item is the
-        KillRecoveryViewV1 the single read returns. Pages are ordered by created_at, then id,
+        KillRecoveryViewV1 the single read returns, with when and by whom the kill was engaged,
+        acknowledged and re-enabled; never the tenant, the idempotency key, a request digest or the
+        re-enable evidence. Pages are ordered by created_at, then id,
         descending; next_cursor is opaque and null on the last page. Each successful read appends
         one audit.read row (resource kill) carrying the item count, whether another page
         follows and the status filter, never a record or an id; a read that cannot
-        be audited returns 503 and nothing. It publishes no event.
+        be audited returns 503 and nothing. It publishes no event. A read needs no
+        Idempotency-Key; one sent, well formed or not, is ignored and never stored,
+        logged or echoed.
       parameters:
         - name: status
           in: query
@@ -5946,7 +7023,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status]
+                      required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status, created_at, actor_principal_id, ack_principal_id]
                       properties:
                         id: {type: string, format: uuid}
                         scope: {type: string, enum: [agent_version, agent, tool, purpose, tenant]}
@@ -5958,10 +7035,15 @@ paths:
                         mttk_ms: {type: [integer, 'null']}
                         audit_event_id: {type: string}
                         status: {type: string, enum: [engaged, acknowledged, reenabled, expired]}
+                        created_at: {type: string, format: date-time, description: 'When the kill was engaged'}
+                        actor_principal_id: {type: string, format: uuid, description: 'The principal who engaged the kill'}
+                        agent_id: {type: string, format: uuid, description: 'For an agent_version kill, the agent its version belongs to; absent for every other scope and for a version kill stored without one'}
+                        ack_principal_id: {type: [string, 'null'], format: uuid, description: 'The principal who acknowledged the kill; null until acknowledged; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173'}
+                        reenable_principal_id: {type: string, format: uuid, description: 'The principal who re-enabled the kill; present only once re-enabled; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173'}
                   next_cursor:
                     type: [string, 'null']
         '400':
-          description: Unknown or repeated query parameter, bad status, limit or cursor (including another tenant's cursor), or unusable idempotency key
+          description: Unknown or repeated query parameter, bad status, limit or cursor (including another tenant's cursor)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator
@@ -6047,10 +7129,14 @@ paths:
       description: >
         Requires an authenticated operator or admin (RBAC kill.engage), same as the
         engage route. Returns KillRecoveryViewV1 for the kill named by id, scoped to the
-        authenticated tenant; a foreign tenant's kill or an unknown id are a
+        authenticated tenant: its state, when and by whom it was engaged, acknowledged and
+        re-enabled, never the tenant, the idempotency key, a request digest or the re-enable
+        evidence; a foreign tenant's kill or an unknown id are a
         byte-identical 404. Never mutates a kill; each successful read appends one audit.read
         row (resource kill) with a digest of the id, never the record. The response
         also carries `enforced_at`, the tenant's enforcement coverage per point, a hint.
+        A read needs no Idempotency-Key; one sent, well formed or not, is ignored and
+        never stored, logged or echoed.
       parameters:
         - name: id
           in: path
@@ -6065,7 +7151,7 @@ paths:
                 allOf:
                   - &killRecoveryView
                     type: object
-                    required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status]
+                    required: [id, scope, scope_id, reason, expires_at, ack_at, mttk_ms, status, created_at, actor_principal_id, ack_principal_id]
                     properties:
                       id:
                         type: string
@@ -6102,6 +7188,26 @@ paths:
                           passed is expired, even if it was already acknowledged (expiry can
                           follow acknowledge); expired is terminal -- neither acknowledge nor
                           re-enable succeeds once expired.
+                      created_at:
+                        type: string
+                        format: date-time
+                        description: When the kill was engaged
+                      actor_principal_id:
+                        type: string
+                        format: uuid
+                        description: The principal who engaged the kill
+                      agent_id:
+                        type: string
+                        format: uuid
+                        description: For an agent_version kill, the agent its version belongs to; absent for every other scope and for a version kill stored without one
+                      ack_principal_id:
+                        type: [string, 'null']
+                        format: uuid
+                        description: The principal who acknowledged the kill; null until acknowledged; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173
+                      reenable_principal_id:
+                        type: string
+                        format: uuid
+                        description: The principal who re-enabled the kill; present only once re-enabled; for a recovery approved through a kill_recovery change request, the approval executor principal 00000000-0000-7000-8000-000000004173
                   - type: object
                     required: [enforced_at]
                     properties:
@@ -6175,7 +7281,7 @@ paths:
             application/json:
               schema: *killRecoveryView
         '400':
-          description: Non-empty or malformed body, unknown field, or null
+          description: Non-empty or malformed body, unknown field, null, or a missing or unusable Idempotency-Key
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator
@@ -6259,8 +7365,9 @@ paths:
         '400':
           description: >
             Missing/null/malformed field, unknown field, unknown scope, scope/scope_id
-            that does not match the kill's own scope (fails closed), or re-enable before
-            acknowledge on a kill that has not expired
+            that does not match the kill's own scope (fails closed), re-enable before
+            acknowledge on a kill that has not expired, or a missing or unusable
+            Idempotency-Key
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401':
           description: Missing tenant context or authenticated operator
@@ -7026,7 +8133,7 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: Approve a pending proposal as a second human; writes the value, audit and agp.risk.context.changed atomically
+      summary: Approve a pending proposal as a second human (agp.identity; riskcontext.approve); writes the value, audit and agp.risk.context.changed atomically
       parameters:
         - name: id
           in: path
@@ -7055,7 +8162,7 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403':
-          description: The approver is the proposer (self_approval), lacks agent.manage, or is not a human principal
+          description: The approver is the proposer (self_approval), lacks riskcontext.approve, or is not a human principal
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404':
           description: agp.identity off, or no such proposal (or subject) in the caller's tenant
@@ -7072,7 +8179,7 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: Reject a pending proposal; no value changes
+      summary: Reject a pending proposal (agp.identity; riskcontext.reject); no value changes
       parameters:
         - name: id
           in: path
@@ -7101,7 +8208,7 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403':
-          description: Caller lacks agent.manage, or is not a human principal
+          description: Caller lacks riskcontext.reject (an agent-owner holds it only on a trust proposal of an agent it covers), or is not a human principal
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404':
           description: agp.identity off, or no such proposal in the caller's tenant
@@ -7245,7 +8352,7 @@ paths:
                     type: array
                     items: &hitlView
                       type: object
-                      required: [id, tenant_id, kind, agent_run_id, capability, tool_version, resource, environment, args_ref, args_sha256, risk_score, risk_breakdown, state, requester_principal_id, decider_principal_id, created_at, expires_at, decided_at, token_state, resume_state, resumed_at]
+                      required: [id, tenant_id, kind, agent_run_id, capability, tool_version, resource, environment, args_ref, args_sha256, risk_score, risk_breakdown, state, requester_principal_id, decider_principal_id, created_at, expires_at, decided_at, token_state, resume_state, resumed_at, agent_id, agent_name, high_consequence, co_approver_principal_ids, co_approvals_needed]
                       properties:
                         id:
                           type: string
@@ -7337,6 +8444,40 @@ paths:
                         resumed_at:
                           type: [string, 'null']
                           format: date-time
+                        agent_id:
+                          type: [string, 'null']
+                          format: uuid
+                          description: The agent of the request's run, in the request's tenant; null when that run has no row there
+                        agent_name:
+                          type: [string, 'null']
+                          description: That agent's current name (also once the agent is deleted); null with agent_id
+                        high_consequence:
+                          type: [boolean, 'null']
+                          description: >-
+                            The operator-declared high_consequence flag of this tool version as of this answer
+                            (not frozen when the call was held), as the Tool Gateway reads it: a tool version with
+                            no declared flag counts as high-consequence, and a failed read also counts as
+                            high-consequence. Null when the server has no consequence source. With the gateway's
+                            autonomy gate on, a high-consequence call resumes only with two distinct qualifying
+                            approvers; a resume refused because the flag changed is final
+                        co_approver_principal_ids:
+                          type: array
+                          items:
+                            type: string
+                            format: uuid
+                          description: >-
+                            The principals that co-approved this exact call (bound to its call digest), oldest
+                            first; always empty when the caller is the requesting agent
+                        co_approvals_needed:
+                          type: integer
+                          minimum: 0
+                          description: >-
+                            As of this answer, 0 unless high_consequence is true. Pending: how many more
+                            co-approvals the gateway's two-approver check needs before a deciding approver who is
+                            neither the requester, an agent owner nor a co-approver. Approved: 0 when the recorded
+                            decider and co-approvers satisfy the check, otherwise the qualifying approvers still
+                            missing (at least 1; the resume is refused). Denied or expired: the pending count, for
+                            information only
         '400': &hitlInvalid
           description: >-
             Unknown query parameter or field, malformed or missing field, unsafe idempotency key, or (create) a
@@ -7347,7 +8488,10 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403': &hitlForbidden
-          description: Caller lacks agent.manage, files a request for another principal's call, or decides its own request (separation of duties)
+          description: >-
+            Caller lacks agent.manage, files a request for another principal's call, or decides its own request
+            (separation of duties); or approves a high-consequence call of an agent they sponsor (details
+            reason=approver_is_sponsor) or may sponsor (reason=approver_unknown)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404': &hitlNotFound
           description: agp.identity or exec.temporal off, or the request is unknown or belongs to another tenant (indistinguishable)
@@ -7647,6 +8791,133 @@ paths:
         '409': *hitlConflict
         '412': *hitlPrecondition
         '503': *hitlUnavailable
+  /v1/approvals/{id}/co-approve:
+    post:
+      operationId: postApprovalsByIdCoApprove
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: Record a second approver of a pending HITL approval (never the requester or the agent owner); the request stays pending
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The approval request (state unchanged), with this co-approval in co_approver_principal_ids
+          content: {application/json: {schema: *hitlView}}
+        '409':
+          description: Idempotency key reused or already co-approved (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '412':
+          description: Not pending or past its deadline (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: Unauthenticated (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '403':
+          description: >-
+            Caller lacks approval.decide, filed the request, sponsors the agent (details reason=approver_is_sponsor) or
+            may sponsor it (reason=approver_unknown) (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Dependency unavailable, fail closed (ErrorV1)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, request_id, details]
+                properties:
+                  code:
+                    type: string
+                  message:
+                    type: string
+                  request_id:
+                    type: string
+                  details:
+                    type: array
+                    items:
+                      type: string
   # <<< p4-fragment api/openapi/fragments/p4-hitl-approval.yaml
   # >>> p4-fragment api/openapi/fragments/p4-maker-checker.yaml
   /v1/change-requests:
@@ -7672,10 +8943,12 @@ paths:
               properties:
                 kind:
                   type: string
-                  enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                  enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix, role_mapping]
                 payload:
                   type: object
-                  description: The closed per-kind payload (unknown or missing fields are 400)
+                  description: The closed per-kind payload (unknown or missing fields are 400). trusted_issuer takes an
+                    optional base_revision on put and remove - a whole number, the revision of the registration the change
+                    was written against, 0 when the name must not be registered
                 renewal_of:
                   type: string
                   description: Accepted for compatibility and never read; the break-glass chain is derived from the subject (presence audited)
@@ -7684,9 +8957,9 @@ paths:
           description: Pending ChangeRequest
           content:
             application/json:
-              schema:
+              schema: &changeRequestView
                 type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
+                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at, approver_principal_ids, approvals_required]
                 properties:
                   id:
                     type: string
@@ -7694,7 +8967,7 @@ paths:
                     type: string
                   kind:
                     type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
+                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix, role_mapping]
                   subject:
                     type: string
                   payload:
@@ -7742,6 +9015,23 @@ paths:
                     type: string
                     format: date-time
                     nullable: true
+                  approver_principal_ids:
+                    type: array
+                    description: Approvals recorded while the request was pending, oldest first. The decider is checker_principal_id
+                      and may also be listed - a recorded approver may reject, or may decide alone after the matrix drops to 1.
+                    items:
+                      type: string
+                  approvals_required:
+                    type: integer
+                    minimum: 1
+                    description: Distinct checkers the kind needs under the tenant's effective maker-checker matrix now. While the
+                      request is still pending approver_principal_ids may be as long as this number, or longer (a lowered matrix,
+                      or approvals that no longer qualify) - it is not a count of approvals remaining.
+                  base_document:
+                    type: object
+                    nullable: true
+                    description: role_mapping only (absent on other kinds) - the tenant's stored mapping at the payload's
+                      base_revision; null at revision 0 or when that revision is not the tenant's
         '400':
           description: Invalid payload, or an unknown or removed kind (benchmark_change, qualification_issue and qualification_override) (ErrorV1)
           content:
@@ -7780,9 +9070,14 @@ paths:
                       type: string
         '412':
           description: 'classification_not_pending: the named tool version is not pending classification with that class;
-            trusted_issuer_not_applicable: the trusted issuer change could not apply now; tool_attributes_not_applicable: the tool
+            trusted_issuer_not_applicable: the trusted issuer change could not apply now, or its base_revision is not the
+            current revision of the registration (0: none); tool_attributes_not_applicable: the tool
             is not live, the version does not exist or base_revision is not its current attributes revision; sod_matrix_not_applicable:
-            base_version is not the current version of the tenant maker-checker matrix (ErrorV1)'
+            base_version is not the current version of the tenant maker-checker matrix; role_mapping_no_admin: the role mapping
+            would leave no group mapped to admin and no bootstrap admin group is set; role_mapping_bootstrap_group: the role
+            mapping maps the bootstrap admin group of the install; role_mapping_no_checker: the role mapping maps no group to
+            change-approver, so no later change could be approved; role_mapping_not_applicable: base_revision is not the
+            current role-mapping revision of the tenant (ErrorV1)'
           content:
             application/json:
               schema:
@@ -7895,12 +9190,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, names]
                 properties:
                   items:
                     type: array
-                    items:
-                      type: object
+                    items: *changeRequestView
+                  names: &changeRequestNames
+                    type: object
+                    description: Display names by id of the people (maker, checker, recorded approvers) and agents (a
+                      break-glass or kill-recovery target, trusted-issuer subjects) the answer names, from the tenant's
+                      directory and agents. An id without a name there is absent, and so is a person whose name there is
+                      only a login or an email address, or who signed in through an identity provider that is not linked to
+                      the directory. Names are untrusted text and never identify anyone; the id does.
+                    additionalProperties:
+                      type: string
         '400':
           description: Invalid filter (ErrorV1)
           content:
@@ -8005,67 +9308,128 @@ paths:
             type: string
       responses:
         '200':
-          description: ChangeRequest
+          description: ChangeRequest with what it would replace (review) and the names of the people and agents it names
           content:
             application/json:
               schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+                allOf:
+                  - *changeRequestView
+                  - type: object
+                    required: [review, names]
+                    properties:
+                      review:
+                        type: object
+                        nullable: true
+                        description: What the change would replace, as stored now (not as it was when the request was filed or
+                          decided). tool_classification has version, previous and mcp; tool_attributes and trusted_issuer have
+                          current; null for every other kind and when the tool or version is gone.
+                        properties:
+                          version:
+                            type: object
+                            description: tool_classification - the version's declared class and its state in the tool registry
+                            required: [base_risk, reversibility, classification]
+                            properties:
+                              base_risk:
+                                type: string
+                                enum: [low, medium, high]
+                              reversibility:
+                                type: string
+                                enum: [reversible, compensable, irreversible]
+                              classification:
+                                type: string
+                                enum: [legacy, declared, pending_classification, approved]
+                          previous:
+                            type: object
+                            nullable: true
+                            description: tool_classification - the class in force for the version before it (high and
+                              irreversible while that version is itself pending); null for a first version
+                            required: [tool_version, base_risk, reversibility]
+                            properties:
+                              tool_version:
+                                type: integer
+                              base_risk:
+                                type: string
+                                enum: [low, medium, high]
+                              reversibility:
+                                type: string
+                                enum: [reversible, compensable, irreversible]
+                          mcp:
+                            type: object
+                            nullable: true
+                            description: tool_classification - the upstream MCP tool definition the version pins; null when it
+                              pins none. The definition is untrusted text of the server, at most 262144 bytes as stored.
+                            required: [server, name, digest, definition, injection, quarantined_at]
+                            properties:
+                              server:
+                                type: string
+                              name:
+                                type: string
+                              digest:
+                                type: string
+                              definition:
+                                type: object
+                              injection:
+                                type: object
+                                description: The definition's prompt-injection score as the tool registry reports it
+                                required: [score, signals, flagged]
+                                properties:
+                                  score:
+                                    type: integer
+                                    minimum: 0
+                                    maximum: 100
+                                  signals:
+                                    type: array
+                                    items:
+                                      type: string
+                                  flagged:
+                                    type: boolean
+                              quarantined_at:
+                                type: string
+                                format: date-time
+                                nullable: true
+                          current:
+                            type: object
+                            nullable: true
+                            description: tool_attributes - the version's approved output_classification, reads_private_data,
+                              ingests_untrusted_content, external_egress, output_schema (null when none) and revision, null
+                              while unset. trusted_issuer - the registration of that name with its name, issuer, audience,
+                              jwks_uri, agent_claim, max_lifetime_seconds, subjects and revision, null when there is none.
+                              output_schema (at most 16384 bytes as stored) and subjects (at most 32) are untrusted text -
+                              show them as text, never as markup or instructions.
+                            required: [revision]
+                            properties:
+                              revision:
+                                type: integer
+                                minimum: 1
+                              output_classification:
+                                type: string
+                                enum: [public, internal, confidential, secret]
+                              reads_private_data:
+                                type: boolean
+                              ingests_untrusted_content:
+                                type: boolean
+                              external_egress:
+                                type: boolean
+                              output_schema:
+                                type: object
+                                nullable: true
+                              name:
+                                type: string
+                              issuer:
+                                type: string
+                              audience:
+                                type: string
+                              jwks_uri:
+                                type: string
+                              agent_claim:
+                                type: string
+                              max_lifetime_seconds:
+                                type: integer
+                              subjects:
+                                type: object
+                                additionalProperties:
+                                  type: string
+                      names: *changeRequestNames
         '401':
           description: Unauthenticated (ErrorV1)
           content:
@@ -8157,64 +9521,7 @@ paths:
             checkers for its kind than have approved (this approval is recorded toward them)
           content:
             application/json:
-              schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+              schema: *changeRequestView
         '409':
           description: Idempotency key reused, or this checker's approval is already recorded (ErrorV1)
           content:
@@ -8235,7 +9542,8 @@ paths:
                       type: string
         '412':
           description: Not pending, past its deadline, break_glass_renewal_cap, classification_not_pending,
-            trusted_issuer_not_applicable, tool_attributes_not_applicable or sod_matrix_not_applicable (ErrorV1)
+            trusted_issuer_not_applicable, tool_attributes_not_applicable, sod_matrix_not_applicable, role_mapping_no_admin,
+            role_mapping_bootstrap_group, role_mapping_no_checker or role_mapping_not_applicable (ErrorV1)
           content:
             application/json:
               schema:
@@ -8342,194 +9650,9 @@ paths:
           description: Rejected ChangeRequest
           content:
             application/json:
-              schema:
-                type: object
-                required: [id, tenant_id, kind, subject, payload, payload_digest, maker_principal_id, maker_role, checker_principal_id, checker_role, state, execution_state, chain_reset, evidence_ref, evidence_sha256, created_at, expires_at, decided_at, executed_at]
-                properties:
-                  id:
-                    type: string
-                  tenant_id:
-                    type: string
-                  kind:
-                    type: string
-                    enum: [policy_change, break_glass, entitlement_prod, kill_recovery, audit_admin, tool_classification, trusted_issuer, tool_attributes, sod_matrix]
-                  subject:
-                    type: string
-                  payload:
-                    type: object
-                  payload_digest:
-                    type: string
-                  maker_principal_id:
-                    type: string
-                  maker_role:
-                    type: string
-                  checker_principal_id:
-                    type: string
-                    nullable: true
-                  checker_role:
-                    type: string
-                    nullable: true
-                  state:
-                    type: string
-                    enum: [pending, approved, rejected, expired]
-                  execution_state:
-                    type: string
-                    enum: [waiting, executed, failed, recorded]
-                  grant_expires_at:
-                    type: string
-                    format: date-time
-                  chain_reset:
-                    type: boolean
-                  evidence_ref:
-                    type: string
-                    nullable: true
-                  evidence_sha256:
-                    type: string
-                    nullable: true
-                  created_at:
-                    type: string
-                    format: date-time
-                  expires_at:
-                    type: string
-                    format: date-time
-                  decided_at:
-                    type: string
-                    format: date-time
-                    nullable: true
-                  executed_at:
-                    type: string
-                    format: date-time
-                    nullable: true
+              schema: *changeRequestView
         '409':
           description: Idempotency key reused (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '412':
-          description: Not pending or past its deadline (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '401':
-          description: Unauthenticated (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '403':
-          description: Role outside the matrix or a separation-of-duties deny; details carries self_approval or conflicting_roles (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '404':
-          description: Pack off, unknown or another tenant (indistinguishable, ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-        '503':
-          description: Dependency unavailable, fail closed (ErrorV1)
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [code, message, request_id, details]
-                properties:
-                  code:
-                    type: string
-                  message:
-                    type: string
-                  request_id:
-                    type: string
-                  details:
-                    type: array
-                    items:
-                      type: string
-  /v1/approvals/{id}/co-approve:
-    post:
-      operationId: postApprovalsByIdCoApprove
-      security:
-        - sessionCookie: []
-          csrfToken: []
-      summary: Record a second approver of a pending HITL approval (never the requester or the agent owner); the request stays pending
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        '200':
-          description: The approval request (state unchanged)
-          content:
-            application/json:
-              schema:
-                type: object
-        '409':
-          description: Idempotency key reused or already co-approved (ErrorV1)
           content:
             application/json:
               schema:
@@ -8856,9 +9979,16 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: 'Create or replace a context source ACL (agp.context; agent.manage); each replacement increments version; injection_threshold and on_injection are optional (absent or null: 70 and deny)'
+      summary: 'Create or replace a context source ACL (agp.context; agent.manage); each replacement increments version; injection_threshold and on_injection are optional (absent or null: 70 and deny); optional If-Match guards against a lost update, and If-None-Match: * creates only'
+      description: >-
+        Earlier releases did not refuse a malformed source_id here: they stored the ACL under
+        00000000-0000-7000-8000-000000000000, where it protects no source. After an upgrade, read that id once
+        in each tenant; when it has an ACL, create the ACL again under the source's own id. The stored one
+        cannot be deleted.
       parameters:
         - *ctxSourceId
+        - &ctxIfMatch {name: If-Match, in: header, required: false, schema: {type: string, pattern: '^("[1-9][0-9]{0,8}"|[1-9][0-9]{0,8})$'}, description: 'The ACL version last read, as "<version>"; the PUT then replaces only that version (412 acl_version_conflict otherwise, also when the source has no ACL yet). Absent: create or replace whatever the stored version'}
+        - &ctxIfNoneMatch {name: If-None-Match, in: header, required: false, schema: {type: string, pattern: '^\*$'}, description: 'Exactly *, never with If-Match: create the ACL only when the source has none (412 acl_exists otherwise). Of concurrent creates one wins. Retry a create whose answer was lost with the same Idempotency-Key: with a new key it is 412 even when the stored ACL is your own. Upgrade every control-api replica before sending this header: an earlier release ignores it and replaces the ACL'}
       requestBody:
         required: true
         content:
@@ -8877,12 +10007,53 @@ paths:
         '200':
           description: Stored ACL (or the original on an idempotent replay); audit row and agp.context.acl.updated event written in the same transaction
           content: {application/json: {schema: *ctxACLView}}
-        '400': *ctxInvalid
+        '400':
+          description: Unknown query parameter, malformed, missing or null field, unsafe idempotency key, a malformed If-Match (list, *, weak tag, empty, 0), or an If-None-Match that is not exactly * or stands beside an If-Match
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '401': *ctxUnauthenticated
         '403': *ctxForbidden
-        '404': *ctxNotFound
+        '404':
+          description: agp.context off, or source_id is not a lowercase UUIDv7 (judged after access and before either precondition); nothing is written
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '409':
           description: Idempotency key already used for a different request
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412':
+          description: Nothing is written; details holds exactly acl_version_conflict (If-Match names a version other than the stored one, or the source has no ACL yet) or acl_exists (If-None-Match on a source that has an ACL)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *ctxUnavailable
+  /v1/context/sources:
+    get:
+      operationId: getContextSources
+      security:
+        - sessionCookie: []
+      summary: List the tenant's context source ACLs in source_id order, a page at a time (agp.context; agent.manage)
+      parameters:
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: cursor, in: query, required: false, schema: {type: string, format: uuid}, description: A next_cursor value (lowercase UUIDv7)}
+      responses:
+        '200':
+          description: One page of source ACLs; next_cursor is the last item's source_id when more follow, else null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: *ctxACLView
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Unknown or repeated query parameter, or a limit or cursor out of shape
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *ctxUnauthenticated
+        '403': *ctxForbidden
+        '404':
+          description: agp.context off (indistinguishable from an unknown path)
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': *ctxUnavailable
   /v1/context/retrievals:
@@ -9000,7 +10171,7 @@ paths:
           description: Stored registration (or the original on an idempotent replay); audit row and agp.context.destination.registered event written in the same transaction
           content:
             application/json:
-              schema:
+              schema: &taintDestinationView
                 type: object
                 required: [destination_ref, kind, id, visibility, version, updated_at]
                 properties:
@@ -9034,6 +10205,42 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '503': &taintUnavailable
           description: A dependency (database) is unavailable; callers treat it as a deny
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+    get:
+      operationId: getContextDestinations
+      security:
+        - sessionCookie: []
+      summary: List the tenant's registered destinations in destination_ref order, a page at a time, optionally of one kind (agp.context; agent.manage)
+      parameters:
+        - {name: kind, in: query, required: false, schema: {type: string, enum: [model, tool]}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {name: cursor, in: query, required: false, schema: {type: string, format: uuid}, description: A next_cursor value (lowercase UUIDv7)}
+      responses:
+        '200':
+          description: One page of registrations; next_cursor is the last item's destination_ref when more follow, else null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: *taintDestinationView
+                  next_cursor:
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Unknown or repeated query parameter, or a kind, limit or cursor out of shape
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *taintUnauthenticated
+        '403':
+          description: Caller lacks agent.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *taintNotFound
+        '503':
+          description: A dependency (database) is unavailable
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
   /v1/context/flow-decisions:
     post:
@@ -10604,7 +11811,11 @@ paths:
         '403': *shdForbidden
         '404': *shdNotFound
         '412':
-          description: FAILED_PRECONDITION - connector authentication required (no credential, rejected credential or unverifiable certificate), inventory feed rejected (quarantined), or connector is observe-only
+          description: >-
+            FAILED_PRECONDITION; details holds exactly one of connector_authentication_required (no credential, a
+            rejected credential or an unverifiable certificate), connector_feed_invalid (the feed answered with an
+            unexpected status, content type or size, or its body was refused; only a refused body is
+            quarantined) or connector_observe_only
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}
@@ -10697,7 +11908,7 @@ paths:
       description: >-
         Kind http_inventory (the SaaS inventory adapter, whose every dial passes the egress guard):
         the endpoint must pass the operator's egress allow-list (CONTROL_API_SHADOW_EGRESS_ALLOWED_HOSTS: https, a
-        public host:port on the list, no user, query, fragment or credential-shaped text) and carry no capability token
+        public host:port on the list, no user, query, fragment, % or credential-shaped text) and carry no capability token
         in its path (a run of 16 or more letters and digits mixing both, as event subscription endpoints), since every
         agent.manage reader sees it. A vendor registry kind (aws_agent_registry, google_agent_registry) is available
         only when the installation provides it (otherwise 400); its endpoint is derived from its other settings and
@@ -10799,7 +12010,15 @@ paths:
                     format: date-time
                     description: Set once when the connector is deleted; a deleted connector is disabled and never resolves
         '400': &shdCfgInvalid
-          description: INVALID_ARGUMENT - a query string, a body that is not one object of the documented fields, a kind other than http_inventory or a vendor registry kind the installation provides, settings that are not exactly the kind's, an endpoint the allow-list does not admit or with a capability token in its path, a bad name or auth_ref, or a missing or unsafe Idempotency-Key
+          description: >-
+            INVALID_ARGUMENT - a query string, a body that is not one object of the documented fields, a kind other
+            than http_inventory or a vendor registry kind the installation provides, settings that are not exactly
+            the kind's, an endpoint the allow-list does not admit, with a % or with a capability token in its path, a
+            bad name or auth_ref, or a missing or unsafe Idempotency-Key. On a create or an update, details names each
+            refused field as field:{path} (field:kind, field:name, field:auth_ref, field:config or, inside it,
+            field:config.endpoint, field:config.region, field:config.project and field:config.location), after
+            endpoint_not_allowed when the allow-list is what refuses the endpoint; it is empty when no one field is
+            at fault. It never holds a value of the request
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorV1'}

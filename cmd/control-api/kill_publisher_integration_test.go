@@ -276,6 +276,25 @@ func TestKillPublisherBoot(t *testing.T) {
 		if code, body := killHTTP(t, srv.URL, http.MethodPost, "/v1/kill", engageBody, sessionA, csrfA, ""); code != http.StatusBadRequest {
 			t.Fatalf("no Idempotency-Key = %d %s", code, body)
 		}
+		// The reads need no Idempotency-Key (the console sends none); the writes still do.
+		if code, body := killHTTP(t, srv.URL, http.MethodGet, "/v1/kill", "", sessionA, "", ""); code != http.StatusOK || !strings.Contains(body, `"id":"`+killID+`"`) {
+			t.Fatalf("list without Idempotency-Key = %d %s", code, body)
+		}
+		if code, body := killHTTP(t, srv.URL, http.MethodGet, "/v1/kill/"+killID, "", sessionA, "", ""); code != http.StatusOK {
+			t.Fatalf("view without Idempotency-Key = %d %s", code, body)
+		}
+		if code, body := killHTTP(t, srv.URL, http.MethodGet, "/v1/kill/"+killID, "", sessB, "", ""); code != http.StatusNotFound {
+			t.Fatalf("foreign tenant view without Idempotency-Key = %d %s", code, body)
+		}
+		if code, body := killHTTP(t, srv.URL, http.MethodGet, "/v1/kill", "", sessReviewer, "", ""); code != http.StatusForbidden {
+			t.Fatalf("reviewer list without Idempotency-Key = %d %s", code, body)
+		}
+		if code, body := killHTTP(t, srv.URL, http.MethodPost, "/v1/kill/"+killID+"/ack", "{}", sessionA, csrfA, ""); code != http.StatusBadRequest {
+			t.Fatalf("ack without Idempotency-Key = %d %s", code, body)
+		}
+		if code, body := killHTTP(t, srv.URL, http.MethodPost, "/v1/kill/"+killID+"/reenable", reenableBody, sessionA, csrfA, ""); code != http.StatusBadRequest {
+			t.Fatalf("reenable without Idempotency-Key = %d %s", code, body)
+		}
 	})
 
 	t.Run("unmounted", func(t *testing.T) {

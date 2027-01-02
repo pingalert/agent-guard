@@ -70,13 +70,16 @@ const (
 	// ChangeRequestDecide is the action of the change-approver role: deciding a
 	// maker-checker change request of a kind the SoD matrix lets the role check.
 	ChangeRequestDecide = "change_request.decide"
+	// SessionManage lists and ends another person's sessions (console P0-3): an incident-response action, held by
+	// admin and security-lead. Anyone may list and end their own (/auth/sessions) without it.
+	SessionManage = "session.manage"
 )
 
 // actions is every action of the reviewed matrix, in matrix order.
 var actions = []string{AgentManage, AgentSponsor, AuditRead, EntitlementManage, DirectoryRead, ToolRegister, ToolClassify,
 	MCPRegister, DelegationGrant, DelegationRevoke, ApprovalDecide, ApprovalDeny, RiskContextApprove, RiskContextReject,
 	PolicyDraft, PolicyPropose, KillEngage, KillRecoverMake, A2AGrant, MarketplaceApprove, BreakGlassApproveBeyondCap,
-	ChangeRequestDecide}
+	ChangeRequestDecide, SessionManage}
 
 // roles is every role of the reviewed matrix, in matrix order. reviewer and adjudicator served only
 // the data plane: v2 retires its actions and grants the two roles nothing.
@@ -88,14 +91,15 @@ var roles = []string{"admin", "operator", "reviewer", "adjudicator", "agent-owne
 var grants = map[string][]string{
 	"admin": {AgentManage, AgentSponsor, AuditRead, EntitlementManage, DirectoryRead, ToolRegister, ToolClassify, MCPRegister,
 		DelegationGrant, DelegationRevoke, ApprovalDecide, ApprovalDeny, RiskContextApprove, RiskContextReject, PolicyDraft,
-		PolicyPropose, KillEngage, A2AGrant, MarketplaceApprove},
+		PolicyPropose, KillEngage, A2AGrant, MarketplaceApprove, SessionManage},
 	"operator": {AgentManage, DirectoryRead, ToolRegister, ToolClassify, MCPRegister, DelegationGrant, DelegationRevoke,
 		ApprovalDecide, ApprovalDeny, RiskContextApprove, RiskContextReject, PolicyDraft, PolicyPropose, KillEngage,
 		KillRecoverMake, A2AGrant, MarketplaceApprove},
 	"agent-owner": {AgentManage, DirectoryRead, ToolRegister, MCPRegister, PolicyDraft, A2AGrant, MarketplaceApprove},
 	"auditor":     {AuditRead, DirectoryRead},
-	// security-lead never makes and never reads datasets: it only approves beyond the cap.
-	"security-lead": {BreakGlassApproveBeyondCap},
+	// security-lead never makes and never reads datasets: it approves beyond the cap and, in incident response,
+	// ends another person's sessions (console P0-3).
+	"security-lead": {BreakGlassApproveBeyondCap, SessionManage},
 	// change-approver checks every maker-checker kind and reads only what it decides.
 	"change-approver": {ChangeRequestDecide},
 }

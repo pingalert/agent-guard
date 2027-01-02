@@ -119,8 +119,9 @@ paths:
   # invoke time (AGP_RISK_CONTEXT=enabled). Operator-declared agent trust and
   # per-tool-version blast radius change only through a two-person proposal: a human proposes,
   # a DIFFERENT human approves; the approval writes the value, its audit row and the
-  # agp.risk.context.changed event in one transaction. agp.identity; agent.manage; human
-  # (USER) principals only (any other principal is 403 human_principal_required). With
+  # agp.risk.context.changed event in one transaction. agp.identity; agent.manage to propose
+  # and read, riskcontext.approve to approve, riskcontext.reject to reject; human (USER)
+  # principals only (any other principal is 403 human_principal_required). With
   # agp.identity off every path is an indistinguishable 404; another tenant's resources are the
   # same 404. The gateway uses the worst case (trust 0, blast radius 5) for any missing, stale or
   # unreadable value, each factor independently.
@@ -321,7 +322,7 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: Approve a pending proposal as a second human; writes the value, audit and agp.risk.context.changed atomically
+      summary: Approve a pending proposal as a second human (agp.identity; riskcontext.approve); writes the value, audit and agp.risk.context.changed atomically
       parameters:
         - name: id
           in: path
@@ -350,7 +351,7 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403':
-          description: The approver is the proposer (self_approval), lacks agent.manage, or is not a human principal
+          description: The approver is the proposer (self_approval), lacks riskcontext.approve, or is not a human principal
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404':
           description: agp.identity off, or no such proposal (or subject) in the caller's tenant
@@ -367,7 +368,7 @@ paths:
       security:
         - sessionCookie: []
           csrfToken: []
-      summary: Reject a pending proposal; no value changes
+      summary: Reject a pending proposal (agp.identity; riskcontext.reject); no value changes
       parameters:
         - name: id
           in: path
@@ -396,7 +397,7 @@ paths:
           description: Missing or invalid caller credentials
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '403':
-          description: Caller lacks agent.manage, or is not a human principal
+          description: Caller lacks riskcontext.reject (an agent-owner holds it only on a trust proposal of an agent it covers), or is not a human principal
           content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
         '404':
           description: agp.identity off, or no such proposal in the caller's tenant

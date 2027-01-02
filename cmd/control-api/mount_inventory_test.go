@@ -656,10 +656,11 @@ func TestMountInventoryComplete(t *testing.T) {
 // conditionalMounts are inventory constructors that are built only when their own variables
 // are set (each reason names the variable); every other entry must be built by fullComposition.
 var conditionalMounts = map[string]string{
-	"shared/kill.NewHandler":           "kill publisher configured: CONTROL_API_KILL_SIGNING_KEY_FILE, _KEY_ID, _FALLBACK_DIR",
-	"shared/identity/scim.NewHandler":  "CONTROL_API_SCIM=enabled",
-	"shared/ssf.NewHandler":            "CONTROL_API_SSF_RECEIVER=enabled with the kill publisher configured (ssf_receiver.go)",
-	"exec/modelgw.NewInjectionHandler": "CONTROL_API_INJECTION_MODEL with the model gateway composed (S3, injection_classify.go)",
+	"shared/kill.NewHandler":               "kill publisher configured: CONTROL_API_KILL_SIGNING_KEY_FILE, _KEY_ID, _FALLBACK_DIR",
+	"shared/identity/scim.NewHandler":      "CONTROL_API_SCIM=enabled",
+	"shared/identity/scim.NewTokenHandler": "CONTROL_API_SCIM=enabled",
+	"shared/ssf.NewHandler":                "CONTROL_API_SSF_RECEIVER=enabled with the kill publisher configured (ssf_receiver.go)",
+	"exec/modelgw.NewInjectionHandler":     "CONTROL_API_INJECTION_MODEL with the model gateway composed (S3, injection_classify.go)",
 }
 
 // unassignedPending are inventory constructors no compose code assigns yet, each with the task
@@ -798,8 +799,11 @@ func TestMountInventoryPacks(t *testing.T) {
 		"modules/governance/sre.NewCostRollupHandler": {"agp.sre"}, "shared/audit.Register": nil, "modules/governance/sod/policyadvisor.NewHandler": {"agp.policy"},
 		"modules/governance/verdicts.NewHandler":         {"agp.policy"},
 		"modules/governance/sod/policystudio.NewHandler": {"agp.policy"},
-		"shared/tenancy.NewHandler":                      nil, "shared/tenancy.NewLifecycleHandler": nil, "shared/kill.NewHandler": nil, "shared/directory.NewHandler": nil, "shared/rbac/binding.NewHandler": nil, "shared/audit/decisionlog.NewHandler": {"agp.policy"}, "modules/governance/compliance.NewHandler": {"agp.policy"},
-		"shared/identity.NewHandler": nil, "shared/identity/scim.NewHandler": nil, "shared/statuspage.Handler": nil,
+		"shared/tenancy.NewHandler":                      nil, "shared/tenancy.NewLifecycleHandler": nil, "shared/kill.NewHandler": nil, "shared/directory.NewHandler": nil, "shared/rbac/rolemap.NewHandler": nil, "shared/rbac/binding.NewHandler": nil, "shared/audit/decisionlog.NewHandler": {"agp.policy"}, "modules/governance/compliance.NewHandler": {"agp.policy"},
+		"shared/identity.NewHandler": nil, "shared/identity.NewSetupStatusHandler": nil, "shared/identity/scim.NewHandler": nil, "shared/identity/scim.NewTokenHandler": nil, "shared/identity/setup.NewHandler": nil, "shared/statuspage.Handler": nil,
+		"shared/identity.NewPrincipalSessionsHandler": nil,
+		"shared/identity.NewProviderHandler":          nil,
+		"shared/directory.NewPersonHandler":           nil,
 		"shared/telemetry.Readiness":                  nil,
 		"shared/ssf.NewHandler":                       nil,
 		"modules/governance/eventsub.NewHandler":      {"agp.core"},
@@ -882,7 +886,7 @@ func TestUnconfiguredDependency503(t *testing.T) {
 	for _, id := range composedPackIDs() {
 		ents.set(tenantA, string(id), "enabled")
 	}
-	for _, pattern := range []string{"GET /v1/agents", "POST /v1/kill", "GET /v1/approvals", "GET /v1/change-requests", "GET /scim/v2/Users/{id}"} {
+	for _, pattern := range []string{"GET /v1/agents", "POST /v1/kill", "GET /v1/approvals", "GET /v1/change-requests", "GET /scim/v2/Users/{id}", "GET /v1/identity/scim-tokens"} {
 		method, path := concrete(pattern)
 		w := do(comp.handler, sessionRequest(method, path, `{}`, csrfA))
 		if w.Code != http.StatusServiceUnavailable {

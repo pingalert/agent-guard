@@ -241,8 +241,13 @@ run_seed() {
 # login page (deploy/local/oidc-mock/login.html, the seven Acme buttons) cannot carry it. `seed.py login-page` writes
 # the page the mock serves (the gitignored login.generated.html, which init-env seeded with the static copy) from the
 # seeder ledger: the static page plus Noah. The mock reads its login page at start, so it is restarted, and only
-# when the page was written (the first start, or after --clean); an unchanged page restarts nothing. It never fails
-# the start: the stack is up either way, and the message says what to run again.
+# when the page was written (the first start, or after --clean); an unchanged page restarts nothing. A page written
+# means Northwind was created after control-api booted, and control-api seeds role-map.json only into the tenants that
+# exist at boot, so control-api is restarted with it (Noah, an operator, has no role in Northwind until then), and
+# the start waits for its readiness as wait_healthy does:
+# a control-api that does not answer /readyz after the restart fails the start, with its logs.
+# A page problem or a restart command that fails is a warning naming what to run; the stack stays up. The status
+# summary always names the control-api restart, so a first start interrupted after the page was written is recoverable.
 northwind_login() {
   if [[ $seed_mode == none ]]; then
     say "Northwind sign-in page not made (--no-seed)"
@@ -256,9 +261,14 @@ northwind_login() {
   fi
   printf '    %s\n' "$line"
   if [[ $line == written* ]]; then
-    say "restarting the OIDC mock so it serves the new page"
+    say "restarting the OIDC mock so it serves the new page, and control-api so it seeds Northwind's role mapping"
     docker restart "$(project)-oidc-mock-1" >/dev/null ||
       printf 'demo: warning: the OIDC mock was not restarted; Noah'"'"'s button appears after: docker restart %s-oidc-mock-1\n' "$(project)" >&2
+    if docker restart "$(project)-control-api-1" >/dev/null; then
+      wait_urls control-api http://127.0.0.1:18080/readyz
+    else
+      printf 'demo: warning: control-api was not restarted; Noah has a role in Northwind after: docker restart %s-control-api-1\n' "$(project)" >&2
+    fi
   fi
 }
 
@@ -376,6 +386,7 @@ EOF
   if stack_up; then
     printf '\nTenants\n'
     "${seed[@]}" tenants
+    printf '\nNoah has no role in Northwind? docker restart %s-control-api-1\n' "$(project)"
     printf '\nDemo seed marker: %s\n' "$("${seed[@]}" marker)"
     printf '\nKill records (key, scope, status, id; the console lists them, GET /v1/kill)\n'
     "${seed[@]}" kills || printf '  (could not read the kill records)\n'

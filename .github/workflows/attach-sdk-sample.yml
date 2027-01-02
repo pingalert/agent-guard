@@ -28,7 +28,7 @@ jobs:
         run: |
           export PATH="$VERSION_CHECK_HOME/bin:$VERSION_CHECK_HOME/node/bin:/usr/local/bin:/usr/bin:/bin"
           test "$(node --version)" = v24.21.0
-          test "$(corepack pnpm --version)" = 12.4.2
+          test "$(corepack pnpm --version)" = 12.29.0
       # Python SDK unit tests against a recorded server. Standard
       # library only; no third-party Python package is installed.
       - name: Python SDK recorded-server unit tests

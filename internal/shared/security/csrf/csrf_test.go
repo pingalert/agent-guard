@@ -128,6 +128,28 @@ func (m *memStore) DeleteSession(_ context.Context, id string) error {
 	return nil
 }
 
+// ListSessions is identity.SessionStore's (console P0-2); the CSRF suite never lists sessions.
+func (m *memStore) ListSessions(context.Context, string, string) ([]identity.Session, error) {
+	return nil, errors.New("not used")
+}
+
+// EachSession is identity.SessionStore's (console P0-2); the CSRF suite never revokes sessions.
+func (m *memStore) EachSession(context.Context, string, string, func(identity.Session) error) error {
+	return errors.New("not used")
+}
+
+// RefreshSession writes back a session that is still stored (console P0-2), as PutSession does.
+func (m *memStore) RefreshSession(_ context.Context, s identity.Session, _ time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[s.ID]; !ok {
+		return identity.ErrSessionGone
+	}
+	m.sessions[s.ID] = s
+	m.writes++
+	return nil
+}
+
 func (m *memStore) PutOpaque(_ context.Context, key, value string, _ time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

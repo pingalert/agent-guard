@@ -241,8 +241,8 @@ func TestObservedToolRequiresExactVersionToken(t *testing.T) {
 		{"node extra output", "node", "24.21.0", "v24.21.0 v25.0.0", false},
 		{"node unapproved prerelease", "node", "24.21.0", "v24.21.0-rc.1", false},
 		{"node unapproved metadata", "node", "24.21.0", "v24.21.0+evil", false},
-		{"pnpm exact", "pnpm", "12.4.2", "12.4.2", true},
-		{"pnpm longer patch", "pnpm", "12.4.2", "12.4.20", false},
+		{"pnpm exact", "pnpm", "12.29.0", "12.29.0", true},
+		{"pnpm longer patch", "pnpm", "12.29.0", "12.29.00", false},
 		{"helm publisher build", "helm", "4.3.0", "v4.3.0+gbec5b06", true},
 		{"helm unapproved build", "helm", "4.3.0", "v4.3.0+evil", false},
 		{"helm unapproved prerelease", "helm", "4.3.0", "v4.3.0-rc.1+gbec5b06", false},
@@ -611,13 +611,13 @@ func TestLockImporterAcceptsGeneratedTwoDocumentFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if locked["packageManagerDependencies/pnpm"] != [2]string{"12.4.2", "12.4.2"} || locked["dependencies/react"] != [2]string{"19.3.0", "19.3.0"} {
+	if locked["packageManagerDependencies/pnpm"] != [2]string{"12.29.0", "12.29.0"} || locked["dependencies/react"] != [2]string{"19.3.0", "19.3.0"} {
 		t.Fatalf("wrong effective pins: %v", locked)
 	}
 }
 
 func TestLockImporterRejectsSingleHandMergedDocument(t *testing.T) {
-	lock := "lockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.4.2\n        version: 12.4.2\n    dependencies:\n      react:\n        specifier: 19.3.0\n        version: 19.3.0\npackages:\n"
+	lock := "lockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.29.0\n        version: 12.29.0\n    dependencies:\n      react:\n        specifier: 19.3.0\n        version: 19.3.0\npackages:\n"
 	if _, err := lockImporter(lock); err == nil {
 		t.Fatal("single hand-merged document is not a usable pnpm 12 lock")
 	}
@@ -653,22 +653,49 @@ func TestLockImporterReadsSecondDocumentPin(t *testing.T) {
 
 func TestVersionContractRejectsWrongResolvedManager(t *testing.T) {
 	root := fixture(t)
-	replace(t, root, "pnpm-lock.yaml", "version: 12.4.2", "version: 12.3.0")
+	replace(t, root, "pnpm-lock.yaml", "version: 12.29.0", "version: 12.3.0")
 	assertRejects(t, root, "pnpm resolved")
 }
 
-// pinned to next 16.4.6.
-func TestVersionContractRejectsModifiedNextIntegrity(t *testing.T) {
+// pnpmPackageManager is the root packageManager: the approved pnpm with its publisher digest.
+const pnpmPackageManager = "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871"
+
+func TestVersionContractRejectsModifiedPnpmIntegrity(t *testing.T) {
 	root := fixture(t)
-	replace(t, root, "pnpm-lock.yaml", "sha512-QZJiYhaZLJMo2KpkQGQIwvmd79WVsAWeYIU554a8d7zArS3si/IRy3lBNV/rtYhE70oLwdLYhPAXLPx8HwcwtA==", "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")
-	assertRejects(t, root, "next@16.4.6 integrity")
+	replace(t, root, "pnpm-lock.yaml", approvedPnpmIntegrity, "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")
+	assertRejects(t, root, "pnpm@12.29.0 integrity")
 }
 
-// the vulnerable 16.3.5 (GHSA-vcvr-r3jv-pc5j) must not satisfy the contract.
-func TestVersionContractRejectsVulnerableNext(t *testing.T) {
+func TestVersionContractRejectsPackageManagerWithoutDigest(t *testing.T) {
 	root := fixture(t)
-	replace(t, root, "package.json", `"next": "16.4.6"`, `"next": "16.3.5"`)
-	assertRejects(t, root, `next in package.json: expected "16.4.6", got "16.3.5"`)
+	replace(t, root, "package.json", `"`+pnpmPackageManager+`"`, `"pnpm@12.29.0"`)
+	assertRejects(t, root, `pnpm in package.json: expected "`+pnpmPackageManager+`", got "pnpm@12.29.0"`)
+}
+
+// The versions GHSA-jg5c-8mvg-5wph affects must not satisfy the contract, even when every file agrees.
+func TestVersionContractRejectsVulnerablePnpm(t *testing.T) {
+	root := fixture(t)
+	replace(t, root, toolchainpin.Path, `"pnpm" = "12.29.0"`, `"pnpm" = "12.9.0"`)
+	replace(t, root, ".tool-versions", "pnpm 12.29.0", "pnpm 12.9.0")
+	replace(t, root, "package.json", pnpmPackageManager, "pnpm@12.9.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871")
+	replace(t, root, "pnpm-lock.yaml", "specifier: 12.29.0\n        version: 12.29.0", "specifier: 12.9.0\n        version: 12.9.0")
+	assertRejects(t, root, "pnpm: expected the approved version 12.29.0, got 12.9.0")
+}
+
+// the next tarball is pinned by integrity.
+func TestVersionContractRejectsModifiedNextIntegrity(t *testing.T) {
+	root := fixture(t)
+	replace(t, root, "pnpm-lock.yaml", "sha512-B70cRnJcU6bYtTNOp3dA2kQypTQ1hLvqUvKqK/nsuRDXOj6dMpsC3KLk2AFCE3ZAM22/9ZRRbnOkuonQN4k1tA==", "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")
+	assertRejects(t, root, "next@16.5.3 integrity")
+}
+
+// 16.5.1 is the last release that the advisories of 2026-12-15 affect; 16.3.5 has GHSA-vcvr-r3jv-pc5j.
+func TestVersionContractRejectsVulnerableNext(t *testing.T) {
+	for _, version := range []string{"16.5.1", "16.3.5"} {
+		root := fixture(t)
+		replace(t, root, "package.json", `"next": "16.5.3"`, `"next": "`+version+`"`)
+		assertRejects(t, root, `next in package.json: expected "16.5.3", got "`+version+`"`)
+	}
 }
 
 func TestIntegrationPnpmRejectsModifiedNextTarball(t *testing.T) {
@@ -689,6 +716,13 @@ func TestIntegrationPnpmRejectsModifiedNextTarball(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(string(output)), "integrity") && !strings.Contains(strings.ToLower(string(output)), "checksum") {
 		t.Fatalf("unexpected pnpm error (not integrity): %v %s", err, output)
+	}
+	// The refusal must be the tampered next tarball, not the package manager's own packages.
+	if !strings.Contains(string(output), "next") && !strings.Contains(string(output), "sha512-AAAA") {
+		t.Fatalf("pnpm refused something other than the tampered next tarball: %s", output)
+	}
+	if strings.Contains(string(output), "@pnpm/exe") || strings.Contains(string(output), "pnpm@"+approvedPnpmVersion) {
+		t.Fatalf("pnpm refused its own packages, not the tampered next tarball: %s", output)
 	}
 }
 
@@ -749,13 +783,13 @@ func TestSuccessfulImageResolutionReportStillRequiresFixtureChartAndQA(t *testin
 
 func TestVersionContractRejectsDecoyImporter(t *testing.T) {
 	root := fixture(t)
-	replace(t, root, "pnpm-lock.yaml", "specifier: 12.4.2", "specifier: 12.x")
+	replace(t, root, "pnpm-lock.yaml", "specifier: 12.29.0", "specifier: 12.x")
 	path := filepath.Join(root, "pnpm-lock.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, append(data, []byte("decoy:\n  pnpm:\n    specifier: 12.4.2\n    version: 12.4.2\n")...), 0644); err != nil {
+	if err := os.WriteFile(path, append(data, []byte("decoy:\n  pnpm:\n    specifier: 12.29.0\n    version: 12.29.0\n")...), 0644); err != nil {
 		t.Fatal(err)
 	}
 	assertRejects(t, root, "pnpm-lock.yaml")
@@ -763,7 +797,7 @@ func TestVersionContractRejectsDecoyImporter(t *testing.T) {
 
 func TestVersionContractRejectsFloatingPackageDependency(t *testing.T) {
 	root := fixture(t)
-	replace(t, root, "package.json", `"pnpm@12.4.2"`, `"pnpm@12.4.2","dependencies":{"extra":"^1.0.0"}`)
+	replace(t, root, "package.json", `"`+pnpmPackageManager+`"`, `"`+pnpmPackageManager+`","dependencies":{"extra":"^1.0.0"}`)
 	assertRejects(t, root, "extra")
 }
 

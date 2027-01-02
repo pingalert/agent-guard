@@ -3,26 +3,34 @@ package main
 // SCIM composition (3-4). With CONTROL_API_SCIM=enabled mountShared
 // assigns scim.NewHandler over these adapters:
 //
-//   - scimTokenDir: the bearer lookup. scim.BearerSecretName(token) is "scim/token/<sha256 hex>";
-//     the file <dir>/<hex> (a key of the mounted token Secret) holds the tenant UUIDv7. Only that
-//     exact name grammar is read, so no request input becomes a path.
+//   - scimBearerLookup: the bearer lookup. scim.BearerSecretName(token) is
+//     "scim/token/<sha256 hex>". The scim_tokens table (tokens minted through the API) decides first:
+//     a live row admits, a revoked row refuses. Only a digest no row holds goes on to scimTokenDir,
+//     the optional token Secret directory, whose file <dir>/<hex> holds the tenant UUIDv7 (only that
+//     exact name grammar is read, so no request input becomes a path). While the table or the file
+//     cannot be read nobody can tell whether the bearer is good: scim.ErrUnavailable, which the handler
+//     answers with 503. The lookup runs before any authentication, so at most scimResolveSlots run at
+//     once per replica, each for at most scimResolveTimeout.
 //   - scimAuditSink: one tenant-bound transaction with a replay pre-check, the audit row and the
 //     outbox event (the outbox requires the audit row in the same transaction, 0004_outbox). The
 //     key is derived from the principal id and its recorded deactivation instant, so a retry of
 //     one deprovision is a replay and a deprovision after reactivation is audited again. For a
 //     user it also records the pending deprovision cascade row (governance 0033); a
-//     failed insert fails the transaction.
-//   - loginResolver: the user's login principal, minted from the OIDC issuer (as the
+//     failed insert fails the transaction. A replay that brings logins no cascade covers yet records
+//     a further row for them (governance 0056).
+//   - loginResolver: the user's login principals, minted from the OIDC issuer (as the
 //     adapter puts it in the claims) and the external id as subject, so the deprovision revokes
-//     that principal's sessions too and the cascade (deprovision_cascade.go) revokes its grants
-//     and approvals.
+//     their sessions too and the cascade (deprovision_cascade.go) revokes their grants
+//     and approvals. Logins that signed in as the entry under another subject are only reported:
+//     the entry may have been another person's then. The revoker also ends every session whose
+//     subject or user name leads to the entry, whatever id it is kept under.
 //   - scimLoginGate: the per-request check that refuses a session whose principal SCIM has
 //     deactivated. Login sessions are keyed by a principal id minted from issuer and subject,
-//     never the SCIM id, so the revoker reaches them only through loginResolver (when the
-//     external id is the OIDC subject); the gate matches the session's subject
-//     against external_id, else its user name, and caches each resolution per session id for
-//     loginGateTTL (a deprovision takes effect within 60 seconds; at most one query per session
-//     per minute). GET /auth/session applies the same gate (sessionAdmit).
+//     never the SCIM id; the gate matches the session's subject
+//     against external_id, else its user name, else asks whether a cascade of an inactive user
+//     covers the login, and caches each resolution per session id for loginGateTTL (a deprovision
+//     takes effect within 60 seconds; at most two queries per session per minute).
+//     GET /auth/session applies the same gate (sessionAdmit).
 //   - scimMetrics and scimLog: bounded labels only; no tenant, principal or name.
 
 import (
@@ -33,9 +41,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"log/slog"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,6 +76,16 @@ const (
 	scimAuditResource    = "principal"
 	scimPolicyBundle     = "unbound"
 	sessionRefusedAction = "identity.session.refused"
+	// scimSessionsEndedAction: a change of names ended sessions (a deactivation has its own row).
+	scimSessionsEndedAction = "identity.principal.sessions_ended"
+	// scimLoginsAddedAction: logins that were proven after the deactivation got a cascade of their own.
+	scimLoginsAddedAction = "identity.principal.logins_deprovisioned"
+
+	// scimResolveTimeout bounds one table lookup of a SCIM bearer (the kill.DefaultReadTimeout precedent).
+	scimResolveTimeout = 2 * time.Second
+	// scimResolveSlots bounds the table lookups in flight per replica: a bearer is looked up before any
+	// authentication, on the shared tenancy_app pool.
+	scimResolveSlots = 8
 )
 
 var scimTokenName = regexp.MustCompile(`^scim/token/[0-9a-f]{64}$`)
@@ -79,10 +100,64 @@ func (d scimTokenDir) Get(_ context.Context, name string) ([]byte, error) {
 		return nil, errors.New("scim token unknown")
 	}
 	v, err := readSecretFile(filepath.Join(string(d), strings.TrimPrefix(name, scimTokenPrefix)))
-	if err != nil || v == "" {
-		return nil, errors.New("scim token unavailable")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, tokenStoreDown()
+	}
+	if v == "" {
+		return nil, errors.New("scim token unknown")
 	}
 	return []byte(v), nil
+}
+
+// tokenStoreDown logs, without digest, tenant or label, and returns that a bearer could not be looked up.
+func tokenStoreDown() error {
+	log.Print("scim token store unavailable")
+	return fmt.Errorf("scim token store: %w", scim.ErrUnavailable)
+}
+
+// scimTokenResolver is scim.TokenStore's Resolve (a fake in unit tests).
+type scimTokenResolver interface {
+	Resolve(ctx context.Context, digest string) (string, error)
+}
+
+// scimBearerLookup is the SCIM bearer lookup: the scim_tokens table first, then the token directory. Only a
+// digest no table row holds reaches the directory. A bearer that is unknown or revoked is refused, with nothing that
+// tells the two apart; a table that cannot answer in time is scim.ErrUnavailable. slots bounds the lookups in flight and
+// wait each lookup (scimHandlerDeps sets both).
+type scimBearerLookup struct {
+	table scimTokenResolver
+	dir   scimTokenDir
+	slots chan struct{}
+	wait  time.Duration
+}
+
+var _ secrets.SecretProvider = scimBearerLookup{}
+
+func (l scimBearerLookup) Get(ctx context.Context, name string) ([]byte, error) {
+	if !scimTokenName.MatchString(name) {
+		return nil, errors.New("scim token unknown")
+	}
+	if l.table == nil || l.slots == nil {
+		return nil, tokenStoreDown()
+	}
+	ctx, cancel := context.WithTimeout(ctx, l.wait)
+	defer cancel()
+	select {
+	case l.slots <- struct{}{}:
+		defer func() { <-l.slots }()
+	case <-ctx.Done():
+		return nil, tokenStoreDown()
+	}
+	tenant, err := l.table.Resolve(ctx, strings.TrimPrefix(name, scimTokenPrefix))
+	switch {
+	case err == nil:
+		return []byte(tenant), nil
+	case errors.Is(err, scim.ErrTokenUnknown):
+		return l.dir.Get(ctx, name)
+	case errors.Is(err, scim.ErrTokenRevoked):
+		return nil, errors.New("scim token refused")
+	}
+	return nil, tokenStoreDown()
 }
 
 // scimOutboxKey is the deprovision's audit and outbox idempotency key (spec §3 as amended by
@@ -101,21 +176,60 @@ func scimDigest(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// scimAuditSink is scim.AuditSink over audit.AuditWriter and events.OutboxWriter.
-type scimAuditSink struct{ db *sql.DB }
+// scimAuditSink is scim.AuditSink over audit.AuditWriter and events.OutboxWriter. metrics, when set, counts the logins
+// of each committed deprovision.
+type scimAuditSink struct {
+	db      *sql.DB
+	metrics *compositionMetrics
+}
 
 var _ scim.AuditSink = scimAuditSink{}
 
+// Results of control_api_scim_deprovision_logins_total: logins a cascade covers, logins left to an operator, and
+// deactivations of a person without either.
+const (
+	loginsCovered = "covered"
+	loginsUnclear = "unclear"
+	loginsNone    = "none"
+)
+
+// deprovisionLoginResults is the counter's closed label set.
+var deprovisionLoginResults = []string{loginsCovered, loginsUnclear, loginsNone}
+
+// count tells the operator, without an id or a name, how many logins a committed deprovision covers and how many it left.
+func (s scimAuditSink) count(covered, unclear int) {
+	add := func(result string, n int) {
+		if s.metrics != nil && n > 0 {
+			s.metrics.scimDeprovisionLogins.WithLabelValues(result).Add(float64(n))
+		}
+	}
+	add(loginsCovered, covered)
+	add(loginsUnclear, unclear)
+	if unclear > 0 {
+		slog.Warn("identity.deprovision_logins_unclear", "covered", covered, "unclear", unclear)
+	} else if covered == 0 {
+		add(loginsNone, 1)
+	}
+}
+
 // Record writes the deprovision audit row and outbox event in one tenant-bound transaction. A
 // second Record for the same deactivation of the same principal (a replay, or a retry after
-// MarkAudited failed) finds the committed event and writes nothing. A principal that is active,
+// MarkAudited failed) finds the committed event and writes nothing, unless it brings a login no
+// cascade of the deactivation covers: that login gets an audit row and a cascade row, without a
+// second event. A principal that is active,
 // absent or has no recorded deactivation instant is an error. Any failure is
 // scim.ErrUnavailable, so the deprovision answers 503 and the principal is not marked audited.
 func (s scimAuditSink) Record(ctx context.Context, rec scim.AuditRecord) error {
 	if err := s.record(ctx, rec); err != nil {
+		deprovisionUnrecorded(ctx, "record", err)
 		return scim.ErrUnavailable
 	}
 	return nil
+}
+
+// deprovisionUnrecorded says why a deprovision is answered 503 here: the step and the kind of cause, without an id.
+func deprovisionUnrecorded(ctx context.Context, op string, err error) {
+	slog.Warn("identity.deprovision_unrecorded", "op", op, "cause", identity.DatabaseCause(ctx, err))
 }
 
 func (s scimAuditSink) record(ctx context.Context, rec scim.AuditRecord) error {
@@ -146,28 +260,57 @@ func (s scimAuditSink) record(ctx context.Context, rec scim.AuditRecord) error {
 	if err = tenancy.BindTx(ctx, tx); err != nil {
 		return err
 	}
-	var deactivatedAt sql.NullTime
-	if err = tx.QueryRowContext(ctx, `SELECT deactivated_at FROM principals WHERE id = $1 AND tenant_id = $2 AND NOT active`,
-		rec.PrincipalID, rec.TenantID).Scan(&deactivatedAt); err != nil {
+	// The lock makes two requests for one person one after the other, so that no login gets two cascades.
+	var (
+		deactivatedAt sql.NullTime
+		audited       bool // an earlier attempt came past its count
+	)
+	if err = tx.QueryRowContext(ctx, `SELECT deactivated_at, audited FROM principals WHERE id = $1 AND tenant_id = $2 AND NOT active FOR NO KEY UPDATE`,
+		rec.PrincipalID, rec.TenantID).Scan(&deactivatedAt, &audited); err != nil {
 		return err
 	}
 	if !deactivatedAt.Valid {
 		return errors.New("principal has no recorded deactivation")
 	}
 	key := scimOutboxKey(rec.TenantID, rec.PrincipalID, deactivatedAt.Time)
-	var one int
-	switch err = tx.QueryRowContext(ctx, `SELECT 1 FROM outbox_events WHERE idempotency_key = $1`, key).Scan(&one); {
-	case err == nil:
-		return nil // replay: the first commit holds both rows
-	case !errors.Is(err, sql.ErrNoRows):
+	var replay bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM outbox_events WHERE idempotency_key = $1) OR EXISTS (
+		SELECT 1 FROM principal_deprovision_cascades WHERE tenant_id = $2 AND scim_principal_id = $3 AND deactivated_at = $4)`,
+		key, rec.TenantID, rec.PrincipalID, deactivatedAt.Time).Scan(&replay); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(map[string]string{
+	untold := 0
+	if replay { // the first commit holds the event, the audit row and the first cascade
+		if !rec.User {
+			return nil
+		}
+		// A login that an earlier part settled is neither covered again nor named as left.
+		for _, logins := range []*[]string{&rec.Logins.Theirs, &rec.Logins.Unclear} {
+			if *logins, err = deprovision.UncoveredTx(ctx, tx, rec.PrincipalID, *logins); err != nil {
+				return err
+			}
+		}
+		if !audited { // the attempt that committed may have ended before it told anybody
+			untold = len(rec.Logins.Unclear)
+		}
+		if len(rec.Logins.Theirs) == 0 {
+			if untold > 0 {
+				s.count(0, untold)
+			}
+			return nil
+		}
+		rec.Action = scimLoginsAddedAction
+	}
+	fields := map[string]string{
 		// Strings only: audit_crypto.payload_safe refuses JSON numbers (P0 quirk).
 		"revoked_sessions": strconv.Itoa(rec.Revoked),
 		"principal_sha256": scimDigest(rec.PrincipalID),
 		"envelope_sha256":  scimDigest(string(rec.Envelope)),
-	})
+	}
+	if rec.User {
+		fields["logins"], fields["logins_unclear"] = strconv.Itoa(len(rec.Logins.Theirs)), strconv.Itoa(len(rec.Logins.Unclear))
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
@@ -178,9 +321,11 @@ func (s scimAuditSink) record(ctx context.Context, rec scim.AuditRecord) error {
 	}); err != nil {
 		return err
 	}
-	event.Idempotencykey = key
-	if err = (events.OutboxWriter{}).AddTx(ctx, tx, event); err != nil {
-		return err
+	if !replay {
+		event.Idempotencykey = key
+		if err = (events.OutboxWriter{}).AddTx(ctx, tx, event); err != nil {
+			return err
+		}
 	}
 	if rec.User {
 		// the cascade row, in the deprovision's own transaction (one per committed
@@ -190,7 +335,7 @@ func (s scimAuditSink) record(ctx context.Context, rec scim.AuditRecord) error {
 			return fmt.Errorf("deprovision cascade id: %w", err)
 		}
 		cascade := deprovision.Request{ID: cascadeID, TenantID: rec.TenantID, SCIMPrincipalID: rec.PrincipalID,
-			DeactivatedAt: deactivatedAt.Time, LoginPrincipalID: rec.LoginPrincipalID, SessionsRevoked: rec.Revoked,
+			DeactivatedAt: deactivatedAt.Time, Logins: rec.Logins.Theirs, UnclearLogins: rec.Logins.Unclear, SessionsRevoked: rec.Revoked, Further: replay,
 			CreatedAt: time.Now().UTC()}
 		if err = deprovision.InsertTx(ctx, tx, cascade); err != nil {
 			return fmt.Errorf("deprovision cascade row: %w", err)
@@ -200,7 +345,61 @@ func (s scimAuditSink) record(ctx context.Context, rec scim.AuditRecord) error {
 		return err
 	}
 	committed = true
+	switch {
+	case replay:
+		s.count(len(rec.Logins.Theirs), untold)
+	case rec.User:
+		s.count(len(rec.Logins.Theirs), len(rec.Logins.Unclear))
+	}
 	return nil
+}
+
+// Uncovered reads, in one tenant-bound transaction, which logins no cascade of the principal's latest deactivation covers.
+func (s scimAuditSink) Uncovered(ctx context.Context, tenantID, principalID string, logins []string) ([]string, error) {
+	left, err := deprovision.Uncovered(ctx, s.db, tenantID, principalID, logins)
+	if err != nil {
+		deprovisionUnrecorded(ctx, "covered", err)
+		return nil, scim.ErrUnavailable
+	}
+	return left, nil
+}
+
+// RecordSessionsEnded appends one audit row, without an outbox event: a change of the principal's external id or user
+// name ends the sessions that only the old names lead to. The row holds a digest and a count, never a name or an id.
+func (s scimAuditSink) RecordSessionsEnded(ctx context.Context, tenantID, principalID string, sessions int) error {
+	if s.db == nil {
+		return scim.ErrUnavailable
+	}
+	payload, err := json.Marshal(map[string]string{"revoked_sessions": strconv.Itoa(sessions), "principal_sha256": scimDigest(principalID)})
+	if err != nil {
+		return scim.ErrUnavailable
+	}
+	if err = appendSCIMAudit(ctx, s.db, audit.Event{TenantID: tenantID, Actor: scimAuditActor, Action: scimSessionsEndedAction,
+		Resource: scimAuditResource, Outcome: "names_changed", Payload: payload}); err != nil {
+		return scim.ErrUnavailable
+	}
+	return nil
+}
+
+// appendSCIMAudit commits one audit row in a transaction of its own, bound to the event's tenant.
+func appendSCIMAudit(ctx context.Context, db *sql.DB, event audit.Event) error {
+	ctx, err := tenancy.WithTenant(ctx, event.TenantID)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = tenancy.BindTx(ctx, tx); err != nil {
+		return err
+	}
+	event.OccurredAt, event.RequestID, event.PolicyBundle = time.Now().UTC(), randomUUIDv7(), scimPolicyBundle
+	if _, err = (audit.AuditWriter{}).AppendTx(ctx, tx, event); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // traceIDFrom is the trace id of a W3C traceparent ("00-<trace>-<span>-<flags>"), or "".
@@ -214,8 +413,8 @@ func traceIDFrom(traceparent string) string {
 
 // loginGate decides whether a verified session's principal was deprovisioned (identity.go).
 type loginGate interface {
-	// Deprovisioned reports whether SCIM deactivated the session's principal and which column
-	// matched ("external_id" or "user_name"); an error never admits.
+	// Deprovisioned reports whether SCIM deactivated the session's principal and what matched
+	// ("external_id", "user_name" or "login"); an error never admits.
 	Deprovisioned(ctx context.Context, session identity.Session) (bool, string, error)
 	// RecordRefusal appends the identity.session.refused audit row.
 	RecordRefusal(ctx context.Context, session identity.Session, match string) error
@@ -232,18 +431,24 @@ type gateEntry struct {
 }
 
 // scimLoginGate resolves sessions through the principal store, caching each resolution per
-// session id for loginGateTTL. Errors are never cached.
+// session id for loginGateTTL. Errors are never cached. A session that leads to no entry is
+// refused too while its login is settled: its person is deactivated, and only an active entry
+// that the session leads to says that they are back.
 type scimLoginGate struct {
-	store loginStateReader
-	db    *sql.DB
-	now   func() time.Time
+	store   loginStateReader
+	settled func(ctx context.Context, tenantID, login string) (bool, error)
+	db      *sql.DB
+	now     func() time.Time
 
 	mu    sync.Mutex
 	cache map[string]gateEntry
 }
 
 func newSCIMLoginGate(store loginStateReader, db *sql.DB, now func() time.Time) *scimLoginGate {
-	return &scimLoginGate{store: store, db: db, now: now, cache: map[string]gateEntry{}}
+	settled := func(ctx context.Context, tenantID, login string) (bool, error) {
+		return deprovision.Settled(ctx, db, tenantID, login)
+	}
+	return &scimLoginGate{store: store, settled: settled, db: db, now: now, cache: map[string]gateEntry{}}
 }
 
 func (g *scimLoginGate) clock() time.Time {
@@ -276,6 +481,15 @@ func (g *scimLoginGate) resolve(ctx context.Context, session identity.Session) (
 	if err != nil {
 		return scim.LoginMatch{}, err
 	}
+	if match.Status == scim.LoginNoMatch {
+		settled, err := g.settled(ctx, session.TenantID, session.PrincipalID)
+		if err != nil {
+			return scim.LoginMatch{}, scim.ErrUnavailable
+		}
+		if settled {
+			match = scim.LoginMatch{Status: scim.LoginInactive, By: "login"}
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.cache) >= loginGateMaxEntries {
@@ -298,30 +512,12 @@ func (g *scimLoginGate) RecordRefusal(ctx context.Context, session identity.Sess
 	if g.db == nil {
 		return errors.New("audit database unavailable")
 	}
-	ctx, err := tenancy.WithTenant(ctx, session.TenantID)
-	if err != nil {
-		return err
-	}
-	tx, err := g.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = tenancy.BindTx(ctx, tx); err != nil {
-		return err
-	}
 	payload, err := json.Marshal(map[string]string{"match": match})
 	if err != nil {
 		return err
 	}
-	if _, err = (audit.AuditWriter{}).AppendTx(ctx, tx, audit.Event{
-		TenantID: session.TenantID, OccurredAt: time.Now().UTC(), Actor: "principal:" + scimDigest(session.PrincipalID),
-		Action: sessionRefusedAction, Resource: "session", Outcome: "deprovisioned", RequestID: randomUUIDv7(),
-		PolicyBundle: scimPolicyBundle, Payload: payload,
-	}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return appendSCIMAudit(ctx, g.db, audit.Event{TenantID: session.TenantID, Actor: "principal:" + scimDigest(session.PrincipalID),
+		Action: sessionRefusedAction, Resource: "session", Outcome: "deprovisioned", Payload: payload})
 }
 
 // scimKinds and scimResults are the closed label sets of control_api_scim_operations_total.
@@ -381,7 +577,7 @@ func (d *deps) sessionAdmit() func(context.Context, identity.Session) error {
 	if gate == nil {
 		return nil
 	}
-	auth := authenticator{sessions: sessionAuth{store: d.sessions, roles: d.cfg.roleMap}, gate: gate}
+	auth := authenticator{sessions: d.sessionResolver(), gate: gate}
 	if d.metrics != nil {
 		auth.refusals = d.metrics.scimLoginRefusals
 	}
@@ -417,28 +613,47 @@ func (d *deps) scimHandlerDeps() (scim.Deps, error) {
 		}
 		revoker = v
 	}
-	deps := scim.Deps{Secrets: scimTokenDir(d.cfg.scimTokensDir), Store: store, Sessions: revoker,
-		Audit: scimAuditSink{db: d.db}, Metrics: scimMetrics{m: d.metrics}, Log: scimLog{}}
+	lookup := scimBearerLookup{table: d.scimTokenResolver(), dir: scimTokenDir(d.cfg.scimTokensDir),
+		slots: make(chan struct{}, scimResolveSlots), wait: scimResolveTimeout}
+	deps := scim.Deps{Secrets: lookup, Store: store, Sessions: revoker,
+		Audit: scimAuditSink{db: d.db, metrics: d.metrics}, Metrics: scimMetrics{m: d.metrics}, Log: scimLog{}}
 	// the login resolver is nil only when no OIDC issuer is configured (no logins
 	// exist); its issuer is the one the OIDC adapter puts in the claims (trailing "/" trimmed).
 	if d.cfg.oidcIssuer != "" {
-		deps.Logins = loginResolver{store: d.sessions, issuer: strings.TrimRight(d.cfg.oidcIssuer, "/")}
+		deps.Logins = d.loginResolver()
 	}
 	deps.Cascade = d.deprovisionCascade()
+	deps.Synced = d.scimHealth() // P0-7: the last successful SCIM request
 	return deps, nil
 }
 
-// loginResolver is scim.LoginResolver over the session store: a SCIM user's login principal is
-// the id the login path minted for the claims issuer and the user's external id as subject
-// (identity.LookupLoginPrincipal). None recorded is ""; a store failure is ErrUnavailable (503).
+// loginResolver is scim.LoginResolver: a SCIM user's login principal is the id recorded in the tenant for the claims
+// issuer and the user's external id as subject (identity.PostgresLogins), so losing the session store does not lose
+// it; else, for a person who has not signed in since the records began, the id the session store holds
+// (identity.LookupLoginPrincipal). None is ""; a failure of either is ErrUnavailable (503).
 type loginResolver struct {
-	store  identity.SessionStore
-	issuer string
+	records identity.LoginRecords // nil without a database
+	store   identity.SessionStore
+	issuer  string
+}
+
+// loginResolver is the resolver of the configured OIDC issuer.
+func (d *deps) loginResolver() loginResolver {
+	return loginResolver{records: d.identityDeps().Logins, store: d.sessions, issuer: strings.TrimRight(d.cfg.oidcIssuer, "/")}
 }
 
 var _ scim.LoginResolver = loginResolver{}
 
-func (l loginResolver) LoginPrincipal(ctx context.Context, _, externalID string) (string, error) {
+func (l loginResolver) LoginPrincipal(ctx context.Context, tenantID, externalID string) (string, error) {
+	if l.records != nil {
+		id, found, err := l.records.Recorded(ctx, tenantID, l.issuer, externalID)
+		if err != nil {
+			return "", scim.ErrUnavailable
+		}
+		if found {
+			return id, nil
+		}
+	}
 	id, found, err := identity.LookupLoginPrincipal(ctx, l.store, l.issuer, externalID)
 	if err != nil {
 		return "", scim.ErrUnavailable
@@ -447,4 +662,38 @@ func (l loginResolver) LoginPrincipal(ctx context.Context, _, externalID string)
 		return "", nil
 	}
 	return id, nil
+}
+
+// EntryLogins adds to LoginPrincipal's answer for each external id, in their order, the sign-ins recorded for the entry
+// with that subject at an earlier issuer address, and lists those that nothing proves to be the person's.
+func (l loginResolver) EntryLogins(ctx context.Context, tenantID, entryID string, externalIDs []string) (scim.EntryLogins, error) {
+	var logins scim.EntryLogins
+	add := func(id string) {
+		if id != "" && len(logins.Theirs) < deprovision.MaxLogins && !slices.Contains(logins.Theirs, id) {
+			logins.Theirs = append(logins.Theirs, id)
+		}
+	}
+	for _, externalID := range externalIDs {
+		id, err := l.LoginPrincipal(ctx, tenantID, externalID)
+		if err != nil {
+			return scim.EntryLogins{}, err
+		}
+		add(id)
+	}
+	if l.records == nil {
+		return logins, nil
+	}
+	recorded, err := l.records.OfEntry(ctx, tenantID, entryID, l.issuer, externalIDs)
+	if err != nil {
+		return scim.EntryLogins{}, scim.ErrUnavailable
+	}
+	for _, id := range recorded.Theirs {
+		add(id)
+	}
+	for _, id := range recorded.Unclear {
+		if !slices.Contains(logins.Theirs, id) {
+			logins.Unclear = append(logins.Unclear, id)
+		}
+	}
+	return logins, nil
 }

@@ -116,6 +116,14 @@ func WithTimeout(d time.Duration) Option { return func(s *Service) { s.timeout =
 
 func WithLogger(l *slog.Logger) Option { return func(s *Service) { s.logger = l } }
 
+// WithConsequence supplies the Tool Gateway's high_consequence read: the operator-declared flag
+// of one tool version, true for a version without one, and an error when it cannot be read. The
+// views take an error as true, as the gateway does; a decision that needs the flag answers 503.
+// Without it (or with nil) every view's high_consequence is null and its co_approvals_needed is 0.
+func WithConsequence(read func(ctx context.Context, tenantID, capability string, toolVersion int) (bool, error)) Option {
+	return func(s *Service) { s.consequence = read }
+}
+
 // Service owns ApprovalRequest state. HTTP handlers never wait on humans: create starts
 // the Temporal wait and returns; approve/deny commit the decision and signal the wait.
 type Service struct {
@@ -137,6 +145,8 @@ type Service struct {
 	kill *kill.Guard
 	// cascadePage overrides cascadePageSize for this service (WithCascadePageSize; 0: the default).
 	cascadePage int
+	// consequence is the high_consequence read of the views and the decision (WithConsequence; nil: null).
+	consequence func(ctx context.Context, tenantID, capability string, toolVersion int) (bool, error)
 }
 
 func NewService(db *sql.DB, opts ...Option) *Service {
@@ -152,6 +162,62 @@ func (s *Service) enabled(ctx context.Context) bool {
 }
 
 func (s *Service) clock() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
+
+// highConsequence is the consequence flag of one tool version for a view (true when it cannot be read), or nil
+// without a source.
+func (s *Service) highConsequence(ctx context.Context, tenantID, capability string, toolVersion int) *bool {
+	if s.consequence == nil {
+		return nil
+	}
+	high, err := s.consequence(ctx, tenantID, capability, toolVersion)
+	high = high || err != nil
+	return &high
+}
+
+// view fills the held-call facts of one answer, in the answer's own tenant-bound transaction
+// and before it commits. A read that fails is ErrUnavailable and nothing of the answer commits.
+func (s *Service) view(ctx context.Context, tx *sql.Tx, r ApprovalRequest) (ApprovalRequest, error) {
+	views, err := s.views(ctx, tx, []ApprovalRequest{r})
+	if err != nil {
+		return ApprovalRequest{}, err
+	}
+	return views[0], nil
+}
+
+// views is view for each item, with a constant number of reads: one batched read per kind of
+// fact (viewFactsOf) and one consequence read per distinct tool version. A failed read is logged
+// as hitl.view_read_failed with its step and no ids, and is ErrUnavailable.
+func (s *Service) views(ctx context.Context, tx *sql.Tx, items []ApprovalRequest) ([]ApprovalRequest, error) {
+	type toolKey struct {
+		capability string
+		version    int
+	}
+	highs := map[toolKey]*bool{}
+	flags := make([]*bool, len(items))
+	needOwners := map[string]bool{}
+	for i, r := range items {
+		key := toolKey{r.Capability, r.ToolVersion}
+		high, seen := highs[key]
+		if !seen {
+			high = s.highConsequence(ctx, r.TenantID, r.Capability, r.ToolVersion)
+			highs[key] = high
+		}
+		flags[i] = high
+		if high != nil && *high {
+			needOwners[r.ID] = true
+		}
+	}
+	facts, step, err := viewFactsOf(ctx, tx, items, needOwners)
+	if err != nil {
+		s.logger.WarnContext(ctx, "hitl.view_read_failed", "step", step)
+		return nil, ErrUnavailable
+	}
+	out := make([]ApprovalRequest, 0, len(items))
+	for i, r := range items {
+		out = append(out, withView(r, facts[r.ID], flags[i]))
+	}
+	return out, nil
+}
 
 func validTimeout(d time.Duration) bool {
 	return d >= time.Second && d <= 7*24*time.Hour && d%time.Second == 0
@@ -397,7 +463,11 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 		if err != nil {
 			return ApprovalRequest{}, storeErr(err)
 		}
-		return stored.ApprovalRequest, commit(tx)
+		answer, err := s.view(ctx, tx, stored.ApprovalRequest)
+		if err != nil {
+			return ApprovalRequest{}, err
+		}
+		return viewFor(actor, answer), commit(tx)
 	}
 	// The filed score is what the audit row reports; for an agent the row stores the recompute.
 	reported := n.riskScore
@@ -464,12 +534,16 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 	if err = s.emit(ctx, tx, scope, actor, now, "agp.approval.request", id, id, EventRequested, data); err != nil {
 		return ApprovalRequest{}, err
 	}
+	answer, err := s.view(ctx, tx, r.ApprovalRequest)
+	if err != nil {
+		return ApprovalRequest{}, err
+	}
 	// Start the wait inside the transaction window: a request that cannot be waited on is
 	// never committed. A start whose commit then fails finds no row and ends as missing.
 	if err = s.workflows.StartApproval(ctx, scope.TenantID, id, s.timeout); err != nil {
 		return ApprovalRequest{}, ErrUnavailable
 	}
-	return r.ApprovalRequest, commit(tx)
+	return viewFor(actor, answer), commit(tx)
 }
 
 // Get returns one request. An agent sees only a request it filed: another agent's is the
@@ -491,7 +565,11 @@ func (s *Service) Get(ctx context.Context, id string) (ApprovalRequest, error) {
 	if !visibleTo(actor, r) {
 		return ApprovalRequest{}, ErrNotFound
 	}
-	return r.ApprovalRequest, commit(tx)
+	answer, err := s.view(ctx, tx, r.ApprovalRequest)
+	if err != nil {
+		return ApprovalRequest{}, err
+	}
+	return viewFor(actor, answer), commit(tx)
 }
 
 // List is the inbox: every request of the tenant (optionally one state), oldest first.
@@ -512,6 +590,9 @@ func (s *Service) List(ctx context.Context, state string) ([]ApprovalRequest, er
 	items, err := listRows(ctx, tx, state)
 	if err != nil {
 		return nil, ErrUnavailable
+	}
+	if items, err = s.views(ctx, tx, items); err != nil {
+		return nil, err
 	}
 	return items, commit(tx)
 }
@@ -611,11 +692,11 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision, reason string) (
 	}
 	// a scoped denier (rbac.AllowedScoped) acts only on a request of an agent it covers, replays included.
 	if decision == DecisionDeny && !rbac.Allowed(actor.Role, actionDeny) {
-		owners, oerr := agentOwners(ctx, tx, r.RequesterPrincipalID, r.AgentRunID)
+		owners, oerr := agentOwners(ctx, tx, r.TenantID, r.RequesterPrincipalID, r.AgentRunID)
 		if oerr != nil {
 			return ApprovalRequest{}, ErrUnavailable
 		}
-		covered, cerr := binding.Covers(ctx, tx, scope.TenantID, actor.PrincipalID, actor.Role, owners)
+		covered, cerr := binding.Covers(ctx, tx, scope.TenantID, actor.PrincipalID, actor.Role, owners.ids)
 		if cerr != nil {
 			return ApprovalRequest{}, ErrUnavailable
 		}
@@ -624,7 +705,11 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision, reason string) (
 		}
 	}
 	if done {
-		return r.ApprovalRequest, commit(tx)
+		answer, err := s.view(ctx, tx, r.ApprovalRequest)
+		if err != nil {
+			return ApprovalRequest{}, err
+		}
+		return answer, commit(tx)
 	}
 	// Separation of duties: the principal whose call was refused never decides it.
 	if r.RequesterPrincipalID == actor.PrincipalID {
@@ -657,8 +742,24 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision, reason string) (
 			return ApprovalRequest{}, &ResultError{Reason: ReasonRunEnded}
 		}
 	}
+	found := directoryMatch{}
+	if decision == DecisionApprove {
+		if found, err = approverEntries(ctx, tx, r.TenantID, actor); err != nil {
+			return ApprovalRequest{}, s.approverUnread(ctx, actor, "directory")
+		}
+		// A high-consequence call is not decided by someone whose approval would not count: the request stays pending
+		// for another approver.
+		if err = s.admitDecision(ctx, tx, r, actor, found); err != nil {
+			return ApprovalRequest{}, err
+		}
+	}
 	if err = decide(ctx, tx, id, state, actor.PrincipalID, now); err != nil {
 		return ApprovalRequest{}, storeErr(err)
+	}
+	if decision == DecisionApprove {
+		if err = recordApprover(ctx, tx, r, actor.PrincipalID, stepApproval, found, now); err != nil {
+			return ApprovalRequest{}, s.approverUnread(ctx, actor, "record")
+		}
 	}
 	r.State, r.DeciderPrincipalID, r.DecidedAt = state, &actor.PrincipalID, &now
 	data := requestData(r.ApprovalRequest)
@@ -674,6 +775,10 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision, reason string) (
 	if err = s.emit(ctx, tx, scope, actor, now, action, id, subject, eventType, data); err != nil {
 		return ApprovalRequest{}, err
 	}
+	answer, err := s.view(ctx, tx, r.ApprovalRequest)
+	if err != nil {
+		return ApprovalRequest{}, err
+	}
 	if err = commit(tx); err != nil {
 		return ApprovalRequest{}, err
 	}
@@ -682,14 +787,14 @@ func (s *Service) decideHTTP(ctx context.Context, id, decision, reason string) (
 	if err = s.workflows.SignalApproval(ctx, scope.TenantID, id, decision); err != nil {
 		s.logger.WarnContext(ctx, "hitl.signal_failed", "capability", r.Capability, "decision", decision)
 	}
-	return r.ApprovalRequest, nil
+	return answer, nil
 }
 
 // CoApprove records an additional approver of a pending request:
 // a high-consequence call needs at least two distinct approvers, the co-approvers plus the
-// deciding approver, neither of them the requester nor the agent owner. It never decides the
-// request and never resumes anything; the single-decider rule for ordinary calls is
-// unchanged. The co-approval is bound to the request's call digest.
+// deciding approver, neither of them the requester nor the agent owner under any of their ids. It
+// never decides the request and never resumes anything; the single-decider rule for ordinary calls
+// is unchanged. The co-approval is bound to the request's call digest.
 func (s *Service) CoApprove(ctx context.Context, id string) (ApprovalRequest, error) {
 	scope, actor, err := s.authorize(ctx, actionDecide, true)
 	if err != nil {
@@ -713,30 +818,45 @@ func (s *Service) CoApprove(ctx context.Context, id string) (ApprovalRequest, er
 		return ApprovalRequest{}, storeErr(err)
 	}
 	if done {
-		return r.ApprovalRequest, commit(tx)
-	}
-	owners, err := agentOwners(ctx, tx, r.RequesterPrincipalID, r.AgentRunID)
-	if err != nil {
-		return ApprovalRequest{}, ErrUnavailable
+		answer, err := s.view(ctx, tx, r.ApprovalRequest)
+		if err != nil {
+			return ApprovalRequest{}, err
+		}
+		return answer, commit(tx)
 	}
 	// Neither the requester nor the agent owner ever counts as an approver.
-	if qualifyingApprovers(r.RequesterPrincipalID, owners, []string{actor.PrincipalID}) != 1 {
+	if r.RequesterPrincipalID == actor.PrincipalID {
 		return ApprovalRequest{}, ErrForbidden
 	}
 	now := s.clock()
 	if r.State != StatePending || !now.Before(r.ExpiresAt) {
 		return ApprovalRequest{}, ErrPrecondition
 	}
+	found, err := approverEntries(ctx, tx, r.TenantID, actor)
+	if err != nil {
+		return ApprovalRequest{}, s.approverUnread(ctx, actor, "directory")
+	}
+	if err = s.admit(ctx, tx, r, actor, found); err != nil {
+		return ApprovalRequest{}, s.refused(ctx, actor, err)
+	}
 	digest := CallDigest(r.TenantID, r.AgentRunID, r.Capability, r.ToolVersion, r.ArgsSHA256)
 	if err = insertCoApproval(ctx, tx, r.TenantID, r.ID, actor.PrincipalID, digest, actor.IdempotencyKey, now); err != nil {
 		return ApprovalRequest{}, storeErr(err)
+	}
+	if err = recordApprover(ctx, tx, r, actor.PrincipalID, stepCoApproval, found, now); err != nil {
+		return ApprovalRequest{}, s.approverUnread(ctx, actor, "record")
 	}
 	data := requestData(r.ApprovalRequest)
 	data["request_sha256"], data["call_digest"] = hash, digest
 	if err = s.emit(ctx, tx, scope, actor, now, "agp.approval.co-approve", id, id, EventCoApproved, data); err != nil {
 		return ApprovalRequest{}, err
 	}
-	return r.ApprovalRequest, commit(tx)
+	// The answer is the view with this co-approval in it (read in the same transaction).
+	answer, err := s.view(ctx, tx, r.ApprovalRequest)
+	if err != nil {
+		return ApprovalRequest{}, err
+	}
+	return answer, commit(tx)
 }
 
 // MakerCheckerLookup is the Tool Gateway's server-side two-approver lookup by call digest
@@ -746,20 +866,24 @@ func (s *Service) CoApprove(ctx context.Context, id string) (ApprovalRequest, er
 type MakerCheckerLookup struct {
 	db      *sql.DB
 	timeout time.Duration
+	logger  *slog.Logger
 }
 
 // MakerCheckerLookupTimeout bounds one lookup; a timeout is absent (deny).
 const MakerCheckerLookupTimeout = 500 * time.Millisecond
 
 func NewMakerCheckerLookup(db *sql.DB) *MakerCheckerLookup {
-	return &MakerCheckerLookup{db: db, timeout: MakerCheckerLookupTimeout}
+	return &MakerCheckerLookup{db: db, timeout: MakerCheckerLookupTimeout, logger: slog.Default()}
 }
 
 // Decision returns MakerCheckerApproved only for an approved HITL request of tenantID whose
 // call digest equals callDigest (recomputed from the stored row), whose capability token is
 // issued for the resume in flight (so a record is used once), that has not expired, and that
-// has at least MinMakerCheckerApprovers distinct qualifying approvers. Anything else,
-// including any error, is MakerCheckerAbsent.
+// has at least MinMakerCheckerApprovers distinct qualifying approvers, compared with the agent's
+// sponsors under every id recorded for them. Anything else, including any error, is
+// MakerCheckerAbsent. A lookup that failed, or that found the approved request and does not
+// accept it, is logged as hitl.two_approver_absent with a fixed reason and no ids; a call that
+// has no approved request is not logged.
 func (l *MakerCheckerLookup) Decision(ctx context.Context, tenantID, callDigest, agentRunID, capability string, toolVersion int, argsSHA256 string, now time.Time) string {
 	if l == nil || l.db == nil || ctx == nil || !types.Valid(types.TenantID(tenantID)) || !types.Valid(types.PrincipalID(agentRunID)) ||
 		len(callDigest) != 64 || CallDigest(tenantID, agentRunID, capability, toolVersion, argsSHA256) != callDigest {
@@ -774,13 +898,21 @@ func (l *MakerCheckerLookup) Decision(ctx context.Context, tenantID, callDigest,
 	}
 	bound, cancel := context.WithTimeout(bound, l.timeout)
 	defer cancel()
+	failed := func(step string) string {
+		reason := "read_failed"
+		if errors.Is(bound.Err(), context.DeadlineExceeded) {
+			reason = "timeout"
+		}
+		l.logger.WarnContext(ctx, "hitl.two_approver_absent", "reason", reason, "step", step)
+		return MakerCheckerAbsent
+	}
 	tx, err := l.db.BeginTx(bound, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return MakerCheckerAbsent
+		return failed("begin")
 	}
 	defer tx.Rollback()
 	if err = tenancy.BindTx(bound, tx); err != nil {
-		return MakerCheckerAbsent
+		return failed("begin")
 	}
 	rows, err := tx.QueryContext(bound, `SELECT id::text, tenant_id::text, agent_run_id::text, capability, tool_version, args_sha256,
 		requester_principal_id::text, coalesce(decider_principal_id::text, '') FROM hitl_approval_requests
@@ -788,7 +920,7 @@ func (l *MakerCheckerLookup) Decision(ctx context.Context, tenantID, callDigest,
 			AND state = 'approved' AND token_state = 'issued' AND resume_state = 'waiting' AND expires_at > $5`,
 		agentRunID, capability, toolVersion, argsSHA256, now.UTC())
 	if err != nil {
-		return MakerCheckerAbsent
+		return failed("request")
 	}
 	type candidate struct {
 		id, tenant, run, capability, args, requester, decider string
@@ -799,28 +931,40 @@ func (l *MakerCheckerLookup) Decision(ctx context.Context, tenantID, callDigest,
 		var c candidate
 		if err = rows.Scan(&c.id, &c.tenant, &c.run, &c.capability, &c.version, &c.args, &c.requester, &c.decider); err != nil {
 			_ = rows.Close()
-			return MakerCheckerAbsent
+			return failed("request")
 		}
 		found = append(found, c)
 	}
 	if rows.Close() != nil || rows.Err() != nil {
-		return MakerCheckerAbsent
+		return failed("request")
 	}
+	reason := ""
 	for _, c := range found {
 		if c.tenant != tenantID || CallDigest(c.tenant, c.run, c.capability, c.version, c.args) != callDigest {
 			continue
 		}
-		owners, err := agentOwners(bound, tx, c.requester, c.run)
+		owners, err := agentOwners(bound, tx, c.tenant, c.requester, c.run)
 		if err != nil {
-			return MakerCheckerAbsent
+			return failed("owners")
 		}
-		co, err := coApprovers(bound, tx, c.id, callDigest)
+		co, err := coApprovers(bound, tx, c.tenant, c.id, callDigest)
 		if err != nil {
-			return MakerCheckerAbsent
+			return failed("co_approvers")
 		}
-		if qualifyingApprovers(c.requester, owners, append(co, c.decider)) >= MinMakerCheckerApprovers {
+		who, err := approverIdentities(bound, tx, []string{c.id}, []string{c.tenant})
+		if err != nil {
+			return failed("approvers")
+		}
+		others, decider := countedApprovers(c.requester, owners, co, c.decider, who[c.id])
+		if makerCheckerSatisfied(c.requester, owners.ids, others, decider) {
 			return MakerCheckerApproved
 		}
+		if reason = "not_enough_approvers"; len(owners.ids) == 0 {
+			reason = "no_owner"
+		}
+	}
+	if reason != "" {
+		l.logger.WarnContext(ctx, "hitl.two_approver_absent", "reason", reason)
 	}
 	return MakerCheckerAbsent
 }

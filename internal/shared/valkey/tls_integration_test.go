@@ -451,8 +451,12 @@ func TestSharedStoresOverTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := revoker.Revoke(ctx, tenantA, "p1"); err != nil || n != 2 {
-		t.Fatalf("Revoke = %d %v, want 2", n, err)
+	live, err := revoker.Find(ctx, tenantA, func(s scim.LiveSession) bool { return s.PrincipalID == "p1" })
+	if err != nil || len(live) != 2 {
+		t.Fatalf("Find = %+v %v, want 2 sessions", live, err)
+	}
+	if n, err := revoker.End(ctx, tenantA, live); err != nil || n != 2 {
+		t.Fatalf("End = %d %v, want 2", n, err)
 	}
 	for _, id := range []string{"s2", "s3"} {
 		if _, err := sessions.GetSession(ctx, id); err == nil {

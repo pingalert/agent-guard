@@ -159,3 +159,12 @@ migrations:
   - version: 53
     name: shadow_vendor_sightings
     phase: expand
+  - version: 54
+    name: role_mapping_changes
+    phase: expand
+  - version: 55
+    name: hitl_approval_approvers
+    phase: expand
+  - version: 56
+    name: deprovision_cascade_logins
+    phase: expand

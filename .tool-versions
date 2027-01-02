@@ -1,6 +1,6 @@
 golang 1.27.5
 nodejs 24.21.0
-pnpm 12.4.2
+pnpm 12.29.0
 buf 1.73.0
 kind 0.33.0
 helm 4.3.0

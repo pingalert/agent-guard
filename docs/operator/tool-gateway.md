@@ -8,13 +8,43 @@ The gateway is the only component that performs privileged tool side effects. Ev
 
 The chart renders the `tool-gw` ServiceAccount, Deployment, Service and NetworkPolicy only when all three of these hold:
 
-- `agp.tools.enabled: true` in `values-fragments/agp-tools.yaml`;
+- `agp.tools.enabled: true`, in your values file or in `values-fragments/agp-tools.yaml`;
 - `modules.governance.enabled: true`;
 - the topology is `staging`, `prod-saas` or `dedicated`.
 
-The chart reads the fragment files under `values-fragments/`; they are authoritative. A `-f` override of `agp.tools.gateway` is schema-checked but does not change what renders.
+`values-fragments/agp-tools.yaml` holds the defaults of `agp.tools`: a value under `agp.tools` in a `-f` file or `--set` wins, key by key, so you can turn the gateway on and set its image without editing the chart. `kill` is different. The chart reads it from `values-fragments/kill.yaml` only: a `-f` value under `kill` is checked against the schema and then ignored. The gateway needs `kill.enabled: true` and the signing key settings, so edit that file in your copy of the chart.
 
 **Rollback:** set `agp.tools.enabled: false`. The gateway objects stop rendering, and no tool route exists.
+
+## Turn agent governance on
+
+With the chart's default values agent governance is off, and the console hides the areas that need it. To turn it on:
+
+1. **In your values file**, set `modules.governance.enabled: true`, `controlApi.entitlements: all-packs`, which installs every feature pack, and `controlApi.auditTrail: true`, which the console's **Audit trail** needs. `values-dedicated.yaml` and `values-hybrid-control.yaml` already set all three. In the hosted and hybrid topologies this also starts SPIRE, so the namespace must admit privileged pods ([Pod Security level](#pod-security-level)). SPIRE needs the Kubernetes API server: list its CIDRs in `temporal.worker.spireEntries.apiServerCIDRs`, with or without Temporal. The two values files hold only a placeholder there.
+2. **Turn on the kill switch** ([Kill publisher](kill-publisher.md#chart)) and then the Tool Gateway (above).
+3. **Turn on each pack for the tenant**, in the database. A pack that is installed is still off for a tenant without a row, and a row does nothing for a pack that is not installed. Run this once per pack, as a superuser or as a role with `app.tenant_id` set to the tenant (`entitlements` has forced row-level security):
+
+```sql
+INSERT INTO entitlements (tenant_id, pack_id, state) VALUES ('<tenant id>', '<pack>', 'enabled')
+ON CONFLICT (tenant_id, pack_id) DO UPDATE SET state = 'enabled';
+```
+
+The tenant id is the one `helm install` prints ([`tenant.id`](identity-provider.md)). What each pack shows in the console's menu:
+
+| Pack | Menu entries |
+|---|---|
+| `agp.core` | Agents, Runs, Sponsor policy, Event subscriptions |
+| `agp.identity` | Approvals, Change requests, Risk proposals, Delegations, Trusted issuers |
+| `exec.temporal` | Approvals, Change requests |
+| `agp.policy` | Policies, Policy decisions, Compliance report, Verdict keys |
+| `agp.tools` | Tools |
+| `agp.a2a` | Peer calls |
+| `agp.context` | Context access |
+| `agp.marketplace` | Marketplace |
+| `agp.shadow` | Connectors |
+| `agp.hybrid` | Data planes |
+
+Approvals and Change requests need both of their packs and the Temporal worker: [Turn the Temporal worker on](worker-governance-workflows.md#turn-the-temporal-worker-on). A call held for approval still cannot be completed on Helm ([limit 10](../beta/BETA.md#known-limits)). Compliance report and Data planes also need the enterprise edition.
 
 ## Settings (`values-fragments/agp-tools.yaml`)
 
@@ -140,7 +170,7 @@ With `TOOLGW_POLICY_PUBLIC_KEY_FILE` unset the gateway starts and logs once that
 - a tenant that has a version row is refused (`policy_version_invalid`);
 - a tenant with no version row is decided by the platform default, as before.
 
-So configure the key on every gateway before a tenant can publish, that is, before the worker gets its signing key. The local compose stack sets `TOOLGW_POLICY_PUBLIC_KEY_FILE` on `tool-gw` (the public half of the pair `init-env` generates) and keeps the default cache time; see [policy-studio.md](policy-studio.md), "The local stack". The platform chart does not set these variables yet.
+So configure the key on every gateway before a tenant can publish, that is, before the worker gets its signing key. The local compose stack sets `TOOLGW_POLICY_PUBLIC_KEY_FILE` on `tool-gw` (the public half of the pair `init-env` generates) and keeps the default cache time; see [policy-studio.md](policy-studio.md), "The local stack". In the platform chart, `policyStudio.enabled: true` with `policyStudio.publicKeySecretName` sets `TOOLGW_POLICY_PUBLIC_KEY_FILE`; the chart has no value for the cache time.
 
 ### What decides a call
 

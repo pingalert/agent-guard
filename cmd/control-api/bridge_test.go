@@ -163,3 +163,36 @@ func TestBridgeBindsBindingActor(t *testing.T) {
 		}
 	}
 }
+
+// TestBridgeGivesApprovalsTheSignIn: the approval actor carries the session's subject and login name, by which a
+// sponsor is recognised when they approve under their sign-in id. No other module gets the login name, and a mock
+// identity has neither.
+func TestBridgeGivesApprovalsTheSignIn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		subject, user string
+	}{{"session", "idp-subject-approver", "person@example.test"}, {"mock", "", ""}} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/approvals/x/co-approve", nil)
+		b, err := newBridged(r.Context(), verified{TenantID: tenantA, PrincipalID: principalA, Role: "operator", Subject: tc.subject, UserName: tc.user,
+			PrincipalType: platformv1.PrincipalTypeV1_PRINCIPAL_TYPE_V1_USER}, r, "staging")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, err := bindActors(r.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := contextValues(ctx)
+		const approvals = "github.com/pingalert/agent-guard/internal/modules/governance/hitl.Actor"
+		for field, want := range map[string]string{"PrincipalID": principalA, "Subject": tc.subject, "UserName": tc.user} {
+			if got := values[approvals].FieldByName(field); !got.IsValid() || got.String() != want {
+				t.Fatalf("%s: hitl.Actor.%s = %v, want %q", tc.name, field, got, want)
+			}
+		}
+		for _, name := range moduleActors {
+			if name != approvals && values[name].FieldByName("UserName").IsValid() {
+				t.Fatalf("%s carries the login name", name)
+			}
+		}
+	}
+}

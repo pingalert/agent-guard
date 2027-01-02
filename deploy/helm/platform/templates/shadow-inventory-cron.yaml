@@ -46,6 +46,7 @@ deadline (exit 4, a connector failed, included). The alerts are warnings.
 {{- $intervalHours := 24 }}
 {{- if eq $hour "*" }}{{- $intervalHours = 1 }}{{- else if hasPrefix "*/" $hour }}{{- $intervalHours = int (trimPrefix "*/" $hour) }}{{- end }}
 {{- $deadline := 3600 }}
+{{- $licenceSecret := toString ((.Values.licence | default dict).secretName | default "") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -153,6 +154,11 @@ spec:
                   value: {{ $schedule | quote }}
                 - name: PLATFORM_ENTITLEMENTS_FILE
                   value: /etc/platform/entitlements/entitlements.json
+                {{- if $licenceSecret }}
+                # The licence control-api reads, read by the job at each run.
+                - name: PLATFORM_LICENCE_FILE
+                  value: /var/run/secrets/platform-licence/licence.json
+                {{- end }}
               resources:
                 requests:
                   cpu: 50m
@@ -174,6 +180,11 @@ spec:
                 - name: shadow-sync-entitlements
                   mountPath: /etc/platform/entitlements
                   readOnly: true
+                {{- if $licenceSecret }}
+                - name: platform-licence
+                  mountPath: /var/run/secrets/platform-licence
+                  readOnly: true
+                {{- end }}
           volumes:
             - name: shadow-sync-db
               secret:
@@ -188,6 +199,14 @@ spec:
             - name: shadow-sync-entitlements
               configMap:
                 name: platform-shadow-sync-entitlements
+            {{- if $licenceSecret }}
+            - name: platform-licence
+              secret:
+                secretName: {{ $licenceSecret | quote }}
+                items:
+                  - key: licence.json
+                    path: licence.json
+            {{- end }}
 {{- if $.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PrometheusRule" }}
 {{- $series := printf "{namespace=%q,cronjob=\"platform-shadow-sync\"}" $.Release.Namespace }}
 ---

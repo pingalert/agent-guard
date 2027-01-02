@@ -21,19 +21,18 @@ Gateways deny every call for a tenant whose snapshot is older than TTL + skew. T
 
 ```
 GET /v1/kill?status=engaged&limit=2
-Idempotency-Key: console-read-1
 
 {"items":[
-  {"id":"5b883fa1-79e5-7e75-a438-0357c95c231f","scope":"purpose","scope_id":"billing.agent","reason":"billing incident","expires_at":null,"ack_at":null,"mttk_ms":null,"status":"engaged"},
-  {"id":"de23dfd2-2bdb-7ab5-b4c5-573df63f577f","scope":"tool","scope_id":"github.pr.merge","reason":"bad merges","expires_at":"2026-10-12T09:00:00Z","ack_at":null,"mttk_ms":null,"status":"engaged"}],
+  {"id":"5b883fa1-79e5-7e75-a438-0357c95c231f","scope":"purpose","scope_id":"billing.agent","reason":"billing incident","expires_at":null,"ack_at":null,"mttk_ms":null,"status":"engaged","created_at":"2026-10-12T08:14:02.118204Z","actor_principal_id":"01999999-0000-7000-8000-0000000000c1","ack_principal_id":null},
+  {"id":"de23dfd2-2bdb-7ab5-b4c5-573df63f577f","scope":"tool","scope_id":"github.pr.merge","reason":"bad merges","expires_at":"2026-10-12T09:00:00Z","ack_at":null,"mttk_ms":null,"status":"engaged","created_at":"2026-10-12T08:01:40.500000Z","actor_principal_id":"01999999-0000-7000-8000-0000000000c2","ack_principal_id":null}],
  "next_cursor":"djEuMTc..."}
 ```
 
-- Each item is the object `GET /v1/kill/{id}` returns, with no other field. It names no principal: who engaged, acknowledged or re-enabled a kill is in the audit trail.
+- Each item is the object `GET /v1/kill/{id}` returns, without `enforced_at`. It says when the kill was engaged and by whom (`created_at`, `actor_principal_id`), who acknowledged it (`ack_principal_id`, null until then) and who re-enabled it (`reenable_principal_id`, only once re-enabled); an `agent_version` kill also names its version's agent (`agent_id`). A recovery approved through a `kill_recovery` change request acknowledges and re-enables as the approval executor principal `00000000-0000-7000-8000-000000004173`, so those fields name it; the change request records the maker and checker. An item never carries the tenant, the idempotency key, a digest or the re-enable evidence.
 - `next_cursor` is `null` on the last page. A tenant with no kill gets `{"items":[],"next_cursor":null}`.
-- The route admits whoever `GET /v1/kill/{id}` admits: an authenticated `operator` or `admin` of the tenant, with a well-formed `Idempotency-Key` header (the kill handler asks for one on every call, reads included). Anyone else gets 403; no session is 401.
+- The route admits whoever `GET /v1/kill/{id}` admits: an authenticated `operator` or `admin` of the tenant. A read needs no `Idempotency-Key`; one sent, well formed or not, is ignored and never stored, logged or echoed. Anyone else gets 403; no session is 401.
 - An unknown parameter, a parameter given twice, a `limit` outside 1..200, an unknown `status` and a cursor that is malformed or was issued to another tenant are 400. A parameter with an empty value counts as absent.
-- Like `GET /v1/kill/{id}`, the read writes no audit row and no event.
+- Like `GET /v1/kill/{id}`, each successful read appends one `audit.read` row (the item count, whether another page follows and the status filter; the single read, a digest of the id) and writes no event. A read that cannot be audited is 503 and returns nothing.
 - With kill off the route answers 503, like the other kill routes.
 
 ## Where a kill is enforced

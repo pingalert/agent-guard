@@ -3,15 +3,19 @@ package scim
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/pingalert/agent-guard/internal/shared/identity"
 	"github.com/pingalert/agent-guard/internal/shared/valkey"
 )
 
@@ -31,40 +35,144 @@ func TestValkeyRevokerWithClientRequiresAuth(t *testing.T) {
 	}
 }
 
-// TestValkeyRevokerOnSharedClient (F16): every indexed session and its index key are deleted and counted; without a
-// context deadline a pass is still bounded by 5 s, so an endless SCAN ends in ErrUnavailable within 2 x 5 s + 1 s.
-func TestValkeyRevokerOnSharedClient(t *testing.T) {
-	const index = "ns:session:t/t1/p/p1/"
-	f := startStoreFake(t, func(args []string) string {
-		switch strings.ToUpper(args[0]) {
-		case "SCAN":
-			return "*2\r\n$1\r\n0\r\n*2\r\n$" + strconv.Itoa(len(index)+2) + "\r\n" + index + "s1\r\n$" + strconv.Itoa(len(index)+2) + "\r\n" + index + "s2\r\n"
-		case "GET":
-			id := args[1][len(index):]
-			return "$2\r\n" + id + "\r\n"
-		case "DEL":
-			return ":1\r\n"
+// sessionKeys is a session store's key space, answered as Valkey does: SCAN looks at COUNT keys a round whatever they are,
+// and returns those with the pattern's prefix.
+type sessionKeys struct {
+	mu   sync.Mutex
+	keys []string
+	at   map[string]string
+}
+
+func (k *sessionKeys) set(key, value string) {
+	if _, there := k.at[key]; !there {
+		k.keys = append(k.keys, key)
+	}
+	if k.at == nil {
+		k.at = map[string]string{}
+	}
+	k.at[key] = value
+}
+
+// signIn stores a session as identity.ValkeyStore does: the record, the index key and the set.
+func (k *sessionKeys) signIn(t *testing.T, s identity.Session) {
+	t.Helper()
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.set("ns:session:id:"+s.ID, string(raw))
+	k.set("ns:session:t/"+s.TenantID+"/p/"+s.PrincipalID+"/"+s.ID, s.ID)
+	k.set("ns:session:set:t/"+s.TenantID+"/p/"+s.PrincipalID, "")
+}
+
+func (k *sessionKeys) reply(args []string) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	bulk := func(values []string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "*%d\r\n", len(values))
+		for _, v := range values {
+			fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(v), v)
 		}
-		return "-ERR unknown command\r\n"
-	})
+		return b.String()
+	}
+	switch args[0] {
+	case "SCAN":
+		from, _ := strconv.Atoi(args[1])
+		count, _ := strconv.Atoi(args[5])
+		to := min(from+count, len(k.keys))
+		var page []string
+		for _, key := range k.keys[from:to] {
+			if _, there := k.at[key]; there && strings.HasPrefix(key, strings.TrimSuffix(args[3], "*")) {
+				page = append(page, key)
+			}
+		}
+		if to == len(k.keys) {
+			to = 0
+		}
+		cursor := strconv.Itoa(to)
+		return "*2\r\n$" + strconv.Itoa(len(cursor)) + "\r\n" + cursor + "\r\n" + bulk(append(page, page...)) // SCAN may repeat a key
+	case "MGET":
+		var b strings.Builder
+		fmt.Fprintf(&b, "*%d\r\n", len(args)-1)
+		for _, key := range args[1:] {
+			if v, there := k.at[key]; there {
+				fmt.Fprintf(&b, "$%d\r\n%s\r\n", len(v), v)
+			} else {
+				b.WriteString("$-1\r\n")
+			}
+		}
+		return b.String()
+	case "DEL":
+		if _, there := k.at[args[1]]; !there {
+			return ":0\r\n"
+		}
+		delete(k.at, args[1])
+		return ":1\r\n"
+	}
+	return "-ERR unknown command\r\n"
+}
+
+// TestValkeyRevokerOnSharedClient (F16): Find reads what the records of the tenant's sessions hold, page by page, and
+// changes nothing; End deletes each session with its index key and counts those that were there. Without a context
+// deadline a pass is still bounded by 5 s, so an endless SCAN ends in ErrUnavailable within 2 x 5 s + 1 s.
+func TestValkeyRevokerOnSharedClient(t *testing.T) {
+	store := &sessionKeys{}
+	const people = 2500
+	for i := range people {
+		store.signIn(t, identity.Session{ID: fmt.Sprint("s", i), TenantID: "t1", PrincipalID: fmt.Sprint("p", i), Subject: fmt.Sprint("subject-", i), UserName: fmt.Sprint("user-", i)})
+	}
+	store.signIn(t, identity.Session{ID: "b", TenantID: "t2", PrincipalID: "p1", Subject: "subject-1", UserName: "user-1"})
+	store.set("ns:session:t/t1/p/p1/gone", "gone")
+	store.set("ns:session:t/t1/p/p1/broken", "broken")
+	store.set("ns:session:id:broken", `{"tenant_id":`)
+	store.set("ns:session:t/t1/p/p1/foreign", "foreign")
+	store.set("ns:session:id:foreign", `{"tenant_id":"t2","subject":"subject-1","user_name":"user-1"}`)
+	f := startStoreFake(t, store.reply)
 	rev, err := NewValkeyRevokerWithClient(testClient(t, f.addr(), "pw"), "ns:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := rev.Revoke(context.Background(), "t1", "p1")
-	if err != nil || n != 2 {
-		t.Fatalf("Revoke = %d %v, want 2", n, err)
+	ctx := context.Background()
+	total := 0
+	found, err := rev.Find(ctx, "t1", func(s LiveSession) bool {
+		total++
+		return s.PrincipalID == "p1" || s.Subject == "subject-7" || s.UserName == "user-2499"
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var deleted []string
-	for _, c := range f.named("DEL") {
-		deleted = append(deleted, c[1])
+	slices.SortFunc(found, func(a, b LiveSession) int { return strings.Compare(a.ID, b.ID) })
+	want := []LiveSession{
+		{ID: "broken", TenantID: "t1", PrincipalID: "p1"}, {ID: "gone", TenantID: "t1", PrincipalID: "p1"},
+		{ID: "s1", TenantID: "t1", PrincipalID: "p1", Subject: "subject-1", UserName: "user-1"},
+		{ID: "s2499", TenantID: "t1", PrincipalID: "p2499", Subject: "subject-2499", UserName: "user-2499"},
+		{ID: "s7", TenantID: "t1", PrincipalID: "p7", Subject: "subject-7", UserName: "user-7"},
 	}
-	want := []string{"ns:session:id:s1", index + "s1", "ns:session:id:s2", index + "s2"}
-	if strings.Join(deleted, " ") != strings.Join(want, " ") {
-		t.Fatalf("DEL %q, want %q", deleted, want)
+	if total != people+2 || !slices.Equal(found, want) {
+		t.Fatalf("Find saw %d sessions and picked %+v, want %+v", total, found, want)
 	}
-	if scan := f.named("SCAN"); len(scan) != 1 || scan[0][3] != "ns:session:t/t1/p/p1/*" {
-		t.Fatalf("SCAN %q", scan)
+	if scans, reads := len(f.named("SCAN")), len(f.named("MGET")); scans != 8 || reads != 26 || len(f.named("DEL")) != 0 {
+		t.Fatalf("Find took %d SCAN and %d MGET, want 8 and 26, and no DEL", scans, reads)
+	}
+	if n, err := rev.End(ctx, "t1", found); err != nil || n != 4 { // the record of "gone" is not there
+		t.Fatalf("End = %d %v, want 4", n, err)
+	}
+	for _, s := range want {
+		if _, there := store.at["ns:session:id:"+s.ID]; there {
+			t.Errorf("the record of %s is still there", s.ID)
+		}
+		if _, there := store.at["ns:session:t/t1/p/"+s.PrincipalID+"/"+s.ID]; there {
+			t.Errorf("the index key of %s is still there", s.ID)
+		}
+	}
+	if left, err := rev.Find(ctx, "t2", func(LiveSession) bool { return true }); err != nil || len(left) != 1 {
+		t.Fatalf("tenant t2 has %+v %v, want its session", left, err)
+	}
+	for _, tenant := range []string{"", "*", "t?", "t[1]"} {
+		if _, err := rev.Find(ctx, tenant, func(LiveSession) bool { return true }); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("Find in tenant %q = %v", tenant, err)
+		}
 	}
 
 	slow := startStoreFake(t, func(args []string) string {
@@ -75,7 +183,7 @@ func TestValkeyRevokerOnSharedClient(t *testing.T) {
 	result := make(chan error, 1)
 	start := time.Now()
 	go func() {
-		_, err := rs.Revoke(context.Background(), "t1", "p1")
+		_, err := rs.Find(ctx, "t1", func(LiveSession) bool { return true })
 		result <- err
 	}()
 	select {

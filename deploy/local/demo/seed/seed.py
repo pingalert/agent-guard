@@ -112,6 +112,14 @@ FALLBACKS["principals (one row per story user)"] = (
     "first tenant (the id is the table's primary key, so a persona is one row), with the story name as display_name; an "
     "INSERT ... ON CONFLICT DO NOTHING after a lookup, so a re-run writes nothing. No audit or outbox row")
 
+FALLBACKS["event_deliveries (the three deliveries of the demo's event subscription)"] = (
+    "DEMO ONLY. Only outbox-publisher writes the delivery log, and no publisher runs locally, so the log of a freshly seeded "
+    "subscription would stay empty. The seeder writes one delivered, one waiting for its retry and one dead, in one transaction "
+    "as the application role bound to the tenant: each row is inserted pending and untried, the only form the table admits, and "
+    "then moved to its outcome through the columns that role may update, so every trigger, constraint, grant and tenant policy "
+    "applies. The deliveries name no stored event, nothing was sent, and the dead one has no dead-letter audit row. A re-run "
+    "finds the rows by id and writes nothing")
+
 # The one marketplace listing the story has approved. Approval needs an SBOM and a signature over the listing
 # statement that verifies under the key control-api trusts (CONTROL_API_MARKETPLACE_VERIFIER_KEY_FILE, the public half
 # of the demo publisher's pair, deploy/local/.env.marketplace-verifier.pem). The private half never leaves its 0600
@@ -137,8 +145,14 @@ ARCHIVE_COMMAND = ("python3", str(ROOT / "scripts/local_compose.py"), "run", "au
 # has more; the benchmark and qualification kinds name data-plane objects, and no break-glass
 # request is seeded: its grant only ever bypassed the qualification gate this build no longer composes).
 # tool_classification clears the hold on each story tool whose version 1 is below high and
-# irreversible; without it those tools read high and irreversible at the gateway.
-CHANGE_KINDS = ("policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification")
+# irreversible; without it those tools read high and irreversible at the gateway. The one version pinned to an MCP
+# server's definition keeps its request pending, for a change approver to decide live.
+CHANGE_KINDS = ("policy_change", "entitlement_prod", "kill_recovery", "audit_admin", "tool_classification", "trusted_issuer")
+
+# What the publisher records for one attempt, by state: the statuses and reasons a seeded delivery may show.
+DELIVERY_OUTCOMES = {"delivered": lambda status, reason: 200 <= status <= 299 and reason == "",
+                     "pending": lambda status, reason: status in (408, 429, *range(500, 600)) and reason == "receiver_unavailable",
+                     "dead": lambda status, reason: 400 <= status <= 499 and status not in (408, 429) and reason == "receiver_rejected"}
 
 # The six governance roles of the RBAC matrix, one story user each at least. reviewer and adjudicator stay
 # in the matrix and in deploy/local/role-map.json with no persona: they served only the data plane.
@@ -216,6 +230,8 @@ def change_subject(kind, p):
         return f"kill:{p['kill_id']}"
     if kind == "tool_classification":
         return f"tool-class:{p['tool_name']}@{p['tool_version']}"
+    if kind == "trusted_issuer":
+        return f"trusted-issuer:{p['name']}"
     raise ValueError(f"the seeder does not know change kind {kind}")
 
 
@@ -363,6 +379,27 @@ def validate_story(story):
         problems.append(f"change request kinds {sorted(kinds)} != {sorted(CHANGE_KINDS)}")
     for key in ("tools", "delegations", "peer_calls", "marketplace", "risk_context", "agent_runs", "mcp_servers"):
         unique(f"{key} key", [x.get("key", x.get("name")) for x in story.get(key, [])])
+    for t in story.get("tools", []):
+        if "mcp_definition" in t and not t.get("mcp_server_ref"):
+            problems.append(f"tool {t['name']}: a pinned definition needs mcp_server_ref")
+    for section, what in (("event_subscriptions", "event subscription"), ("connectors", "connector")):
+        unique(f"{what} key", [x["key"] for x in story.get(section, [])])
+        for x in story.get(section, []):
+            if next((u["role"] for u in users if u["key"] == x["actor"]), None) != "admin":
+                problems.append(f"{what} {x['key']}: an admin of the story creates it (entitlement.manage)")
+    for x in story.get("event_subscriptions", []):
+        where = f"event subscription {x['key']}"
+        if not x.get("note", "").startswith("Demo only"):
+            problems.append(f"{where}: seeded deliveries are not real ones, so it must say Demo only in its note")
+        found = [d["id"] for d in x["deliveries"]]
+        ids.extend(found)
+        if found != sorted(set(found)):
+            problems.append(f"{where}: delivery ids must rise in story order (the log is read by id)")
+        for d in x["deliveries"]:
+            if d["event_type"] not in x["event_types"]:
+                problems.append(f"{where}: {d['event_type']} is not one of the subscription's event types")
+            if d["state"] not in DELIVERY_OUTCOMES or not DELIVERY_OUTCOMES[d["state"]](d["last_status"], d["reason"]):
+                problems.append(f"{where}: delivery {d['id']} has a state, status and reason the publisher never records together")
     archive = story.get("audit_archive")
     if archive is not None:
         # The archive job acts as a service principal of exactly one tenant, in the local environment
@@ -645,12 +682,19 @@ class Seeder:
 
     def pin_ui_principals(self):
         """Each story user's login-page subject (its principal id) keeps that principal id (see FALLBACKS).
-        One key per user, and one button per user; Noah too, whose button is generated after seeding."""
+        One key per user, and one button per user; Noah too, whose button is generated after seeding. A sign-in
+        before the pin recorded another id in login_principals, which wins over the key: such a row is removed."""
         if self.valkey is None:
             return []
         pinned = []
         nw = self.story.get("northwind", {}).get("user")
         users = [*self.story["users"], *([nw] if nw else [])]
+        if self.sql is not None:
+            pairs = [(self.tenant_id(t), u["principal"]) for u in users for t in u.get("tenants", ["northwind"])]
+            rows = ", ".join(f"({sql_literal(tenant)}::uuid, {sql_literal(subject)})" for tenant, subject in pairs if tenant)
+            if rows:
+                self.sql.run(f"DELETE FROM login_principals WHERE issuer = {sql_literal(self.issuer)} "
+                             f"AND (tenant_id, subject) IN ({rows}) AND principal_id::text <> subject;")
         for u in users:
             key = session_principal_key(self.issuer, u["principal"])
             if self.valkey.cli("GET", key) == u["principal"]:
@@ -907,11 +951,16 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
     CHANGE_VOLATILE = ("expires_at",)  # fields a re-run recomputes: not part of "the same request"
 
     def resolve(self, value):
-        """A change-request payload value: a literal, or an @-reference to something seeded earlier in the pass."""
+        """A change-request payload value: a literal, an @-reference to something seeded earlier in the pass, or a map of
+        them (a trusted issuer's subjects)."""
+        if isinstance(value, dict):
+            return {k: self.resolve(v) for k, v in value.items()}
         if not isinstance(value, str) or not value.startswith("@"):
             return value
         if value.startswith("@in_days:"):
             return in_days(int(value[len("@in_days:"):]))
+        if value == "@tool_gw_audience":  # the audience reserved to the tenant (docs/operator/trusted-issuers.md)
+            return "tool-gw:" + self.tenant_ids["acme"]
         kind, _, rest = value[1:].partition(".")
         if kind in ("agent", "agent_version") and f"{kind}.{rest}" in self.ids:
             return self.ids[f"{kind}.{rest}"]
@@ -925,7 +974,7 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
     def seed_change_requests(self):
         """Maker-checker change requests, one or more of every kind, with valid SoD role pairs and every state: a pending
         one stays pending (some wait on a security lead), the others are approved or rejected by their checker. An approved
-        tool_classification waits for worker-temporal to record it."""
+        tool_classification or trusted_issuer waits for worker-temporal to record it."""
         for c in self.story["change_requests"]:
             maker, checker = self.who(c["maker"]), self.who(c["checker"])
             payload = {k: self.resolve(v) for k, v in c["payload"].items()}
@@ -933,8 +982,11 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
 
             def find():
                 items = self.api.request(maker, "GET", f"/v1/change-requests?kind={c['kind']}")[1]["items"]
-                return next((x for x in items if x["subject"] == subject and all(
-                    x["payload"].get(k) == v for k, v in payload.items() if k not in self.CHANGE_VOLATILE)), None)
+                same = [x for x in items if x["subject"] == subject and all(
+                    x["payload"].get(k) == v for k, v in payload.items() if k not in self.CHANGE_VOLATILE)]
+                if c["kind"] == "trusted_issuer":  # the list is oldest first: a request filed after a failed one replaces it
+                    same.sort(key=lambda x: x.get("execution_state") == "failed")
+                return next(iter(same), None)
 
             if c["kind"] == "tool_classification" and find() is None and not self.classification_open(maker, payload):
                 self.note("skip", f"change request {c['key']}: tool {payload['tool_name']} version {payload['tool_version']} is not pending classification")
@@ -950,11 +1002,15 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
             if current["state"] != "pending":
                 if c["kind"] == "tool_classification" and current["state"] == "approved":
                     self.wait_classified(checker, got["id"], maker, payload)
+                if c["kind"] == "trusted_issuer" and current["state"] == "approved":
+                    self.wait_issuer(checker, got["id"], payload)
                 self.note("skip", f"change request {c['key']} already {current['state']}")
                 continue
             self.api.request(checker, "POST", f"/v1/change-requests/{got['id']}/{verb}", headers={"Idempotency-Key": f"demo-seed.change.{c['key']}.{verb}"})
             if c["kind"] == "tool_classification" and verb == "approve":
                 self.wait_classified(checker, got["id"], maker, payload)
+            if c["kind"] == "trusted_issuer" and verb == "approve":
+                self.wait_issuer(checker, got["id"], payload)
             self.note("create", f"change request {c['key']} {c['state']} by {self.users[c['checker']]['name']}")
         listed = self.api.request(self.who("jordan"), "GET", "/v1/change-requests")[1]["items"]
         by = {}
@@ -982,6 +1038,18 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
             return current.get("execution_state") == "executed"
 
         self.wait_until(self.policy_wait, classified, f"the execution of the approved tool classification {change_id} by worker-temporal (is it running?)")
+
+    def wait_issuer(self, checker, change_id, payload):
+        """Wait until worker-temporal wrote the registration of an approved trusted_issuer change. A change it could not
+        apply is recorded failed and never retried."""
+        def registered():
+            state = self.api.request(checker, "GET", f"/v1/change-requests/{change_id}")[1].get("execution_state")
+            if state == "failed":
+                raise FlowSkipped(f"worker-temporal could not record the trusted issuer {payload['name']} ({change_id}): file a new trusted_issuer "
+                                  "request and approve it (docs/operator/trusted-issuers.md)")
+            return state == "executed"
+
+        self.wait_until(self.policy_wait, registered, f"the execution of the approved trusted issuer {change_id} by worker-temporal (is it running?)")
 
     # policy studio ---------------------------------------------------------------------------------
     def policy_case(self, studio, c):
@@ -1234,8 +1302,12 @@ now() - interval '2 hours', now() + interval '30 days', {'now() - interval ' + c
             if versions:
                 self.note("skip", f"tool {t['name']} version 1")
                 continue
-            self.api.request(me, "POST", f"/v1/tools/{t['name']}/versions",
-                             {"json_schema": t["json_schema"], "base_risk": t["base_risk"], "reversibility": t["reversibility"], "environments": t["environments"]},
+            version = {"base_risk": t["base_risk"], "reversibility": t["reversibility"], "environments": t["environments"]}
+            if "mcp_definition" in t:  # pinned to its MCP server's definition, which carries the schema and the description
+                version["mcp_definition"] = {**t["mcp_definition"], "description": t["description"], "inputSchema": t["json_schema"]}
+            else:
+                version["json_schema"] = t["json_schema"]
+            self.api.request(me, "POST", f"/v1/tools/{t['name']}/versions", version,
                              headers={"Idempotency-Key": f"demo-seed.tool.{t['name']}.v1"})
             self.note("create", f"tool {t['name']} version 1 (base_risk {t['base_risk']}, {t['reversibility']})")
         for pv in self.story.get("risk_previews", []):
@@ -1380,6 +1452,71 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""")
                                "approved_at": approved.get("approved_at")})
         self.note("create", what)
 
+    def seed_event_subscriptions(self):
+        """The tenant's event subscription, then its delivery log (a SQL fallback, DEMO ONLY: see FALLBACKS)."""
+        for x in self.story["event_subscriptions"]:
+            me = self.who(x["actor"], x["tenant"])
+            body = {k: x[k] for k in ("event_types", "endpoint", "secret_ref", "format")}
+
+            def find():
+                items = self.api.request(me, "GET", "/v1/event-subscriptions")[1]["items"]
+                return next((s for s in items if s["endpoint"] == x["endpoint"] and sorted(s["event_types"]) == sorted(x["event_types"])), None)
+
+            got = self.ensure(f"event_subscription.{x['key']}", find,
+                              lambda: self.api.request(me, "POST", "/v1/event-subscriptions", body,
+                                                       headers={"Idempotency-Key": f"demo-seed.event-subscription.{x['key']}"})[1],
+                              f"event subscription to {x['endpoint']} (by {self.users[x['actor']]['name']})")
+            # A repeated Idempotency-Key answers with the subscription it first made, even one deleted since.
+            if got.get("state") != "active":
+                raise FlowSkipped(f"the event subscription {x['key']} was deleted by a person: up.sh --clean --yes seeds it again")
+            self.seed_deliveries(me, got["id"], x["deliveries"])
+
+    def seed_deliveries(self, me, subscription, deliveries):
+        """Each delivery is inserted pending and untried, then moved to its outcome while it is still untried: the table
+        admits no other insert and never changes a settled row. The API must return them on every pass, or the flow is
+        left out."""
+        def shown():
+            return {d["id"]: d["state"] for d in self.api.request(me, "GET", f"/v1/event-subscriptions/{subscription}/deliveries")[1]["items"]}
+
+        missing = (f"the seeded deliveries are stored but GET /v1/event-subscriptions/{subscription}/deliveries does not return them")
+        ids = ", ".join(sql_literal(d["id"]) for d in deliveries)
+        if len(self.sql.run(f"SELECT id FROM event_deliveries WHERE id IN ({ids}) AND tenant_id = {sql_literal(me['tenant'])} "
+                            f"AND subscription_id = {sql_literal(subscription)};")) == len(deliveries):
+            if not {d["id"] for d in deliveries} <= set(shown()):
+                raise FlowSkipped(missing)
+            self.note("skip", f"{len(deliveries)} event deliveries (DEMO ONLY: SQL fallback)")
+            return
+        rows = ",\n".join("(" + ", ".join(sql_literal(v) for v in (d["id"], me["tenant"], subscription, derived_id("event", d["id"]), d["event_type"])) + ")"
+                          for d in deliveries)
+        settle = "\n".join(
+            f"UPDATE event_deliveries SET state = {sql_literal(d['state'])}, attempts = 1, last_status = {d['last_status']}, reason = {sql_literal(d['reason'])}, "
+            + ("available_at = now() + interval '30 seconds'" if d["state"] == "pending" else "settled_at = now()")
+            + f" WHERE id = {sql_literal(d['id'])} AND state = 'pending' AND attempts = 0;" for d in deliveries)
+        self.sql.run(f"""BEGIN;
+SET LOCAL ROLE tenancy_app;
+SET LOCAL app.tenant_id = {sql_literal(me['tenant'])};
+INSERT INTO event_deliveries (id, tenant_id, subscription_id, outbox_id, event_type) VALUES
+{rows}
+ON CONFLICT (id) DO NOTHING;
+{settle}
+COMMIT;""")
+        states = shown()
+        if any(states.get(d["id"]) != d["state"] for d in deliveries):
+            raise FlowSkipped(missing)
+        self.note("create", f"{len(deliveries)} event deliveries (DEMO ONLY: SQL fallback)")
+
+    def seed_connectors(self):
+        """The registry connectors the story records. None is synced: a person does that live."""
+        for x in self.story["connectors"]:
+            me = self.who(x["actor"], x["tenant"])
+            got = self.ensure(f"connector.{x['key']}",
+                        lambda: next((i for i in self.api.request(me, "GET", "/v1/shadow/connector-configs")[1]["items"] if i["name"] == x["name"]), None),
+                        lambda: self.api.request(me, "POST", "/v1/shadow/connector-configs", {k: x[k] for k in ("kind", "name", "enabled", "config", "auth_ref")},
+                                                 headers={"Idempotency-Key": f"demo-seed.connector.{x['key']}"})[1],
+                        f"connector {x['name']} ({x['config']['region']}, not synced)")
+            if got.get("deleted_at"):  # as for the subscription: the create's key answers with the deleted one
+                raise FlowSkipped(f"the connector {x['key']} was deleted by a person: up.sh --clean --yes seeds it again")
+
     def wait_until(self, seconds, probe, what):
         """Poll `probe` (True when done; it raises FlowSkipped for a failure) every 2 s for up to `seconds` seconds."""
         waited = 0
@@ -1477,6 +1614,8 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING;""")
         self.flow("delegations", self.seed_delegations)
         self.flow("A2A peer calls", self.seed_peer_calls)
         self.flow("marketplace", self.seed_marketplace)
+        self.flow("event subscription and its delivery log", self.seed_event_subscriptions)
+        self.flow("agent registry connector", self.seed_connectors)
         return self.stats
 
 
@@ -1504,6 +1643,11 @@ COUNT_SQL = """SELECT t.slug, json_build_object(
  'mcp_servers', (SELECT count(*) FROM mcp_servers m WHERE m.tenant_id = t.id),
  'tools', (SELECT count(*) FROM tools x WHERE x.tenant_id = t.id AND x.deleted_at IS NULL),
  'tool_versions', (SELECT count(*) FROM tool_versions v WHERE v.tenant_id = t.id),
+ 'tool_versions_pinned', (SELECT count(*) FROM tool_version_mcp_definitions v WHERE v.tenant_id = t.id),
+ 'trusted_issuers', (SELECT count(*) FROM trusted_issuers i WHERE i.tenant_id = t.id),
+ 'event_subscriptions', (SELECT count(*) FROM event_subscriptions e WHERE e.tenant_id = t.id AND e.state = 'active'),
+ 'event_deliveries_by_state', (SELECT coalesce(json_object_agg(k, n), '{}'::json) FROM (SELECT state AS k, count(*) AS n FROM event_deliveries d WHERE d.tenant_id = t.id GROUP BY state) x),
+ 'shadow_connectors', (SELECT count(*) FROM shadow_connectors c WHERE c.tenant_id = t.id AND c.deleted_at IS NULL),
  'risk_proposals_by_state', (SELECT coalesce(json_object_agg(k, n), '{}'::json) FROM (SELECT state AS k, count(*) AS n FROM risk_context_proposals r WHERE r.tenant_id = t.id GROUP BY state) x),
  'delegations', (SELECT count(*) FROM delegations d WHERE d.tenant_id = t.id),
  'delegations_revoked', (SELECT count(*) FROM delegations d WHERE d.tenant_id = t.id AND d.state = 'revoked'),

@@ -138,8 +138,9 @@ func pgUser() Principal {
 var principalCols = []string{"id", "tenant_id", "external_id", "kind", "user_name", "display_name", "active", "members", "audited"}
 
 // TestPostgresStoreErrorMapping (F8): 23505 is ErrConflict; no rows or zero rows affected is
-// ErrNotFound; a non-UUIDv7 tenant or id is ErrNotFound without any statement; every other
-// failure (other SQLSTATEs, connection errors, BEGIN failures) is ErrUnavailable.
+// ErrNotFound, except that an Update of zero rows is ErrUnavailable (the row changed since it was
+// read); a non-UUIDv7 tenant or id is ErrNotFound without any statement; every other failure
+// (other SQLSTATEs, connection errors, BEGIN failures) is ErrUnavailable.
 func TestPostgresStoreErrorMapping(t *testing.T) {
 	ctx := context.Background()
 	group := Principal{ID: pgID, TenantID: pgTenant, ExternalID: "grp", Kind: "group", DisplayName: "g", Active: true, Members: []string{pgMember}}
@@ -150,12 +151,12 @@ func TestPostgresStoreErrorMapping(t *testing.T) {
 		want error
 	}{
 		{"create unique violation", &fakePG{execErr: &pq.Error{Code: "23505"}}, func(s *PostgresStore) error { return s.Create(ctx, pgUser()) }, ErrConflict},
-		{"update unique violation", &fakePG{execErr: &pq.Error{Code: "23505"}}, func(s *PostgresStore) error { return s.Update(ctx, pgUser()) }, ErrConflict},
+		{"update unique violation", &fakePG{execErr: &pq.Error{Code: "23505"}}, func(s *PostgresStore) error { return s.Update(ctx, pgUser(), pgUser()) }, ErrConflict},
 		{"create check violation", &fakePG{execErr: &pq.Error{Code: "23514"}}, func(s *PostgresStore) error { return s.Create(ctx, group) }, ErrUnavailable},
 		{"create rls violation", &fakePG{execErr: &pq.Error{Code: "42501"}}, func(s *PostgresStore) error { return s.Create(ctx, pgUser()) }, ErrUnavailable},
 		{"create connection error", &fakePG{execErr: errors.New("connection reset")}, func(s *PostgresStore) error { return s.Create(ctx, pgUser()) }, ErrUnavailable},
 		{"begin error", &fakePG{beginErr: errors.New("pool exhausted")}, func(s *PostgresStore) error { return s.Create(ctx, pgUser()) }, ErrUnavailable},
-		{"update zero rows", &fakePG{affected: 0}, func(s *PostgresStore) error { return s.Update(ctx, pgUser()) }, ErrNotFound},
+		{"update zero rows", &fakePG{affected: 0}, func(s *PostgresStore) error { return s.Update(ctx, pgUser(), pgUser()) }, ErrUnavailable},
 		{"disable zero rows", &fakePG{affected: 0}, func(s *PostgresStore) error { return s.Disable(ctx, pgTenant, pgID) }, ErrNotFound},
 		{"mark audited zero rows", &fakePG{affected: 0}, func(s *PostgresStore) error { return s.MarkAudited(ctx, pgTenant, pgID) }, ErrNotFound},
 		{"disable error", &fakePG{execErr: errors.New("timeout")}, func(s *PostgresStore) error { return s.Disable(ctx, pgTenant, pgID) }, ErrUnavailable},
@@ -175,7 +176,7 @@ func TestPostgresStoreErrorMapping(t *testing.T) {
 	}
 	t.Run("success is nil", func(t *testing.T) {
 		s := fakeStore(t, &fakePG{affected: 1})
-		for name, err := range map[string]error{"create": s.Create(ctx, pgUser()), "update": s.Update(ctx, pgUser()),
+		for name, err := range map[string]error{"create": s.Create(ctx, pgUser()), "update": s.Update(ctx, pgUser(), pgUser()),
 			"disable": s.Disable(ctx, pgTenant, pgID), "audited": s.MarkAudited(ctx, pgTenant, pgID)} {
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -200,13 +201,13 @@ func TestPostgresStoreErrorMapping(t *testing.T) {
 		for _, bad := range []string{"", "tenant", strings.ToUpper(pgTenant), "01900000-0000-4000-8000-00000000000a", pgTenant + " "} {
 			u := pgUser()
 			u.TenantID = bad
-			calls := map[string]error{"create": s.Create(ctx, u), "update": s.Update(ctx, u), "disable": s.Disable(ctx, bad, pgID),
+			calls := map[string]error{"create": s.Create(ctx, u), "update": s.Update(ctx, u, u), "disable": s.Disable(ctx, bad, pgID),
 				"audited": s.MarkAudited(ctx, bad, pgID)}
 			_, calls["get"] = s.Get(ctx, bad, pgID)
 			_, calls["login"] = s.LoginState(ctx, bad, "okta|00u1", "")
 			u = pgUser()
 			u.ID = bad
-			calls["create id"], calls["update id"], calls["disable id"], calls["audited id"] = s.Create(ctx, u), s.Update(ctx, u), s.Disable(ctx, pgTenant, bad), s.MarkAudited(ctx, pgTenant, bad)
+			calls["create id"], calls["update id"], calls["disable id"], calls["audited id"] = s.Create(ctx, u), s.Update(ctx, u, u), s.Disable(ctx, pgTenant, bad), s.MarkAudited(ctx, pgTenant, bad)
 			_, calls["get id"] = s.Get(ctx, pgTenant, bad)
 			for name, err := range calls {
 				if !errors.Is(err, ErrNotFound) {
@@ -253,7 +254,7 @@ func TestPostgresStoreValidatesInput(t *testing.T) {
 		"user without name":     {ID: pgID, TenantID: pgTenant, ExternalID: "e", Kind: "user", Active: true},
 		"user with members":     {ID: pgID, TenantID: pgTenant, ExternalID: "e", Kind: "user", UserName: "u", Active: true, Members: []string{pgMember}},
 	} {
-		for op, call := range map[string]func(context.Context, Principal) error{"create": s.Create, "update": s.Update} {
+		for op, call := range map[string]func(context.Context, Principal) error{"create": s.Create, "update": func(ctx context.Context, p Principal) error { return s.Update(ctx, p, p) }} {
 			if err := call(ctx, p); !errors.Is(err, ErrMalformed) {
 				t.Fatalf("%s %s = %v, want ErrMalformed", op, name, err)
 			}
@@ -280,4 +281,7 @@ func TestPostgresStoreValidatesInput(t *testing.T) {
 
 type noRevoker struct{}
 
-func (noRevoker) Revoke(context.Context, string, string) (int, error) { return 0, nil }
+func (noRevoker) Find(context.Context, string, func(LiveSession) bool) ([]LiveSession, error) {
+	return nil, nil
+}
+func (noRevoker) End(context.Context, string, []LiveSession) (int, error) { return 0, nil }

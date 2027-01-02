@@ -60,7 +60,7 @@ approval or kill id) and the totals. `timeline last` takes the newest run of sup
 `call <capability>` makes one live call (or --times N, 50 at most) as support_copilot, expects nothing, and prints
 what the gateway answered and the decision row it wrote (GET /v1/policy-decisions, read as the auditor): outcome, stage,
 reason, risk score and the policy version that decided. It is how a walkthrough shows a call changing after a publish:
-run it before and after. The eight seeded tools have arguments here; any other capability is sent with empty arguments.
+run it before and after. The nine seeded tools have arguments here; any other capability is sent with empty arguments.
 
 `decisions` prints the decision log: support_copilot's decisions of the last 24 hours, newest first (--all-agents: the
 tenant's; --days N: a longer window, 31 at most; the four filters match exactly, as the route does).
@@ -194,6 +194,7 @@ CALL_ARGUMENTS = {
     "repo.read_file": {"path": "README.md"},
     "repo.post_review_comment": {"pull_request": 1, "body": "looks good"},
     "crm.export": {"segment": "enterprise-accounts"},
+    "crm.contacts.search": {"query": "acme"},
     "payments.refund.execute": {"refund_id": "rf_2041", "amount_minor": 18900, "currency": "EUR"},
     "coding.exec": {"tool": "mcp__docs__search"},
     "coding.shell": {"command": "ls -la"},

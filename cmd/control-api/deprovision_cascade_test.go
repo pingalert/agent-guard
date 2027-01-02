@@ -17,6 +17,7 @@ import (
 	hitlwf "github.com/pingalert/agent-guard/internal/exec/temporal/hitl"
 	sodwf "github.com/pingalert/agent-guard/internal/exec/temporal/sod"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
+	"github.com/pingalert/agent-guard/internal/shared/identity/scim"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
 
 	"go.temporal.io/sdk/client"
@@ -232,9 +233,13 @@ func (s opaqueStore) GetOpaque(_ context.Context, key string) (string, error) {
 	return v, nil
 }
 
+// noRevoker finds no session, so only the login gate refuses them.
 type noRevoker struct{}
 
-func (noRevoker) Revoke(context.Context, string, string) (int, error) { return 0, nil }
+func (noRevoker) Find(context.Context, string, func(scim.LiveSession) bool) ([]scim.LiveSession, error) {
+	return nil, nil
+}
+func (noRevoker) End(context.Context, string, []scim.LiveSession) (int, error) { return 0, nil }
 
 // TestLoginResolverTrimsIssuer (F2): an issuer configured with a trailing "/" resolves the id the
 // login path minted under the claims issuer (trimmed); without an issuer there is no resolver.

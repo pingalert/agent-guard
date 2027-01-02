@@ -48,3 +48,8 @@ func (s *oneSessionStore) PutSession(_ context.Context, session Session, _ time.
 	s.session = session
 	return nil
 }
+
+func (s *oneSessionStore) RefreshSession(_ context.Context, session Session, _ time.Duration) error {
+	s.session = session
+	return nil
+}

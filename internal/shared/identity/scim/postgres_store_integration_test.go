@@ -228,7 +228,7 @@ func TestPostgresStoreRoundTrip(t *testing.T) {
 		t.Fatalf("group = %+v %v", g, err)
 	}
 	u.ExternalID, u.UserName, u.Active = "okta|00u9", "alice2@example.com", false
-	if err := s.Update(ctx, u); err != nil {
+	if err := s.Update(ctx, got, u); err != nil {
 		t.Fatal(err)
 	}
 	if got, err = s.Get(ctx, itTenA, itUserA); err != nil || got.ExternalID != "okta|00u9" || got.UserName != "alice2@example.com" || got.Active {
@@ -257,7 +257,7 @@ func TestPostgresStoreConflict(t *testing.T) {
 	if err := s.Create(ctx, user(itUserA2, itTenA, "okta|second", "b", true)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Update(ctx, user(itUserA2, itTenA, "okta|dup", "b", true)); !errors.Is(err, scim.ErrConflict) {
+	if err := s.Update(ctx, user(itUserA2, itTenA, "okta|second", "b", true), user(itUserA2, itTenA, "okta|dup", "b", true)); !errors.Is(err, scim.ErrConflict) {
 		t.Fatalf("update onto a taken external id = %v", err)
 	}
 	if err := s.Create(ctx, user(itUserB, itTenB, "okta|dup", "a", true)); err != nil {
@@ -265,6 +265,47 @@ func TestPostgresStoreConflict(t *testing.T) {
 	}
 	if err := s.Create(ctx, scim.Principal{ID: itGroupA, TenantID: itTenA, ExternalID: "okta|dup", Kind: "group", DisplayName: "g", Active: true}); err != nil {
 		t.Fatalf("same external id of another kind = %v", err)
+	}
+}
+
+// TestPostgresStoreUpdateOnlyWhatWasRead: an Update stores nothing, and answers unavailable, when the row's state, audit
+// mark, external id, user name or display name is no longer what the request read; the same Update over the row as it is succeeds.
+func TestPostgresStoreUpdateOnlyWhatWasRead(t *testing.T) {
+	_, app := principalsDB(t)
+	ctx := context.Background()
+	s := scim.NewPostgresStore(app)
+	for _, tenant := range []struct{ id, tenant string }{{itUserA, itTenA}, {itUserB, itTenB}} {
+		if err := s.Create(ctx, user(tenant.id, tenant.tenant, "okta|1", "a", true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, err := s.Get(ctx, itTenA, itUserA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := row
+	next.ExternalID, next.UserName = "okta|2", "b"
+	for name, change := range map[string]func(*scim.Principal){
+		"state":       func(p *scim.Principal) { p.Active = !p.Active },
+		"audit mark":  func(p *scim.Principal) { p.Audited = !p.Audited },
+		"external id": func(p *scim.Principal) { p.ExternalID = "okta|0" },
+		"user name":   func(p *scim.Principal) { p.UserName = "A" },
+		"name":        func(p *scim.Principal) { p.DisplayName = "Dana Stale" },
+	} {
+		stale := row
+		change(&stale)
+		if err := s.Update(ctx, stale, next); !errors.Is(err, scim.ErrUnavailable) {
+			t.Errorf("an update that read another %s = %v, want unavailable", name, err)
+		}
+	}
+	if got, err := s.Get(ctx, itTenA, itUserA); err != nil || got.ExternalID != "okta|1" || got.UserName != "a" || !got.Active {
+		t.Fatalf("the row after stale updates: %+v %v", got, err)
+	}
+	if err := s.Update(ctx, row, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get(ctx, itTenB, itUserB); got.ExternalID != "okta|1" || got.UserName != "a" {
+		t.Fatalf("tenant B's row changed: %+v", got)
 	}
 }
 
@@ -285,6 +326,14 @@ func TestPostgresStoreDisableAndAudited(t *testing.T) {
 			t.Fatal(err)
 		}
 		return at
+	}
+	// update stores u over the row as it is now.
+	update := func(u scim.Principal) error {
+		read, err := s.Get(ctx, itTenA, u.ID)
+		if err != nil {
+			return err
+		}
+		return s.Update(ctx, read, u)
 	}
 	u := user(itUserA, itTenA, "okta|1", "a", true)
 	if err := s.Create(ctx, u); err != nil {
@@ -315,7 +364,7 @@ func TestPostgresStoreDisableAndAudited(t *testing.T) {
 	u.Active = false
 	u.Audited = false
 	u.UserName = "renamed"
-	if err := s.Update(ctx, u); err != nil {
+	if err := update(u); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(ctx, itTenA, itUserA)
@@ -329,7 +378,7 @@ func TestPostgresStoreDisableAndAudited(t *testing.T) {
 		t.Fatalf("retry Disable of an audited inactive principal = %+v at %v", got, deactivatedAt(itUserA).Time)
 	}
 	u.Active = true
-	if err := s.Update(ctx, u); err != nil {
+	if err := update(u); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Get(ctx, itTenA, itUserA); !got.Active || !got.Audited || !deactivatedAt(itUserA).Time.Equal(first.Time) {
@@ -347,11 +396,11 @@ func TestPostgresStoreDisableAndAudited(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.Active = true
-	if err := s.Update(ctx, u); err != nil {
+	if err := update(u); err != nil {
 		t.Fatal(err)
 	}
 	u.Active = false
-	if err := s.Update(ctx, u); err != nil {
+	if err := update(u); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Get(ctx, itTenA, itUserA); got.Active || got.Audited || !deactivatedAt(itUserA).Time.After(second.Time) {
@@ -365,7 +414,7 @@ func TestPostgresStoreDisableAndAudited(t *testing.T) {
 		t.Fatal("Create inactive recorded no deactivated_at")
 	}
 	for name, err := range map[string]error{"disable": s.Disable(ctx, itTenA, itUserA2), "audited": s.MarkAudited(ctx, itTenA, itUserA2),
-		"update": s.Update(ctx, user(itUserA2, itTenA, "okta|x", "x", true))} {
+		"update": update(user(itUserA2, itTenA, "okta|x", "x", true))} {
 		if !errors.Is(err, scim.ErrNotFound) {
 			t.Fatalf("%s of an unknown principal = %v", name, err)
 		}
@@ -391,12 +440,15 @@ func TestPostgresStoreTenantIsolation(t *testing.T) {
 		t.Fatalf("foreign get = %v", err)
 	}
 	for name, err := range map[string]error{
-		"update":  s.Update(ctx, scim.Principal{ID: itUserA, TenantID: itTenB, ExternalID: "okta|a", Kind: "user", UserName: "x", Active: false}),
 		"disable": s.Disable(ctx, itTenB, itUserA), "audited": s.MarkAudited(ctx, itTenB, itUserA),
 	} {
 		if !errors.Is(err, scim.ErrNotFound) {
 			t.Fatalf("foreign %s = %v", name, err)
 		}
+	}
+	foreign := user(itUserA, itTenB, "okta|a", "alice", true)
+	if err := s.Update(ctx, foreign, foreign); !errors.Is(err, scim.ErrUnavailable) {
+		t.Fatalf("foreign update = %v", err)
 	}
 	if m, err := s.LoginState(ctx, itTenB, "okta|a", "alice"); err != nil || m.Status != scim.LoginNoMatch {
 		t.Fatalf("foreign login state = %+v %v", m, err)

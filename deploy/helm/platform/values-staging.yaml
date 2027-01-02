@@ -24,6 +24,7 @@ idp:
   clientID: agent-guard-staging
   audience: agent-guard-staging
   secretName: oidc-client-secret
+  bootstrapAdminGroup: agent-guard-admins
   previousIssuer: https://idp.staging.example.invalid/previous
 secretProvider:
   backend: local-stub
@@ -34,8 +35,6 @@ session:
     httpOnly: true
     secure: true
     sameSite: Lax
-  idleTTL: 15m
-  absoluteTTL: 8h
 valkey:
   sessionPrefix: session:t/
 scim:

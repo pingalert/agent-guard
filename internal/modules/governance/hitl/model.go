@@ -123,6 +123,10 @@ func validEnvironment(env string) bool { return slices.Contains(environments, en
 type Actor struct {
 	PrincipalID, Role, RequestID, TraceID, SpanID, IdempotencyKey, Environment string
 	PrincipalType                                                              platformv1.PrincipalTypeV1
+	// Subject and UserName are the session's identity at the provider (empty for any other identity). They only find
+	// the approver's own directory entries (approver.go), so that a sponsor is known under both of their ids; neither
+	// admits anyone to a route or gives a role.
+	Subject, UserName string
 }
 
 type actorKey struct{}
@@ -157,7 +161,8 @@ type Resource struct {
 
 // ApprovalRequest is the public representation. It never carries the arguments, the
 // envelope or any token material: args_ref names the tenant-scoped ObjectStore object and
-// args_sha256 is the canonical arguments digest the token binds.
+// args_sha256 is the canonical arguments digest the token binds. The last five fields are
+// the held-call facts an approver needs; Service.view fills them on every answer.
 type ApprovalRequest struct {
 	ID                   string       `json:"id"`
 	TenantID             string       `json:"tenant_id"`
@@ -180,6 +185,20 @@ type ApprovalRequest struct {
 	TokenState           string       `json:"token_state"`
 	ResumeState          string       `json:"resume_state"`
 	ResumedAt            *time.Time   `json:"resumed_at"`
+	// AgentID and AgentName name the agent of the request's run, read under tenant RLS in the
+	// request's own tenant; both are null when that run has no row there.
+	AgentID   *string `json:"agent_id"`
+	AgentName *string `json:"agent_name"`
+	// HighConsequence is the operator-declared flag of the tool version as the Tool Gateway
+	// reads it (a miss or a failed read is true), as of this answer; null when the service has
+	// no consequence source.
+	HighConsequence *bool `json:"high_consequence"`
+	// CoApproverPrincipalIDs are the co-approvals bound to the call digest, oldest first ([] for
+	// an agent reading its own request).
+	CoApproverPrincipalIDs []string `json:"co_approver_principal_ids"`
+	// CoApprovalsNeeded is what the Tool Gateway's two-approver check still lacks, as of this
+	// answer (coApprovalsNeeded): 0 unless HighConsequence is true.
+	CoApprovalsNeeded int `json:"co_approvals_needed"`
 }
 
 // KindToolInvoke is the only ApprovalRequest kind (HITL is not maker-checker).
@@ -188,7 +207,7 @@ const KindToolInvoke = "tool_invoke"
 // Two-approver decision for a high-consequence tool call. It is a
 // server-side record: this HITL approval, bound to the call digest, with at least
 // MinMakerCheckerApprovers distinct approvers (the deciding approver plus co-approvers),
-// neither of them the requester nor the agent owner. The Tool Gateway looks it up itself by
+// neither of them the requester nor the agent owner under any of their ids (approver.go). The Tool Gateway looks it up itself by
 // call digest (MakerCheckerLookup); it is never read from caller labels, the envelope or any
 // input. The single-decider rule for ordinary HITL calls is unchanged.
 const (
@@ -221,6 +240,77 @@ func qualifyingApprovers(requester string, owners, approvers []string) int {
 		seen[id] = true
 	}
 	return len(seen)
+}
+
+// makerCheckerSatisfied is the Tool Gateway's two-approver test of one approved request
+// (MakerCheckerLookup.Decision): its co-approvers and its deciding approver hold at least
+// MinMakerCheckerApprovers distinct qualifying approvers.
+func makerCheckerSatisfied(requester string, owners, coApprovers []string, decider string) bool {
+	return qualifyingApprovers(requester, owners, append(slices.Clone(coApprovers), decider)) >= MinMakerCheckerApprovers
+}
+
+// coApprovalsNeeded is what makerCheckerSatisfied still lacks: 0 unless high is true. For an
+// approved request it judges the recorded decider: 0 when the check is satisfied, otherwise the
+// qualifying approvers missing (at least 1; nothing can add them now, so the resume fails). For
+// any other state it counts the co-approvals needed before one deciding approver who qualifies
+// (neither the requester nor an agent owner, and not one of the co-approvers); for a denied or
+// expired request that count is information only.
+func coApprovalsNeeded(high *bool, state, requester string, owners, coApprovers []string, decider string) int {
+	if high == nil || !*high {
+		return 0
+	}
+	if state == StateApproved && decider != "" {
+		if makerCheckerSatisfied(requester, owners, coApprovers, decider) {
+			return 0
+		}
+		withDecider := append(slices.Clone(coApprovers), decider)
+		return max(1, MinMakerCheckerApprovers-qualifyingApprovers(requester, owners, withDecider))
+	}
+	return max(0, MinMakerCheckerApprovers-1-qualifyingApprovers(requester, owners, coApprovers))
+}
+
+// viewFacts are what the view reads for one request (viewFactsOf, store.go).
+type viewFacts struct {
+	// agentID and agentName are "" when the run has no row in the request's tenant.
+	agentID, agentName string
+	// owners are read only for a high-consequence request: the sponsor of the agent the
+	// requester is and of the run's agent, as agentOwners reads them.
+	owners      owners
+	coApprovers []string
+	// approvers are the recorded directory entries of who approved, read with the owners.
+	approvers identities
+}
+
+// withView returns r with its held-call facts: the run's agent, the consequence flag (nil
+// without a source), the co-approvers and the co-approvals still needed.
+func withView(r ApprovalRequest, facts viewFacts, high *bool) ApprovalRequest {
+	r.AgentID, r.AgentName = nil, nil
+	if facts.agentID != "" {
+		id, name := facts.agentID, facts.agentName
+		r.AgentID, r.AgentName = &id, &name
+	}
+	r.HighConsequence = nil
+	if high != nil {
+		flag := *high
+		r.HighConsequence = &flag
+	}
+	r.CoApproverPrincipalIDs = append([]string{}, facts.coApprovers...)
+	decider := ""
+	if r.DeciderPrincipalID != nil {
+		decider = *r.DeciderPrincipalID
+	}
+	others, decider := countedApprovers(r.RequesterPrincipalID, facts.owners, facts.coApprovers, decider, facts.approvers)
+	r.CoApprovalsNeeded = coApprovalsNeeded(high, r.State, r.RequesterPrincipalID, facts.owners.ids, others, decider)
+	return r
+}
+
+// viewFor is the view as one caller receives it: an agent reading its own request gets no
+// co-approver ids (it keeps the flag and the count).
+func viewFor(actor Actor, r ApprovalRequest) ApprovalRequest {
+	if actor.agent() {
+		r.CoApproverPrincipalIDs = []string{}
+	}
+	return r
 }
 
 // Invocation is the refused POST /v1/tool-gateway/invoke body, exactly as the gateway

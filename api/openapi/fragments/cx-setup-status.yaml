@@ -1,0 +1,44 @@
+# Console P0-7: the public identity setup status. Composed into api/openapi/platform-v1.yaml by
+# scripts/openapi/compose_cx_platform_v1.py. Inline block-style schemas only. Backed by
+# internal/shared/identity (NewSetupStatusHandler), always mounted, no authentication, no pack.
+paths:
+  /auth/setup-status:
+    get:
+      operationId: getAuthSetupStatus
+      security: []
+      summary: Public identity setup status -- which identity check fails and what to do
+      description: >-
+        No authentication, no tenant and no request input: the console calls it on an unauthenticated visit and
+        after a failed sign-in, and shows its setup-incomplete page when state is incomplete. Always exactly four
+        checks, in this order: issuer_discovery (the identity provider's OpenID Connect discovery document is
+        reachable and well formed, fetched at most once a minute per server), groups_claim (a sign-in has carried
+        a groups claim; failing only while sign-ins are recorded and none did), bootstrap_group (a bootstrap admin
+        has signed in while setup was open; failing only while someone else did and no bootstrap admin has) and
+        scim_sync (a SCIM request has succeeded). A later sign-in never turns an ok groups_claim or bootstrap_group
+        failing. unknown means nothing is recorded yet or the session store cannot answer. state is incomplete when any check is failing. remedy is a fixed sentence per check.
+        The answer is computed at most once every 10 seconds per server. It never contains the issuer URL, the
+        client ID, a group name, a tenant, a user or an error text from the identity provider.
+      responses:
+        '200':
+          description: The current identity setup status (always exactly four checks)
+          headers:
+            Cache-Control: {description: Always no-store, schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, checks]
+                properties:
+                  state: {type: string, enum: [ok, incomplete], description: 'incomplete when any check is failing'}
+                  checks:
+                    type: array
+                    minItems: 4
+                    maxItems: 4
+                    description: The four checks, in the fixed order issuer_discovery, groups_claim, bootstrap_group, scim_sync
+                    items:
+                      type: object
+                      required: [check, status, remedy]
+                      properties:
+                        check: {type: string, enum: [issuer_discovery, groups_claim, bootstrap_group, scim_sync]}
+                        status: {type: string, enum: [ok, failing, unknown]}
+                        remedy: {type: string, description: 'A fixed English sentence per check, the same for every status; never a configuration value'}

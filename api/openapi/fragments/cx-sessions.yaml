@@ -1,0 +1,220 @@
+# Console P0-2, P0-3: session records and the session routes. Fragment only: composed into
+# api/openapi/platform-v1.yaml by the CX owner glob (--glob 'api/openapi/fragments/cx-*.yaml'). Inline block-style
+# schemas only. Backed by internal/shared/identity (sessions_http.go): the /auth routes by NewHandler (public chain,
+# the handler authenticates the session cookie and checks the CSRF token itself), the /v1 routes by
+# NewPrincipalSessionsHandler behind the human chain.
+paths:
+  /auth/sessions:
+    get:
+      operationId: getAuthSessions
+      security:
+        - sessionCookie: []
+      summary: List the caller's live sessions, newest first
+      description: >-
+        Every live session of the signed-in person in this tenant, the current one marked. A session is named only
+        by its ref (the first 32 hex characters of the SHA-256 of its id); the id, the cookie's secret, is never
+        returned. The session is checked as GET /auth/session checks it (both expiries, the SCIM login gate); the
+        read slides the idle expiry unless it carries X-AG-Passive 1. Cache-Control is no-store.
+      parameters:
+        - &cxSessionPassive
+          name: X-AG-Passive
+          in: header
+          required: false
+          description: 1 marks a background read, which neither extends the idle timeout nor updates last_seen_at
+          schema:
+            type: string
+            enum: ['1']
+      responses:
+        '200': &cxSessionList
+          description: The live sessions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [ref, created_at, last_seen_at, idle_expires_at, absolute_expires_at, browser, current]
+                      properties:
+                        ref:
+                          type: string
+                          pattern: '^[0-9a-f]{32}$'
+                          description: First 32 hex characters of SHA-256(session id); the id itself is never returned
+                        created_at:
+                          type: string
+                          format: date-time
+                          description: Sign-in time (UTC, whole seconds)
+                        last_seen_at:
+                          type: string
+                          format: date-time
+                          description: Last request that counted as activity (a passive read never counts); created_at for a session older than this field
+                        idle_expires_at:
+                          type: string
+                          format: date-time
+                        absolute_expires_at:
+                          type: string
+                          format: date-time
+                        browser:
+                          type: string
+                          enum: [chrome, edge, firefox, safari, other]
+                          description: Browser family of the sign-in request; the User-Agent itself is not kept
+                        current:
+                          type: boolean
+                          description: True for the session making this request (always false on the admin routes)
+        '401': &cxSessionUnauthenticated
+          description: ERROR_CODE_V1_UNAUTHENTICATED. No session, or an expired, unknown or deprovisioned one
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSessionUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate or the directory cannot answer, or the person holds more than 500 sessions (too many to list; the revokes still end them); nothing was ended
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /auth/sessions/revoke-all:
+    post:
+      operationId: postAuthSessionsRevokeAll
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End every session of the caller, the current one last, and clear the session cookies
+      description: >-
+        Each ended session is audited (identity.session_revoke, capability session.revoke, its ref) before it is
+        deleted. The current session is ended last, so after a 503 it still works and a retry with the same key ends
+        the rest. A retry after success is 401: the session that would authenticate it is gone.
+      parameters:
+        - &cxSessionIdempotency
+          name: Idempotency-Key
+          in: header
+          required: true
+          description: 1 to 200 characters from the pattern below. A retried revoke ends what is live then (no stored replay)
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9._:/-]{1,200}$'
+      responses:
+        '204':
+          description: Ended; both session cookies are cleared
+        '400': &cxSessionInvalid
+          description: ERROR_CODE_V1_INVALID_ARGUMENT. A missing or malformed Idempotency-Key (or, on the admin revoke, body)
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '401': *cxSessionUnauthenticated
+        '403': &cxSessionCsrf
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The X-CSRF-Token header is missing or is not the session's
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': &cxSessionRevokeUnavailable
+          description: ERROR_CODE_V1_UNAVAILABLE. The session store, the SCIM login gate, the directory or the audit sink cannot answer. Some sessions may already be ended, each with its audit row; list again or retry with the same key
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+  /auth/sessions/{ref}:
+    delete:
+      operationId: deleteAuthSessionsByRef
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End one of the caller's live sessions by its ref
+      description: >-
+        A ref that is not one of the caller's live sessions (another person's, an ended one, or malformed) is 404
+        and ends nothing; so is a retry after success. Ending the current session clears the session cookies. The
+        ended session is audited (identity.session_revoke, capability session.revoke) before it is deleted.
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+        - *cxSessionIdempotency
+      responses:
+        '204':
+          description: Ended
+        '400': *cxSessionInvalid
+        '401': *cxSessionUnauthenticated
+        '403': *cxSessionCsrf
+        '404':
+          description: ERROR_CODE_V1_NOT_FOUND. Not one of the caller's live sessions
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSessionRevokeUnavailable
+  /v1/principals/{id}/sessions:
+    get:
+      operationId: getPrincipalsByIdSessions
+      security:
+        - sessionCookie: []
+      summary: List a person's live sessions (session.manage)
+      description: >-
+        id is the SCIM user id GET /v1/principals lists. Its sessions are those of the login principal the
+        sign-in minted for its external id (as the SCIM deprovision resolves it), in the caller's tenant only. The
+        caller needs session.manage (admin, security-lead), checked before the id is read. current is always false.
+        A person who never signed in lists none. A person whose SCIM externalId is not their login subject lists
+        none; the SCIM login gate still refuses their sessions within 60 s. Cache-Control is no-store.
+      parameters:
+        - &cxSessionPrincipal
+          name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200': *cxSessionList
+        '401': *cxSessionUnauthenticated
+        '403': &cxSessionForbidden
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller's role does not hold session.manage
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': &cxSessionPrincipalNotFound
+          description: ERROR_CODE_V1_NOT_FOUND. Unknown, malformed or another tenant's principal, or a group
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '412': &cxSessionUnresolvable
+          description: ERROR_CODE_V1_FAILED_PRECONDITION. The person's sessions cannot be resolved (no OIDC issuer is configured, or the SCIM user has no externalId); nothing is listed or ended
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '503': *cxSessionUnavailable
+  /v1/principals/{id}/sessions/revoke:
+    post:
+      operationId: postPrincipalsByIdSessionsRevoke
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      summary: End every session of a person (session.manage)
+      description: >-
+        Ends every stored session of the person in the caller's tenant (expired ones included, and more than the 500
+        the list shows) and answers how many. Each is audited before it is deleted (identity.session_revoke,
+        capability session.manage, the caller as actor, the person as a digest, the session's ref, the reason). A
+        retry with the same key ends what remains. A person whose SCIM externalId is not their login subject lists
+        none; the SCIM login gate still refuses their sessions within 60 s.
+      parameters:
+        - *cxSessionPrincipal
+        - *cxSessionIdempotency
+      requestBody:
+        required: true
+        description: Strict JSON object, at most 4096 bytes
+        content:
+          application/json:
+            schema:
+              type: object
+              # Closed body (unknown fields are 400); unevaluatedProperties as p3-kill.yaml, since the composer
+              # keeps the first additionalProperties occurrence for the proto-backed components.
+              unevaluatedProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: Why the sessions are ended; not only white space, no control, format (bidi, zero-width) or line-separator character. Kept verbatim in the append-only audit chain, with the same retention as every audit row; it must not carry personal or contact data
+      responses:
+        '200':
+          description: Ended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked:
+                    type: integer
+                    minimum: 0
+        '400': *cxSessionInvalid
+        '401': *cxSessionUnauthenticated
+        '403':
+          description: ERROR_CODE_V1_PERMISSION_DENIED. The caller's role does not hold session.manage, or the CSRF token is missing or wrong
+          content: {application/json: {schema: {$ref: '#/components/schemas/ErrorV1'}}}
+        '404': *cxSessionPrincipalNotFound
+        '412': *cxSessionUnresolvable
+        '503': *cxSessionRevokeUnavailable

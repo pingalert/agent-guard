@@ -73,20 +73,32 @@ var (
 // googleRegistryEndpoint is the one google_agent_registry endpoint.
 const googleRegistryEndpoint = "https://agentregistry.googleapis.com"
 
-// vendorSettingsShape is without the allow-list: the kind's fields and patterns, the other fields empty, and the
-// endpoint exactly the derivation (governance 0053's shadow_connectors_config holds the same rule).
-func vendorSettingsShape(kind string, s ConnectorSettings) bool {
+// badSettings is without the allow-list: the kind's fields and patterns, the other fields empty, and a vendor's
+// endpoint exactly the derivation (governance 0053's shadow_connectors_config holds the same rule). It names each
+// setting that breaks it, in the body's order; none means the settings have the kind's shape. An aws endpoint is
+// judged only when its region is one, since the region is what it is derived from.
+func badSettings(kind string, s ConnectorSettings) []string {
+	var endpoint, region, project, location bool
 	switch kind {
 	case KindHTTPInventory:
-		return s.Region == "" && s.Project == "" && s.Location == ""
+		endpoint, region, project, location = true, s.Region == "", s.Project == "", s.Location == "" // ValidEndpoint judges the endpoint
 	case KindAWSAgentRegistry:
-		return awsRegion.MatchString(s.Region) && s.Project == "" && s.Location == "" &&
-			s.Endpoint == "https://agent-registry-control."+s.Region+".api.aws"
+		region, project, location = awsRegion.MatchString(s.Region), s.Project == "", s.Location == ""
+		endpoint = !region || s.Endpoint == "https://agent-registry-control."+s.Region+".api.aws"
 	case KindGoogleAgentRegistry:
-		return s.Region == "" && googleProject.MatchString(s.Project) && googleLocation.MatchString(s.Location) &&
-			s.Endpoint == googleRegistryEndpoint
+		region, project, location = s.Region == "", googleProject.MatchString(s.Project), googleLocation.MatchString(s.Location)
+		endpoint = s.Endpoint == googleRegistryEndpoint
 	}
-	return false
+	var bad []string
+	for _, setting := range []struct {
+		ok   bool
+		name string
+	}{{endpoint, "config.endpoint"}, {region, "config.region"}, {project, "config.project"}, {location, "config.location"}} {
+		if !setting.ok {
+			bad = append(bad, setting.name)
+		}
+	}
+	return bad
 }
 
 // ValidVendorSettings reports whether s is a valid settings value of kind under egress: for a vendor kind the
@@ -94,7 +106,7 @@ func vendorSettingsShape(kind string, s ConnectorSettings) bool {
 // derivation and on the allow-list; http_inventory settings must leave the three vendor fields empty (its endpoint
 // is ValidEndpoint's).
 func ValidVendorSettings(egress *netutil.AllowList, kind string, s ConnectorSettings) bool {
-	if !vendorSettingsShape(kind, s) {
+	if len(badSettings(kind, s)) != 0 {
 		return false
 	}
 	if kind == KindHTTPInventory {
@@ -176,6 +188,12 @@ func ValidAuthRef(tenantID, ref string) bool {
 // DialControl). The endpoint is returned to every agent.manage reader, so it must carry no secret (eventsub's
 // ValidEndpoint).
 func ValidEndpoint(egress *netutil.AllowList, raw string) bool {
+	return endpointShape(raw) && egress.Permit(raw) == nil
+}
+
+// endpointShape is ValidEndpoint without the allow-list: false for every endpoint no allow-list could admit because it
+// does not parse (a bad port, a host that is no name). A blocked address is well formed.
+func endpointShape(raw string) bool {
 	if len(raw) > maxEndpointBytes || keyLeak.MatchString(raw) {
 		return false
 	}
@@ -186,7 +204,8 @@ func ValidEndpoint(egress *netutil.AllowList, raw string) bool {
 	if err != nil || capabilityToken(u.EscapedPath()) {
 		return false // a capability URL carries its secret in the path; the credential belongs in auth_ref
 	}
-	return egress.Permit(raw) == nil
+	var noHosts netutil.AllowList
+	return !errors.Is(noHosts.Permit(raw), netutil.ErrUnparseable)
 }
 
 // capabilityToken: a run of 16 or more letters and digits that mixes both is a credential carried in the URL
@@ -216,30 +235,47 @@ func validateConnector(tenantID string, egress *netutil.AllowList, in ConnectorI
 // validateConnectorKinds is validateConnector with the vendor kinds available: http_inventory as always; a
 // vendor kind only when available admits it (nil admits none) and its settings are (ErrInvalid), with the
 // derived endpoint on the allow-list (ErrEgressNotAllowed). cloud_agent, unusual_sa and mcp_list are never recorded:
-// their transport has no dial-time egress guard.
+// their transport has no dial-time egress guard. A refusal is a RefusedError naming every field it refuses; the
+// settings are judged only for a kind that can be recorded.
 func validateConnectorKinds(tenantID string, egress *netutil.AllowList, available func(kind string) bool, in ConnectorInput) (ConnectorConfig, error) {
-	if in.Kind == nil || in.Name == nil || in.Config == nil || in.AuthRef == nil {
-		return ConnectorConfig{}, ErrInvalid
+	refused := &RefusedError{cause: ErrInvalid}
+	vendor := in.Kind != nil && VendorOf(*in.Kind) != ""
+	kindOK := in.Kind != nil && (*in.Kind == KindHTTPInventory || vendor && available != nil && available(*in.Kind))
+	if !kindOK {
+		refused.fields = append(refused.fields, "kind")
 	}
-	kind := *in.Kind
-	vendor := VendorOf(kind) != ""
-	if kind != KindHTTPInventory && (!vendor || available == nil || !available(kind)) {
-		return ConnectorConfig{}, ErrInvalid
+	if in.Name == nil || !validName(*in.Name) {
+		refused.fields = append(refused.fields, "name")
 	}
-	if !validName(*in.Name) {
-		return ConnectorConfig{}, ErrInvalid
+	switch {
+	case in.Config == nil:
+		refused.fields = append(refused.fields, "config")
+	case kindOK:
+		bad := badSettings(*in.Kind, *in.Config)
+		// A vendor's endpoint follows from its other settings, so the allow-list judges it once those hold.
+		if !vendor || len(bad) == 0 {
+			shaped := vendor || endpointShape(in.Config.Endpoint)
+			if !shaped || egress.Permit(in.Config.Endpoint) != nil {
+				refused.cause = ErrEgressNotAllowed
+				bad = append([]string{"config.endpoint"}, bad...)
+			}
+			if shaped && refused.cause == ErrEgressNotAllowed {
+				refused.reason = reasonEndpointNotAllowed // the allow-list refuses it, not its shape
+			}
+		}
+		refused.fields = append(refused.fields, bad...)
 	}
-	ref, ok := AuthRef(tenantID, *in.AuthRef)
-	if !ok {
-		return ConnectorConfig{}, ErrInvalid
+	ref := ""
+	if in.AuthRef != nil {
+		ref, _ = AuthRef(tenantID, *in.AuthRef)
 	}
-	if !vendorSettingsShape(kind, *in.Config) {
-		return ConnectorConfig{}, ErrInvalid
+	if ref == "" {
+		refused.fields = append(refused.fields, "auth_ref")
 	}
-	if vendor && egress.Permit(in.Config.Endpoint) != nil || !vendor && !ValidEndpoint(egress, in.Config.Endpoint) {
-		return ConnectorConfig{}, ErrEgressNotAllowed
+	if len(refused.fields) > 0 {
+		return ConnectorConfig{}, refused
 	}
-	return ConnectorConfig{Kind: kind, Name: *in.Name, Enabled: in.Enabled != nil && *in.Enabled,
+	return ConnectorConfig{Kind: *in.Kind, Name: *in.Name, Enabled: in.Enabled != nil && *in.Enabled,
 		Config: *in.Config, AuthRef: ref}, nil
 }
 
@@ -249,7 +285,7 @@ func validatePatch(p ConnectorPatch) error {
 		return ErrInvalid
 	}
 	if p.Name != nil && !validName(*p.Name) {
-		return ErrInvalid
+		return &RefusedError{cause: ErrInvalid, fields: []string{"name"}}
 	}
 	return nil
 }

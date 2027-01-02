@@ -110,6 +110,49 @@ var (
 	ErrObserveOnly = fmt.Errorf("connector is observe-only: %w", ErrPrecondition)
 )
 
+// The reasons an ErrorV1 names among its details: why a sync was refused with 412, and that the operator's allow-list
+// is what refused a connector's endpoint.
+const (
+	reasonAuthenticationRequired = "connector_authentication_required"
+	reasonFeedInvalid            = "connector_feed_invalid"
+	reasonObserveOnly            = "connector_observe_only"
+	reasonEndpointNotAllowed     = "endpoint_not_allowed"
+)
+
+// RefusedError is a create or update body the registry refuses: its cause (ErrInvalid, or ErrEgressNotAllowed for the
+// endpoint), a fixed reason or none, and the fields at fault as paths into the body. It never holds a value of the body.
+type RefusedError struct {
+	cause  error
+	reason string
+	fields []string
+}
+
+func (e *RefusedError) Error() string { return e.cause.Error() }
+func (e *RefusedError) Unwrap() error { return e.cause }
+
+// errorDetails is an error's ErrorV1 details, never nil: a refused body's reason and fields, a refused sync's reason,
+// and nothing for any other error.
+func errorDetails(err error) []string {
+	details := []string{}
+	var refused *RefusedError
+	switch {
+	case errors.As(err, &refused):
+		if refused.reason != "" {
+			details = append(details, refused.reason)
+		}
+		for _, field := range refused.fields {
+			details = append(details, "field:"+field)
+		}
+	case errors.Is(err, ErrAuthenticationRequired):
+		details = append(details, reasonAuthenticationRequired)
+	case errors.Is(err, ErrInvalidFeed):
+		details = append(details, reasonFeedInvalid)
+	case errors.Is(err, ErrObserveOnly):
+		details = append(details, reasonObserveOnly)
+	}
+	return details
+}
+
 var (
 	authRef    = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,127}$`)
 	sourceFeed = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)

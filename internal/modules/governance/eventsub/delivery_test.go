@@ -273,7 +273,7 @@ func TestDeliveryHandlerGuards(t *testing.T) {
 	admin := unitCtx(t, "admin", "k1", true)
 	expect("pack off deliveries", serve(t, h, admin, "GET", deliveries, ""), 404, notFound)
 	expect("pack off replay", serve(t, h, admin, "POST", replayPath, ""), 404, notFound)
-	if _, err := svc.Deliveries(admin, unitSubID, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Deliveries(admin, unitSubID, DeliveryQuery{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("pack off Deliveries: %v", err)
 	}
 	if _, err := svc.Replay(admin, unitSubID, unitDeliveryID); !errors.Is(err, ErrNotFound) {

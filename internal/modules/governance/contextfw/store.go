@@ -46,6 +46,29 @@ func aclBySource(ctx context.Context, tx *sql.Tx, sourceID string, forUpdate boo
 	return scanACL(tx.QueryRowContext(ctx, query, sourceID))
 }
 
+// listACLs reads up to limit ACLs after cursor ("" for the first page) in source_id order.
+// uuid order is the order of the canonical lowercase text, so the cursor is stable.
+func listACLs(ctx context.Context, tx *sql.Tx, cursor string, limit int) ([]SourceACL, error) {
+	var after any
+	if cursor != "" {
+		after = cursor
+	}
+	rows, err := tx.QueryContext(ctx, aclColumns+` WHERE ($1::uuid IS NULL OR source_id > $1::uuid) ORDER BY source_id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SourceACL{}
+	for rows.Next() {
+		a, err := scanACL(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func insertACL(ctx context.Context, tx *sql.Tx, a SourceACL) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO context_source_acls (tenant_id, source_id, allow_principals, allow_purposes, max_classification,
 		allow_regions, injection_threshold, on_injection, version, created_at, updated_at) VALUES ($1,$2,$3::uuid[],$4,$5,$6,$7,$8,$9,$10,$10)`,

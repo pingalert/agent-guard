@@ -18,12 +18,15 @@ import (
 	"github.com/pingalert/agent-guard/internal/exec/runtime"
 	"github.com/pingalert/agent-guard/internal/modules/governance/invoke"
 	"github.com/pingalert/agent-guard/internal/shared/api/middleware"
+	"github.com/pingalert/agent-guard/internal/shared/directory"
 	"github.com/pingalert/agent-guard/internal/shared/edition"
 	"github.com/pingalert/agent-guard/internal/shared/entitlement"
 	"github.com/pingalert/agent-guard/internal/shared/identity"
 	"github.com/pingalert/agent-guard/internal/shared/identity/scim"
+	"github.com/pingalert/agent-guard/internal/shared/identity/setup"
 	"github.com/pingalert/agent-guard/internal/shared/kernel"
 	"github.com/pingalert/agent-guard/internal/shared/kill"
+	"github.com/pingalert/agent-guard/internal/shared/rbac/rolemap"
 	"github.com/pingalert/agent-guard/internal/shared/statuspage"
 	"github.com/pingalert/agent-guard/internal/shared/storage/object"
 	"github.com/pingalert/agent-guard/internal/shared/taint"
@@ -36,17 +39,28 @@ import (
 
 // deps are the composition inputs; a nil field is an unconfigured dependency.
 type deps struct {
-	cfg      config
-	db       *sql.DB
-	objects  object.ObjectStore
-	ents     *entitlement.Store
-	install  kernel.Entitlements
-	resolved kernel.Resolution
-	sessions identity.SessionStore
-	login    identity.Deps // /auth/* adapters (OIDC/SAML, audit sink)
-	services *serviceVerifier
+	cfg config
+	db  *sql.DB
+	// roleMaps is the tenant role-mapping cache (roleMappings); roles overrides the session Resolver in tests only.
+	roleMaps *rolemap.Cache
+	roles    rolemap.Resolver
+	// tenantIDs lists the tenants the boot seeds; nil is kill.PostgresRecords.TenantIDs (tests set it).
+	tenantIDs func(context.Context) ([]string, error)
+	objects   object.ObjectStore
+	ents      *entitlement.Store
+	install   kernel.Entitlements
+	resolved  kernel.Resolution
+	sessions  identity.SessionStore
+	login     identity.Deps // /auth/* adapters (OIDC/SAML, audit sink)
+	// idHealth is the identity health of P0-7 (identityHealth, identity_health.go). setupOpen reports whether a
+	// tenant's first-run setup is open; nil until setup state is composed (no bootstrap fact is recorded).
+	idHealth  *identity.HealthStatus
+	setupOpen func(ctx context.Context, tenantID string) (bool, error)
+	services  *serviceVerifier
 	// agents verifies agent bearers of the local issuer (nil unless configured).
 	agents *agentVerifier
+	// setups overrides the setup state store in tests (setupStore, setup.go); nil is setup_state over db.
+	setups setup.Store
 	// serviceSource is the service listener's Workload API X.509 source (nil: no listener).
 	serviceSource serviceSource
 	temporal      *temporalDeps
@@ -61,12 +75,15 @@ type deps struct {
 	metrics     *compositionMetrics
 	// SCIM test overrides: the principal store, the session revoker, the
 	// login gate and the gate cache's clock. scimGate also holds the one gate built per
-	// composition.
+	// composition. scimTokens is the bearer lookup's token table (scim_tokens.go).
 	scimStore   scim.PrincipalStore
 	scimRevoker scim.SessionRevoker
 	scimGate    loginGate
 	scimClock   func() time.Time
-	inflight    *atomic.Int64
+	scimTokens  scimTokenResolver
+	// people overrides the person read's directory in tests (identity_reads.go); nil is the principals table.
+	people   directory.PersonReader
+	inflight *atomic.Int64
 	// runStore overrides the run-taint Valkey store (tests). runTaint is the
 	// run taint composed with CONTROL_API_RUN_TAINT=enabled, which the runtime manager's run
 	// binder binds every driven run to (runtime_compose.go); nil when it is off.
@@ -139,11 +156,17 @@ type compositionMetrics struct {
 	saturation        *prometheus.GaugeVec
 	backlog           *prometheus.GaugeVec
 	// SCIM operations, sessions revoked and login-gate refusals.
-	scimOperations    *prometheus.CounterVec
-	scimRevoked       prometheus.Counter
-	scimLoginRefusals *prometheus.CounterVec
+	scimOperations *prometheus.CounterVec
+	scimRevoked    prometheus.Counter
+	// scimDeprovisionLogins counts the logins of deactivated people (deprovisionLoginResults).
+	scimDeprovisionLogins *prometheus.CounterVec
+	scimLoginRefusals     *prometheus.CounterVec
 	// deprovision cascade starts by result (deprovision_cascade.go).
 	deprovisionCascadeStarts *prometheus.CounterVec
+	// P0-7: 1 while a setup-status check is failing (identity_health.go).
+	identityChecks *prometheus.GaugeVec
+	// Sign-ins refused for their tenant, by reason (install_tenant.go).
+	loginTenantRefusals *prometheus.CounterVec
 }
 
 func newCompositionMetrics() *compositionMetrics {
@@ -163,17 +186,29 @@ func newCompositionMetrics() *compositionMetrics {
 			Help: "SCIM sync and deprovision operations by result."}, []string{"kind", "result"}),
 		scimRevoked: prometheus.NewCounter(prometheus.CounterOpts{Name: "control_api_scim_sessions_revoked_total",
 			Help: "Sessions revoked by SCIM deprovisioning."}),
+		scimDeprovisionLogins: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_scim_deprovision_logins_total",
+			Help: "Logins of deactivated people: covered (its cascade settles them), unclear (left to an operator); none: people without either."}, []string{"result"}),
 		scimLoginRefusals: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_scim_login_refusals_total",
 			Help: "Sessions refused because SCIM deactivated their principal, refusal audit failures and gate store failures."}, []string{"result"}),
 		deprovisionCascadeStarts: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_deprovision_cascade_starts_total",
 			Help: "Deprovision cascade starts after a SCIM deprovision: started, not_entitled, start_failed, schedule_failed."}, []string{"result"}),
+		identityChecks: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "control_api_identity_check_failing",
+			Help: "1 while the identity setup-status check is failing (issuer_discovery, groups_claim, bootstrap_group, scim_sync)."}, []string{"check"}),
+	}
+	for _, result := range deprovisionLoginResults {
+		m.scimDeprovisionLogins.WithLabelValues(result)
 	}
 	for _, result := range cascadeResults {
 		m.deprovisionCascadeStarts.WithLabelValues(result)
 	}
+	m.loginTenantRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "control_api_login_tenant_refusals_total",
+		Help: "Sign-ins refused for their tenant: tenant_claim (missing, malformed or another tenant's), issuer (no tenant)."}, []string{"reason"})
+	for _, reason := range tenantRefusalReasons {
+		m.loginTenantRefusals.WithLabelValues(reason)
+	}
 	m.registry.MustRegister(m.requests, m.dpRefusals, m.serviceReads, m.serviceRequests,
-		m.serviceHandshakes, m.plaintextRefused, m.saturation, m.backlog, m.scimOperations, m.scimRevoked, m.scimLoginRefusals,
-		m.deprovisionCascadeStarts)
+		m.serviceHandshakes, m.plaintextRefused, m.saturation, m.backlog, m.scimOperations, m.scimRevoked, m.scimDeprovisionLogins, m.scimLoginRefusals,
+		m.deprovisionCascadeStarts, m.identityChecks, m.loginTenantRefusals)
 	// the shared Valkey client's connection and command counters.
 	if err := valkey.RegisterMetrics(m.registry); err != nil {
 		panic(err)
@@ -219,9 +254,32 @@ func (d *deps) humanRoute(e inventoryEntry, pattern string, h http.Handler) http
 	return d.authenticate(d.editionGate(e, pattern, d.postAuthChain(e, h)))
 }
 
+// roleMappings is the tenant role-mapping cache (P0-5): the session Resolver and the Store every writer of this
+// replica uses (the boot seed, Tasks 4 and 5), so a write clears its own entry. Built once, at boot or while
+// composing, never on a request goroutine.
+func (d *deps) roleMappings() *rolemap.Cache {
+	if d.roleMaps == nil {
+		var store rolemap.Store
+		if d.db != nil {
+			store = rolemap.NewPostgresStore(d.db, d.cfg.bootstrapAdminGroup)
+		}
+		d.roleMaps = rolemap.NewCache(store, d.cfg.bootstrapAdminGroup, rolemap.CacheTTL, nil)
+	}
+	return d.roleMaps
+}
+
+// roleResolver is the Resolver of every session path (authenticate, ext_proc, /auth/session): a test's override,
+// else roleMappings.
+func (d *deps) roleResolver() rolemap.Resolver {
+	if d.roles != nil {
+		return d.roles
+	}
+	return d.roleMappings()
+}
+
 // authenticate wraps next in the human listener's authenticator.
 func (d *deps) authenticate(next http.Handler) http.Handler {
-	auth := authenticator{sessions: sessionAuth{store: d.sessions, roles: d.cfg.roleMap}, services: d.services, agents: d.agents, local: d.cfg.local,
+	auth := authenticator{sessions: d.sessionResolver(), services: d.services, agents: d.agents, local: d.cfg.local,
 		bearer: d.cfg.plaintextBearer, gate: d.loginGate()}
 	if d.metrics != nil {
 		auth.plaintextRefused = d.metrics.plaintextRefused
@@ -317,6 +375,7 @@ func compose(d *deps) (*composition, error) {
 	if d.inflight == nil {
 		d.inflight = &atomic.Int64{}
 	}
+	d.roleResolver() // the role-mapping cache exists before any handler can serve a request
 	handlers := map[string]http.Handler{}
 	for _, build := range []func(*deps, map[string]http.Handler) error{mountGovernance, mountShared} {
 		if err := build(d, handlers); err != nil {

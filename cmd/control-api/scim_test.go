@@ -70,7 +70,6 @@ func TestSCIMBootRefused(t *testing.T) {
 		"no valkey address":         {scimEnv(t, dir, map[string]string{"CONTROL_API_VALKEY_ADDR": ""}), "CONTROL_API_VALKEY_ADDR"},
 		"no valkey password":        {scimEnv(t, dir, map[string]string{"CONTROL_API_VALKEY_PASSWORD_FILE": ""}), "CONTROL_API_VALKEY_PASSWORD_FILE"},
 		"empty valkey password":     {scimEnv(t, dir, map[string]string{"CONTROL_API_VALKEY_PASSWORD_FILE": empty}), "CONTROL_API_VALKEY_PASSWORD_FILE"},
-		"no tokens dir":             {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_TOKENS_DIR": ""}), "CONTROL_API_SCIM_TOKENS_DIR"},
 		"relative tokens dir":       {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_TOKENS_DIR": "scim-tokens"}), "CONTROL_API_SCIM_TOKENS_DIR"},
 		"relative existing dir":     {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_TOKENS_DIR": "."}), "CONTROL_API_SCIM_TOKENS_DIR"},
 		"missing tokens dir":        {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_TOKENS_DIR": filepath.Join(dir, "absent")}), "CONTROL_API_SCIM_TOKENS_DIR"},
@@ -82,6 +81,12 @@ func TestSCIMBootRefused(t *testing.T) {
 		"tokens dir while unset":    {map[string]string{"CONTROL_API_SCIM_TOKENS_DIR": dir}, "CONTROL_API_SCIM_TOKENS_DIR"},
 		"issuer while unset":        {map[string]string{"CONTROL_API_SCIM_ISSUER_NAME": "agent-guard"}, "CONTROL_API_SCIM_ISSUER_NAME"},
 		"tokens dir while disabled": {map[string]string{"CONTROL_API_SCIM": "", "CONTROL_API_SCIM_TOKENS_DIR": filepath.Join(dir, "scim-tokens")}, "CONTROL_API_SCIM_TOKENS_DIR"},
+		// the SCIM base URL of a created token's answer.
+		"scim base url http":           {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_BASE_URL": "http://scim.example.invalid/scim/v2"}), "CONTROL_API_SCIM_BASE_URL"},
+		"scim base url trailing slash": {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_BASE_URL": "https://scim.example.invalid/scim/v2/"}), "CONTROL_API_SCIM_BASE_URL"},
+		"scim base url query":          {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_BASE_URL": "https://scim.example.invalid/scim/v2?x=1"}), "CONTROL_API_SCIM_BASE_URL"},
+		"scim base url no host":        {scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_BASE_URL": "https:///scim/v2"}), "CONTROL_API_SCIM_BASE_URL"},
+		"scim base url while unset":    {map[string]string{"CONTROL_API_SCIM_BASE_URL": "https://scim.example.invalid/scim/v2"}, "CONTROL_API_SCIM_BASE_URL"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -105,12 +110,18 @@ func TestSCIMConfigAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.scimEnabled || c.scimIssuerName != "agent-guard" || c.scimTokensDir != filepath.Join(dir, "scim-tokens") {
-		t.Fatalf("config = enabled:%v issuer:%q dir:%q", c.scimEnabled, c.scimIssuerName, c.scimTokensDir)
+	if !c.scimEnabled || c.scimIssuerName != "agent-guard" || c.scimTokensDir != filepath.Join(dir, "scim-tokens") || c.scimBaseURL != "" {
+		t.Fatalf("config = enabled:%v issuer:%q dir:%q base:%q", c.scimEnabled, c.scimIssuerName, c.scimTokensDir, c.scimBaseURL)
 	}
 	c, err = loadConfig(envMap(scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_ISSUER_NAME": "idp-1.example"})))
 	if err != nil || c.scimIssuerName != "idp-1.example" {
 		t.Fatalf("issuer = %q %v", c.scimIssuerName, err)
+	}
+	// a valid CONTROL_API_SCIM_BASE_URL is accepted and stored (the chart renders it from scim.ingress).
+	const scimBase = "https://scim.example.invalid/scim/v2"
+	c, err = loadConfig(envMap(scimEnv(t, dir, map[string]string{"CONTROL_API_SCIM_BASE_URL": scimBase})))
+	if err != nil || c.scimBaseURL != scimBase {
+		t.Fatalf("scim base url refused: %q %v", c.scimBaseURL, err)
 	}
 	b, err := newBoot(context.Background(), envMap(scimEnv(t, dir, nil)))
 	if err != nil {
@@ -192,18 +203,31 @@ func TestSCIMTokenDir(t *testing.T) {
 	}
 }
 
+// scimFakeRevoker is a session store that holds one session, of tenant A and principal ("" is none).
 type scimFakeRevoker struct {
-	mu      sync.Mutex
-	calls   []string
-	revoked int
-	err     error
+	mu        sync.Mutex
+	ended     []string
+	principal string
+	err       error
 }
 
-func (r *scimFakeRevoker) Revoke(_ context.Context, tenant, principal string) (int, error) {
+func (r *scimFakeRevoker) Find(_ context.Context, tenant string, match func(scim.LiveSession) bool) ([]scim.LiveSession, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, tenant+"/"+principal)
-	return r.revoked, r.err
+	session := scim.LiveSession{ID: "one", TenantID: tenant, PrincipalID: r.principal}
+	if r.err != nil || r.principal == "" || tenant != tenantA || !match(session) {
+		return nil, r.err
+	}
+	return []scim.LiveSession{session}, nil
+}
+
+func (r *scimFakeRevoker) End(_ context.Context, tenant string, sessions []scim.LiveSession) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range sessions {
+		r.ended = append(r.ended, tenant+"/"+s.PrincipalID)
+	}
+	return len(sessions), r.err
 }
 
 // scimOn enables SCIM in a test composition over the given token directory, store and revoker.
@@ -211,6 +235,7 @@ func scimOn(tokens string, store scim.PrincipalStore, revoker scim.SessionRevoke
 	return func(d *deps) {
 		d.cfg.scimEnabled, d.cfg.scimTokensDir, d.cfg.scimIssuerName = true, tokens, "agent-guard"
 		d.scimStore, d.scimRevoker = store, revoker
+		d.scimTokens = fakeTokenTable{} // no table token, so every bearer goes on to the directory
 	}
 }
 
@@ -274,7 +299,7 @@ func TestSCIMComposedButDisabled(t *testing.T) {
 // composition's database answers no audit statement) is 503 after the revocation, never 204
 // (F14; the committed path is TestSCIMMountIntegration).
 func TestSCIMMountedOwnAuth(t *testing.T) {
-	revoker := &scimFakeRevoker{revoked: 1}
+	revoker := &scimFakeRevoker{}
 	comp, _, _ := testComposition(t, scimOn(scimTokens(t), scim.NewMemoryStore(), revoker))
 	if comp.handlers["shared/identity/scim.NewHandler"] == nil {
 		t.Fatal("SCIM handler not composed")
@@ -313,6 +338,7 @@ func TestSCIMMountedOwnAuth(t *testing.T) {
 		t.Fatalf("created = %s %v", w.Body.String(), err)
 	}
 	userPath := "/scim/v2/Users/" + created.ID
+	revoker.principal = created.ID
 	steps := []struct {
 		method, path, body, token string
 		want                      int
@@ -330,8 +356,8 @@ func TestSCIMMountedOwnAuth(t *testing.T) {
 			t.Fatalf("%s %s = %d %s, want %d", s.method, s.path, w.Code, w.Body.String(), s.want)
 		}
 	}
-	if len(revoker.calls) != 1 || revoker.calls[0] != tenantA+"/"+created.ID {
-		t.Fatalf("revocations = %v", revoker.calls)
+	if len(revoker.ended) != 1 || revoker.ended[0] != tenantA+"/"+created.ID {
+		t.Fatalf("ended sessions = %v", revoker.ended)
 	}
 	group := `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"externalId":"g1","displayName":"Engineers","members":[{"value":"` + created.ID + `"}]}`
 	w = do(comp.handler, scimRequest(http.MethodPost, "/scim/v2/Groups", group, scimTokenA))
@@ -412,6 +438,9 @@ func TestSCIMMetricsRegistered(t *testing.T) {
 		"control_api_scim_operations_total{kind=deprovision,result=ok}":          1,
 		"control_api_scim_sessions_revoked_total{}":                              2,
 		"control_api_scim_login_refusals_total{result=refused}":                  1,
+		"control_api_scim_deprovision_logins_total{result=covered}":              0,
+		"control_api_scim_deprovision_logins_total{result=unclear}":              0,
+		"control_api_scim_deprovision_logins_total{result=none}":                 0,
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("scim metrics = %v, want %v", got, want)
@@ -737,7 +766,7 @@ func TestLoginGateCacheBound(t *testing.T) {
 	}
 
 	// Size bound: full of live entries the map is cleared; expired entries are swept first.
-	bound := newSCIMLoginGate(&fakeLoginStore{}, nil, clock)
+	bound := newSCIMLoginGate(&fakeLoginStore{match: scim.LoginMatch{Status: scim.LoginActive, By: "external_id"}}, nil, clock)
 	for i := 0; i < loginGateMaxEntries; i++ {
 		bound.cache[fmt.Sprintf("s%d", i)] = gateEntry{expires: now.Add(time.Second)}
 	}
@@ -756,6 +785,52 @@ func TestLoginGateCacheBound(t *testing.T) {
 	}
 	if _, ok := bound.cache["live"]; !ok || len(bound.cache) > 3 {
 		t.Fatalf("expired entries not swept: %d entries, live kept %v", len(bound.cache), ok)
+	}
+}
+
+// TestLoginGateRefusesASettledLogin: a session that leads to no entry is refused while its login is settled, by one more
+// question that is asked only then, in the session's tenant, and whose answer is kept as long as the other one. An error
+// of it refuses with 503 and is not kept; a session that leads to an entry is never asked about.
+func TestLoginGateRefusesASettledLogin(t *testing.T) {
+	now := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+	store := &fakeLoginStore{}
+	g := newSCIMLoginGate(store, nil, func() time.Time { return now })
+	var (
+		asked   []string
+		settled bool
+		failure error
+	)
+	g.settled = func(_ context.Context, tenantID, login string) (bool, error) {
+		asked = append(asked, tenantID+" "+login)
+		return settled, failure
+	}
+	check := func(when, id string, wantRefused bool, wantMatch string, wantErr error, wantAsked int) {
+		t.Helper()
+		refused, match, err := g.Deprovisioned(context.Background(), liveSession(id, tenantA, principalA, csrfA))
+		if refused != wantRefused || match != wantMatch || !errors.Is(err, wantErr) || len(asked) != wantAsked {
+			t.Errorf("%s: refused %t by %q (%v) after %d questions, want %t by %q (%v) after %d", when, refused, match, err, len(asked), wantRefused, wantMatch, wantErr, wantAsked)
+		}
+	}
+	check("nothing settled", "one", false, "", nil, 1)
+	settled = true
+	check("within the minute", "one", false, "", nil, 1)
+	now = now.Add(time.Minute)
+	check("settled", "one", true, "login", nil, 2)
+	check("settled, asked again", "one", true, "login", nil, 2)
+	if len(asked) == 0 || asked[0] != tenantA+" "+principalA {
+		t.Errorf("asked for %q, want the session's tenant and principal", asked)
+	}
+	failure = errors.New("no such column")
+	check("the cascades cannot be read", "two", false, "", scim.ErrUnavailable, 3)
+	check("the cascades cannot be read again", "two", false, "", scim.ErrUnavailable, 4)
+	failure = nil
+	check("the cascades can be read", "two", true, "login", nil, 5)
+	for status, refused := range map[scim.LoginStatus]bool{scim.LoginActive: false, scim.LoginInactive: true} {
+		store.set(scim.LoginMatch{Status: status, By: "user_name"}, nil)
+		check("an entry decides", fmt.Sprint("entry ", status), refused, "user_name", nil, 5)
+	}
+	if _, _, err := newSCIMLoginGate(&fakeLoginStore{}, nil, nil).Deprovisioned(context.Background(), liveSession("three", tenantA, principalA, csrfA)); !errors.Is(err, scim.ErrUnavailable) {
+		t.Errorf("without a database a session that leads to no entry: %v, want unavailable", err)
 	}
 }
 
